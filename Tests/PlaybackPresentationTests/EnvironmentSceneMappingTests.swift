@@ -216,6 +216,69 @@ struct EnvironmentSceneMappingTests {
         )
     }
 
+    @Test("environment preview auto-collapse fires once strictly after armed scene finishes loading")
+    func environmentPreviewAutoCollapseGate() {
+        var gate = EnvironmentPreviewAutoCollapseGate()
+        #expect(
+            gate.consumeIfReady(
+                loadedEnvironment: .tidal,
+                activeEnvironment: .tidal,
+                isCompact: false
+            ) == false
+        )
+
+        gate.arm(for: .ocean)
+        #expect(
+            gate.consumeIfReady(
+                loadedEnvironment: nil,
+                activeEnvironment: .ocean,
+                isCompact: false
+            ) == false
+        )
+        #expect(
+            gate.consumeIfReady(
+                loadedEnvironment: .tidal,
+                activeEnvironment: .ocean,
+                isCompact: false
+            ) == false
+        )
+        #expect(
+            gate.consumeIfReady(
+                loadedEnvironment: .ocean,
+                activeEnvironment: .ocean,
+                isCompact: false
+            ) == true
+        )
+        #expect(gate.pendingEnvironment == nil)
+        #expect(
+            gate.consumeIfReady(
+                loadedEnvironment: .ocean,
+                activeEnvironment: .ocean,
+                isCompact: false
+            ) == false
+        )
+
+        gate.arm(for: .tidal)
+        #expect(
+            gate.consumeIfReady(
+                loadedEnvironment: .tidal,
+                activeEnvironment: .tidal,
+                isCompact: true
+            ) == false
+        )
+        #expect(gate.pendingEnvironment == nil)
+
+        gate.arm(for: .tidal)
+        gate.cancel()
+        #expect(
+            gate.consumeIfReady(
+                loadedEnvironment: .tidal,
+                activeEnvironment: .tidal,
+                isCompact: false
+            ) == false
+        )
+    }
+
     @Test("Tidal clamps saved and requested translations while preserving pitch control")
     func tidalLocksTranslation() async throws {
         let suite = "EnvironmentSceneMappingTests.\(UUID().uuidString)"

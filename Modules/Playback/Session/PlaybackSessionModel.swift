@@ -253,6 +253,7 @@ public final class PlaybackSessionModel {
     public private(set) var spatialPlaybackSurfacePreparationStage = "inactive"
     public private(set) var environmentSkyboxOpacity: Float?
     public private(set) var environmentSkyboxIsActive = false
+    public private(set) var loadedEnvironment: SpatialSceneDomain.CinemaEnvironment?
 
     public var currentCinemaEnvironment: SpatialSceneDomain.CinemaEnvironment {
         playbackPresentationModel.currentEnvironment
@@ -810,12 +811,52 @@ public final class PlaybackSessionModel {
         environmentSkyboxIsActive = isActive
     }
 
-    func clearEnvironmentSceneEffectObservation() {
-        guard environmentSkyboxOpacity != nil || environmentSkyboxIsActive else { return }
-        environmentSkyboxOpacity = nil
-        environmentSkyboxIsActive = false
+    func recordEnvironmentLoaded(_ environment: SpatialSceneDomain.CinemaEnvironment) {
+        guard loadedEnvironment != environment else { return }
+        loadedEnvironment = environment
     }
 
+    func clearEnvironmentSceneEffectObservation() {
+        guard environmentSkyboxOpacity != nil
+            || environmentSkyboxIsActive
+            || loadedEnvironment != nil else { return }
+        environmentSkyboxOpacity = nil
+        environmentSkyboxIsActive = false
+        loadedEnvironment = nil
+    }
+
+}
+
+public struct EnvironmentPreviewAutoCollapseGate: Equatable, Sendable {
+    public private(set) var pendingEnvironment: SpatialSceneDomain.CinemaEnvironment?
+
+    public init() {}
+
+    public mutating func arm(for environment: SpatialSceneDomain.CinemaEnvironment) {
+        pendingEnvironment = environment
+    }
+
+    public mutating func cancel() {
+        pendingEnvironment = nil
+    }
+
+    public mutating func consumeIfReady(
+        loadedEnvironment: SpatialSceneDomain.CinemaEnvironment?,
+        activeEnvironment: SpatialSceneDomain.CinemaEnvironment?,
+        isCompact: Bool
+    ) -> Bool {
+        if isCompact {
+            pendingEnvironment = nil
+            return false
+        }
+        guard let pendingEnvironment,
+              activeEnvironment == pendingEnvironment,
+              loadedEnvironment == pendingEnvironment else {
+            return false
+        }
+        self.pendingEnvironment = nil
+        return true
+    }
 }
 
 public enum PlaybackMenuPresentationEvent: Equatable, Sendable {

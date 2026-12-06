@@ -454,6 +454,26 @@ public enum DesignTokens {
         )
         public static let disabledOpacity: Double = 0.32
         public static let hoverDismissDelay: Double = 0.2
+        public static let minimizeCapsuleWidth: CGFloat = 76
+        public static let minimizeCapsuleHeight: CGFloat = 36
+        public static let minimizeChevronWidth: CGFloat = 18
+        public static let minimizeChevronHeight: CGFloat = 10
+        public static let minimizeChevronStrokeWidth: CGFloat = 2.4
+        public static let minimizeExpandedSpacing: CGFloat = Spacing.xs
+        public static let minimizeExpandedPaddingH: CGFloat = Spacing.md
+        public static let minimizeChevronHoverOffsetY: CGFloat = 1.5
+        public static let minimizeCueBorder: Color = .white.opacity(0.9)
+        public static let minimizeCuePulseBorder: Color = .white.opacity(0.75)
+        public static let minimizeCueFill: Color = .white.opacity(0.2)
+        public static let minimizeCueGlow: Color = .white.opacity(0.55)
+        public static let minimizeCueBorderWidth: CGFloat = 1.5
+        public static let minimizeCueGlowRadius: CGFloat = 10
+        public static let minimizeCuePulseEndScale: CGFloat = 1.24
+        public static let minimizeCuePressedScale: CGFloat = 0.92
+        public static let minimizeCuePressedOffsetY: CGFloat = 3.5
+        public static let autoCollapsePressDelay: Duration = .milliseconds(320)
+        public static let autoCollapseCommitDelay: Duration = .milliseconds(260)
+        public static let autoCollapseReducedMotionDelay: Duration = .milliseconds(280)
     }
 
     public enum EnvironmentCarousel {
