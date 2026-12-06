@@ -49,6 +49,7 @@ public struct WindowMinimizeCapsule: View {
     private let action: () -> Void
 
     @Namespace private var hoverNamespace
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var pulseExpanded = false
 
     public init(
@@ -104,25 +105,9 @@ public struct WindowMinimizeCapsule: View {
                     )
                     .frame(width: restingWidth, height: capsuleHeight)
                     .hoverEffect(in: hoverFollowGroup.systemValue) { effect, active, _ in
-                        effect.animation(environmentCapsuleHoverAnimation(active: active && cueActive == false)) {
-                            $0.opacity(active && cueActive == false ? 0 : 1)
-                        }
-                    }
-
-                WindowCollapseIcon()
-                    .frame(
-                        width: DesignTokens.EnvironmentHome.minimizeChevronWidth,
-                        height: DesignTokens.EnvironmentHome.minimizeChevronHeight
-                    )
-                    .foregroundStyle(.white)
-                    .offset(
-                        y: cuePressed
-                            ? DesignTokens.EnvironmentHome.minimizeChevronHoverOffsetY
-                            : 0
-                    )
-                    .hoverEffect(in: hoverFollowGroup.systemValue) { effect, active, _ in
-                        effect.animation(environmentCapsuleHoverAnimation(active: active && cueActive == false)) {
-                            $0.opacity(active && cueActive == false ? 0 : 1)
+                        let expanded = active && cueActive == false
+                        return effect.animation(environmentCapsuleHoverAnimation(active: expanded, reduceMotion: reduceMotion)) {
+                            $0.opacity(expanded ? 0 : 1)
                         }
                     }
 
@@ -132,23 +117,50 @@ public struct WindowMinimizeCapsule: View {
                             width: DesignTokens.EnvironmentHome.minimizeChevronWidth,
                             height: DesignTokens.EnvironmentHome.minimizeChevronHeight
                         )
-                        .offset(y: DesignTokens.EnvironmentHome.minimizeChevronHoverOffsetY)
+                        .hoverEffect(in: hoverFollowGroup.systemValue) { effect, active, _ in
+                            let expanded = active && cueActive == false
+                            let offsetY = expanded || cuePressed
+                                ? DesignTokens.EnvironmentHome.minimizeChevronHoverOffsetY
+                                : 0
+                            return effect.animation(environmentCapsuleHoverAnimation(active: expanded, reduceMotion: reduceMotion)) {
+                                $0.offset(y: offsetY)
+                            }
+                        }
                     Text(title)
                         .font(DesignTokens.Typography.badge.weight(.medium))
                         .lineLimit(1)
+                        .hoverEffect(in: hoverFollowGroup.systemValue) { effect, active, proxy in
+                            let expanded = active && cueActive == false
+                            return effect.animation(environmentCapsuleHoverAnimation(active: expanded, reduceMotion: reduceMotion)) {
+                                $0.offset(x: expanded ? 0 : DesignTokens.EnvironmentHome.minimizeLabelRestingOffsetX)
+                                    .opacity(expanded ? 1 : 0)
+                                    .clipShape(.rect.size(
+                                        width: expanded ? proxy.size.width : 0,
+                                        height: proxy.size.height,
+                                        anchor: .leading
+                                    ))
+                            }
+                        }
                 }
                 .foregroundStyle(.white)
                 .padding(.horizontal, DesignTokens.EnvironmentHome.minimizeExpandedPaddingH)
-                .hoverEffect(in: hoverFollowGroup.systemValue) { effect, active, _ in
-                    effect.animation(environmentCapsuleHoverAnimation(active: active && cueActive == false)) {
-                        $0.opacity(active && cueActive == false ? 1 : 0)
+                .hoverEffect(in: hoverFollowGroup.systemValue) { effect, active, proxy in
+                    let expanded = active && cueActive == false
+                    let centeredChevronOffset = proxy.size.width / 2
+                        - DesignTokens.EnvironmentHome.minimizeExpandedPaddingH
+                        - DesignTokens.EnvironmentHome.minimizeChevronWidth / 2
+                    return effect.animation(environmentCapsuleHoverAnimation(active: expanded, reduceMotion: reduceMotion)) {
+                        $0.offset(x: expanded ? 0 : centeredChevronOffset)
                     }
                 }
             }
             .frame(minWidth: restingWidth, minHeight: capsuleHeight, maxHeight: capsuleHeight)
             .fixedSize(horizontal: true, vertical: true)
             .hoverEffect(in: hoverActivateGroup.systemValue) { effect, active, proxy in
-                effect.animation(environmentCapsuleHoverAnimation(active: active && cueActive == false)) {
+                effect.animation(environmentCapsuleHoverAnimation(
+                    active: active && cueActive == false,
+                    reduceMotion: reduceMotion
+                )) {
                     $0.clipShape(.capsule.size(
                         width: active && cueActive == false ? proxy.size.width : restingWidth,
                         height: proxy.size.height,
@@ -216,8 +228,9 @@ public struct WindowMinimizeCapsule: View {
     }
 }
 
-private func environmentCapsuleHoverAnimation(active: Bool) -> Animation {
-    DesignTokens.AnimationToken.environmentControlsHover
+private func environmentCapsuleHoverAnimation(active: Bool, reduceMotion: Bool = false) -> Animation {
+    guard reduceMotion == false else { return .linear(duration: 0) }
+    return DesignTokens.AnimationToken.environmentControlsHover
         .delay(active ? 0 : DesignTokens.EnvironmentHome.hoverDismissDelay)
 }
 

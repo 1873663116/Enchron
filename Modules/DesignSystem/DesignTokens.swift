@@ -462,6 +462,7 @@ public enum DesignTokens {
         public static let minimizeExpandedSpacing: CGFloat = Spacing.xs
         public static let minimizeExpandedPaddingH: CGFloat = Spacing.md
         public static let minimizeChevronHoverOffsetY: CGFloat = 1.5
+        public static let minimizeLabelRestingOffsetX: CGFloat = -12
         public static let minimizeCueBorder: Color = .white.opacity(0.9)
         public static let minimizeCuePulseBorder: Color = .white.opacity(0.75)
         public static let minimizeCueFill: Color = .white.opacity(0.2)
