@@ -4,12 +4,10 @@ import Foundation
 nonisolated struct TidalMotionTimeline {
     static let transitionDuration = 1.2
     static let skyPeriod = 7200.0
-    static let orbitPeriod = 3600.0
 
     struct Sample {
         var darkMix: Float
         var skyYaw: Float
-        var orbitYaw: Float
     }
 
     private struct Transition {
@@ -56,8 +54,7 @@ nonisolated struct TidalMotionTimeline {
         return Sample(
             darkMix: Float(value.mix),
             skyYaw: Float((elapsed.truncatingRemainder(dividingBy: Self.skyPeriod) * 2 * .pi / Self.skyPeriod
-                + value.turn).truncatingRemainder(dividingBy: 2 * .pi)),
-            orbitYaw: Float(elapsed.truncatingRemainder(dividingBy: Self.orbitPeriod) * 2 * .pi / Self.orbitPeriod)
+                + value.turn).truncatingRemainder(dividingBy: 2 * .pi))
         )
     }
 

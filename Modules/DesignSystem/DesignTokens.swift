@@ -412,6 +412,8 @@ public enum DesignTokens {
         public static let atmosphericContrastReduction: CGFloat = 0.68
         public static let atmosphericDesaturation: CGFloat = 0.38
         public static let atmosphericBlurRadius: CGFloat = 2.6
+        public static let scrimBlurRadius: CGFloat = 18
+        public static let scrimTintOpacity: Double = 0.42
 
         public struct Metrics {
             public let width: CGFloat
@@ -422,6 +424,7 @@ public enum DesignTokens {
             public let informationPaddingBottom: CGFloat
             public let topScrimHeight: CGFloat
             public let atmosphericBlurRadius: CGFloat
+            public let scrimBlurRadius: CGFloat
         }
 
         public static func metrics(scale: CGFloat) -> Metrics {
@@ -433,7 +436,8 @@ public enum DesignTokens {
                 informationPaddingH: informationPaddingH * scale,
                 informationPaddingBottom: informationPaddingBottom * scale,
                 topScrimHeight: topScrimHeight * scale,
-                atmosphericBlurRadius: atmosphericBlurRadius * scale
+                atmosphericBlurRadius: atmosphericBlurRadius * scale,
+                scrimBlurRadius: scrimBlurRadius * scale
             )
         }
     }
@@ -450,6 +454,27 @@ public enum DesignTokens {
         )
         public static let disabledOpacity: Double = 0.32
         public static let hoverDismissDelay: Double = 0.2
+        public static let minimizeCapsuleWidth: CGFloat = 76
+        public static let minimizeCapsuleHeight: CGFloat = 36
+        public static let minimizeChevronWidth: CGFloat = 18
+        public static let minimizeChevronHeight: CGFloat = 10
+        public static let minimizeChevronStrokeWidth: CGFloat = 2.4
+        public static let minimizeExpandedSpacing: CGFloat = Spacing.xs
+        public static let minimizeExpandedPaddingH: CGFloat = Spacing.md
+        public static let minimizeChevronHoverOffsetY: CGFloat = 1.5
+        public static let minimizeLabelRestingOffsetX: CGFloat = -12
+        public static let minimizeCueBorder: Color = .white.opacity(0.9)
+        public static let minimizeCuePulseBorder: Color = .white.opacity(0.75)
+        public static let minimizeCueFill: Color = .white.opacity(0.2)
+        public static let minimizeCueGlow: Color = .white.opacity(0.55)
+        public static let minimizeCueBorderWidth: CGFloat = 1.5
+        public static let minimizeCueGlowRadius: CGFloat = 10
+        public static let minimizeCuePulseEndScale: CGFloat = 1.24
+        public static let minimizeCuePressedScale: CGFloat = 0.92
+        public static let minimizeCuePressedOffsetY: CGFloat = 3.5
+        public static let autoCollapsePressDelay: Duration = .milliseconds(320)
+        public static let autoCollapseCommitDelay: Duration = .milliseconds(260)
+        public static let autoCollapseReducedMotionDelay: Duration = .milliseconds(280)
     }
 
     public enum EnvironmentCarousel {
@@ -468,10 +493,8 @@ public enum DesignTokens {
         public static let snapThreshold: CGFloat = 0.32
         public static let maximumPredictedStepLead: CGFloat = 1.15
         public static let maximumStepPerGesture: CGFloat = 3
-        public static let detailRevealDelayNanoseconds: UInt64 = 120_000_000
-        public static let detailRevealDelayPerStepNanoseconds: UInt64 = 70_000_000
-        public static let detailRevealStart: CGFloat = 0.48
-        public static let detailRevealComplete: CGFloat = 0.10
+        public static let detailRevealStart: CGFloat = 0.46
+        public static let detailRevealComplete: CGFloat = 0.06
         public static let centerHitTestingDistance: CGFloat = 0.12
         public static let stableRenderCardDistance: CGFloat = 1.55
         public static let motionRenderCardDistance: CGFloat = 2.18

@@ -31,7 +31,10 @@ public final class QuietRoomEnvironmentScene: EnvironmentScene {
             viewerHeightRangeMeters: -1...3,
             elevationRangeDegrees: 0...90
         ),
-        supportsDarkAppearance: false
+        supportsDarkAppearance: false,
+        surroundingsLighting: EnvironmentSurroundingsLighting(
+            lightTint: EnvironmentSurroundingsTint(red: 0.220, green: 0.220, blue: 0.220)
+        )
     )
 
     private struct GlowSurface {

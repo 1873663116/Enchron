@@ -861,6 +861,7 @@ public struct ImmersiveSpaceView: View {
         reflectionTicks.subscribe {
             content.subscribe(to: SceneEvents.Update.self) { _ in
                 MainActor.assumeIsolated {
+                    recordLoadedEnvironmentIfReady()
                     refreshReflectionTexture()
                 }
             }
@@ -1340,6 +1341,7 @@ public struct ImmersiveSpaceView: View {
                 content.add(anchor)
             }
             recordSkyboxActivity(in: entity)
+            recordLoadedEnvironmentIfReady()
         }
     }
 
@@ -2127,6 +2129,7 @@ public struct ImmersiveSpaceView: View {
             applyVideoPlaybackToEnvironment(playbackRuntime.productLifecycle)
             appModel.recordSpatialPlaybackSurfacePreparationStage("worldReady")
             recordSkyboxActivity(in: entity)
+            recordLoadedEnvironmentIfReady()
             recordRestPoseDrift(restPose, for: environment)
             logger.notice("world load completed")
 #if DEBUG
@@ -2235,6 +2238,18 @@ public struct ImmersiveSpaceView: View {
     @MainActor
     private func recordSkyboxActivity(in entity: Entity) {
         appModel.recordEnvironmentSkyboxIsActive(entity.isActive)
+    }
+
+    @MainActor
+    private func recordLoadedEnvironmentIfReady() {
+        guard let environment = world.environment,
+              appModel.loadedEnvironment != environment,
+              let entity = world.entity,
+              entity.isActive,
+              environmentFirstFramePresented else {
+            return
+        }
+        appModel.recordEnvironmentLoaded(environment)
     }
 
     @MainActor

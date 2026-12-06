@@ -1,3 +1,4 @@
+import DesignSystem
 import EnvironmentSceneContract
 import Foundation
 import AVFoundation
@@ -70,6 +71,136 @@ struct EnvironmentSceneMappingTests {
         #expect(EnvironmentSceneMapping.descriptor(for: .tidal).supportsDarkAppearance == true)
     }
 
+    @Test("every environment declares calibrated surroundings lighting for hands and passthrough")
+    func environmentsDeclareSurroundingsLighting() throws {
+        for environment in SpatialSceneDomain.CinemaEnvironment.allCases {
+            let descriptor = EnvironmentSceneMapping.descriptor(for: environment)
+            let lighting = try #require(descriptor.surroundingsLighting)
+            #expect(lighting.playbackDimmingFactor > 0 && lighting.playbackDimmingFactor < 1)
+            #expect(lighting.lightTint.red > 0 && lighting.lightTint.green > 0 && lighting.lightTint.blue > 0)
+            #expect(lighting.darkTint.red > 0 && lighting.darkTint.green > 0 && lighting.darkTint.blue > 0)
+            if descriptor.supportsDarkAppearance {
+                #expect(lighting.darkTint.red < lighting.lightTint.red)
+                #expect(lighting.darkTint.green < lighting.lightTint.green)
+                #expect(lighting.darkTint.blue < lighting.lightTint.blue)
+            } else {
+                #expect(lighting.darkTint == lighting.lightTint)
+            }
+        }
+    }
+
+    @Test("immersive surroundings policy tints preview, dims playback, and preserves tint when dimming is off")
+    func immersiveSurroundingsPolicyCoversAllScenesAndModes() throws {
+        for environment in SpatialSceneDomain.CinemaEnvironment.allCases {
+            let descriptor = EnvironmentSceneMapping.descriptor(for: environment)
+            let lighting = try #require(descriptor.surroundingsLighting)
+            let effects: [SpatialSceneDomain.EnvironmentEffect] = descriptor.supportsDarkAppearance
+                ? [.light, .dark]
+                : [.light]
+
+            for effect in effects {
+                let expectedAmbient = lighting.tint(for: effect.appearance, dimmedForPlayback: false)
+                let expectedDimmed = lighting.tint(for: effect.appearance, dimmedForPlayback: true)
+
+                #expect(
+                    ImmersiveSurroundingsEffectPolicy.resolve(
+                        presentation: .window,
+                        environmentContext: .active(environment: environment, effect: effect),
+                        playbackDimmingEnabled: true
+                    ) == .colorMultiply(expectedAmbient)
+                )
+                #expect(
+                    ImmersiveSurroundingsEffectPolicy.resolve(
+                        presentation: .window,
+                        environmentContext: .active(environment: environment, effect: effect),
+                        playbackDimmingEnabled: false
+                    ) == .colorMultiply(expectedAmbient)
+                )
+                #expect(
+                    ImmersiveSurroundingsEffectPolicy.resolve(
+                        presentation: .docked,
+                        environmentContext: .active(environment: environment, effect: effect),
+                        playbackDimmingEnabled: true
+                    ) == .colorMultiply(expectedDimmed)
+                )
+                #expect(
+                    ImmersiveSurroundingsEffectPolicy.resolve(
+                        presentation: .docked,
+                        environmentContext: .active(environment: environment, effect: effect),
+                        playbackDimmingEnabled: false
+                    ) == .colorMultiply(expectedAmbient)
+                )
+            }
+        }
+
+        #expect(
+            ImmersiveSurroundingsEffectPolicy.resolve(
+                presentation: .panorama,
+                environmentContext: .none,
+                playbackDimmingEnabled: true
+            ) == .ultraDark
+        )
+        #expect(
+            ImmersiveSurroundingsEffectPolicy.resolve(
+                presentation: .panorama,
+                environmentContext: .none,
+                playbackDimmingEnabled: false
+            ) == .none
+        )
+        #expect(
+            ImmersiveSurroundingsEffectPolicy.resolve(
+                presentation: .window,
+                environmentContext: .none,
+                playbackDimmingEnabled: true
+            ) == .none
+        )
+    }
+
+    @Test("immersive surroundings policy follows enter and exit transitions without premature reset")
+    func immersiveSurroundingsPolicyHandlesTransitions() throws {
+        let tidalLighting = try #require(EnvironmentSceneMapping.descriptor(for: .tidal).surroundingsLighting)
+        let enteringDocked = PlaybackPresentationTransition(
+            previousPresentation: .window,
+            targetPresentation: .docked,
+            previousEnvironment: .none,
+            targetEnvironment: .active(environment: .tidal, effect: .dark)
+        )
+        #expect(
+            ImmersiveSurroundingsEffectPolicy.resolve(
+                presentation: .window,
+                environmentContext: .none,
+                transition: enteringDocked,
+                sourceRendererMayRelease: false,
+                playbackDimmingEnabled: true
+            ) == .colorMultiply(tidalLighting.tint(for: .dark, dimmedForPlayback: true))
+        )
+
+        let exitingDocked = PlaybackPresentationTransition(
+            previousPresentation: .docked,
+            targetPresentation: .window,
+            previousEnvironment: .active(environment: .tidal, effect: .dark),
+            targetEnvironment: .active(environment: .tidal, effect: .dark)
+        )
+        #expect(
+            ImmersiveSurroundingsEffectPolicy.resolve(
+                presentation: .docked,
+                environmentContext: .active(environment: .tidal, effect: .dark),
+                transition: exitingDocked,
+                sourceRendererMayRelease: false,
+                playbackDimmingEnabled: true
+            ) == .colorMultiply(tidalLighting.tint(for: .dark, dimmedForPlayback: true))
+        )
+        #expect(
+            ImmersiveSurroundingsEffectPolicy.resolve(
+                presentation: .docked,
+                environmentContext: .active(environment: .tidal, effect: .dark),
+                transition: exitingDocked,
+                sourceRendererMayRelease: true,
+                playbackDimmingEnabled: true
+            ) == .colorMultiply(tidalLighting.tint(for: .dark, dimmedForPlayback: false))
+        )
+    }
+
     @Test("environment IDs resolve their screen heights with the fallback")
     func environmentIDsResolveScreenHeights() {
         for environment in SpatialSceneDomain.CinemaEnvironment.allCases {
@@ -82,6 +213,69 @@ struct EnvironmentSceneMappingTests {
         #expect(
             EnvironmentSceneMapping.defaultScreenHeightMeters(forEnvironmentID: "not-a-real-environment")
                 == 8
+        )
+    }
+
+    @Test("environment preview auto-collapse fires once strictly after armed scene finishes loading")
+    func environmentPreviewAutoCollapseGate() {
+        var gate = EnvironmentPreviewAutoCollapseGate()
+        #expect(
+            gate.consumeIfReady(
+                loadedEnvironment: .tidal,
+                activeEnvironment: .tidal,
+                isCompact: false
+            ) == false
+        )
+
+        gate.arm(for: .ocean)
+        #expect(
+            gate.consumeIfReady(
+                loadedEnvironment: nil,
+                activeEnvironment: .ocean,
+                isCompact: false
+            ) == false
+        )
+        #expect(
+            gate.consumeIfReady(
+                loadedEnvironment: .tidal,
+                activeEnvironment: .ocean,
+                isCompact: false
+            ) == false
+        )
+        #expect(
+            gate.consumeIfReady(
+                loadedEnvironment: .ocean,
+                activeEnvironment: .ocean,
+                isCompact: false
+            ) == true
+        )
+        #expect(gate.pendingEnvironment == nil)
+        #expect(
+            gate.consumeIfReady(
+                loadedEnvironment: .ocean,
+                activeEnvironment: .ocean,
+                isCompact: false
+            ) == false
+        )
+
+        gate.arm(for: .tidal)
+        #expect(
+            gate.consumeIfReady(
+                loadedEnvironment: .tidal,
+                activeEnvironment: .tidal,
+                isCompact: true
+            ) == false
+        )
+        #expect(gate.pendingEnvironment == nil)
+
+        gate.arm(for: .tidal)
+        gate.cancel()
+        #expect(
+            gate.consumeIfReady(
+                loadedEnvironment: .tidal,
+                activeEnvironment: .tidal,
+                isCompact: false
+            ) == false
         )
     }
 
@@ -206,6 +400,44 @@ struct DefaultCardEnvironmentTests {
             maximumDistance: 2
         ).filter { $0.visualPosition == 0 }
         #expect(centered.map(\.environmentIndex) == [1])
+    }
+
+    @Test("carousel detail visibility is strictly symmetric, smooth, and mutually exclusive across adjacent cards")
+    func carouselDetailVisibilityIsSymmetricAndExclusive() {
+        let complete = DesignTokens.EnvironmentCarousel.detailRevealComplete
+        let start = DesignTokens.EnvironmentCarousel.detailRevealStart
+        let midpoint = (complete + start) / 2
+
+        #expect(EnvironmentCarouselMotion.detailVisibility(for: 0) == 1)
+        #expect(EnvironmentCarouselMotion.detailVisibility(for: complete) == 1)
+        #expect(EnvironmentCarouselMotion.detailVisibility(for: -complete) == 1)
+        #expect(abs(EnvironmentCarouselMotion.detailVisibility(for: midpoint) - 0.5) < 1e-9)
+        #expect(abs(EnvironmentCarouselMotion.detailVisibility(for: -midpoint) - 0.5) < 1e-9)
+        #expect(EnvironmentCarouselMotion.detailVisibility(for: start) == 0)
+        #expect(EnvironmentCarouselMotion.detailVisibility(for: -start) == 0)
+        #expect(EnvironmentCarouselMotion.detailVisibility(for: 1) == 0)
+
+        var previous = CGFloat(1)
+        for step in 1...40 {
+            let d = complete + (start - complete) * CGFloat(step) / 40
+            let left = EnvironmentCarouselMotion.detailVisibility(for: -d)
+            let right = EnvironmentCarouselMotion.detailVisibility(for: d)
+            #expect(left == right)
+            #expect(right < previous)
+            previous = right
+
+            #expect(
+                EnvironmentCarouselMotion.atmosphericFade(for: -d)
+                    == EnvironmentCarouselMotion.atmosphericFade(for: d)
+            )
+        }
+
+        for step in 0...100 {
+            let p = CGFloat(step) / 100
+            let current = EnvironmentCarouselMotion.detailVisibility(for: -p)
+            let next = EnvironmentCarouselMotion.detailVisibility(for: 1 - p)
+            #expect(!(current > 0 && next > 0))
+        }
     }
 
     @Test("unsupported saved card preferences use Ocean")

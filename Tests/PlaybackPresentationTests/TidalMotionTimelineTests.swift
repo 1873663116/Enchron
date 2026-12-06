@@ -36,16 +36,13 @@ struct TidalMotionTimelineTests {
         #expect(abs(motion.sample.skyYaw - before.skyYaw - Float.pi - Float(1.200001 * 2 * Double.pi / 7200)) < 0.00001)
     }
 
-    @Test func dailyMotionHasIndependentPeriods() {
+    @Test func skyYawCompletesOneTurnEveryTwoHours() {
         var motion = TidalMotionTimeline()
         motion.advance(by: 1800)
         #expect(abs(motion.sample.skyYaw - Float.pi / 2) < 0.00001)
-        #expect(abs(motion.sample.orbitYaw - Float.pi) < 0.00001)
         motion.advance(by: 1800)
         #expect(abs(motion.sample.skyYaw - Float.pi) < 0.00001)
-        #expect(motion.sample.orbitYaw == 0)
         motion.advance(by: 3600)
         #expect(motion.sample.skyYaw == 0)
-        #expect(motion.sample.orbitYaw == 0)
     }
 }

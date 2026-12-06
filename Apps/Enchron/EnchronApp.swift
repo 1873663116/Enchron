@@ -111,11 +111,7 @@ struct EnchronApp: App {
                     .background {
                         SpatialPlatformEffectExecutor(windowIdentity: .player)
                     }
-                    .preferredSurroundingsEffect(
-                        application.settingsViewModel.preferences.surroundingsDimmingEnabled
-                            ? .ultraDark
-                            : nil
-                    )
+                    .preferredSurroundingsEffect(playerWindowSurroundingsEffect)
             }
             .enchronEnvironment(application)
         }
@@ -202,14 +198,33 @@ struct EnchronApp: App {
         }
     }
 
-    private var immersiveSurroundingsEffect: SurroundingsEffect? {
+    private var playerWindowSurroundingsEffect: SurroundingsEffect? {
         guard application.settingsViewModel.preferences.surroundingsDimmingEnabled,
-              application.playbackSessionModel.playbackPresentation.usesImmersiveSpace
+              application.playbackSessionModel.playbackPresentation.usesMainWindow
         else { return nil }
-        let geometry = EnvironmentSceneMapping.geometry(
-            for: application.playbackSessionModel.currentCinemaEnvironment
+        return .ultraDark
+    }
+
+    private var immersiveSurroundingsEffect: SurroundingsEffect? {
+        let effect = ImmersiveSurroundingsEffectPolicy.resolve(
+            presentation: application.playbackSessionModel.playbackPresentation,
+            environmentContext: application.playbackSessionModel.environmentContext,
+            transition: application.playbackSessionModel.presentationTransition,
+            sourceRendererMayRelease: application.playbackSessionModel
+                .presentationSourceRendererMayRelease,
+            playbackDimmingEnabled: application.settingsViewModel.preferences
+                .surroundingsDimmingEnabled
         )
-        return geometry.dimsSurroundings ? .ultraDark : nil
+        switch effect {
+        case .none:
+            return nil
+        case .ultraDark:
+            return .ultraDark
+        case .colorMultiply(let tint):
+            return .colorMultiply(
+                Color(.sRGBLinear, red: tint.red, green: tint.green, blue: tint.blue)
+            )
+        }
     }
 }
 

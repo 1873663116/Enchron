@@ -3,8 +3,12 @@ import SwiftUI
 
 public struct EnvironmentHomeView: View {
     @Environment(PlaybackSessionModel.self) private var appModel
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Binding private var isCompact: Bool
     private let availableWidth: CGFloat
+    @State private var autoCollapseGate = EnvironmentPreviewAutoCollapseGate()
+    @State private var minimizeCuePhase: EnvironmentMinimizeCuePhase = .idle
+    @State private var autoCollapseTask: Task<Void, Never>?
 
     public init(isCompact: Binding<Bool>, availableWidth: CGFloat) {
         _isCompact = isCompact
@@ -14,18 +18,10 @@ public struct EnvironmentHomeView: View {
     public var body: some View {
         VStack(spacing: 0) {
             HStack {
-                CircleIconButton(
-                    systemName: "minus",
-                    accessibilityLabel: String(localized: "Minimize environments"),
-                    action: minimize,
-                    accessibilityIdentifier: "EnvironmentHome-button-minimize"
-                )
                 Spacer()
                 Text("Environments")
                     .font(.title2.weight(.semibold))
                 Spacer()
-                Color.clear
-                    .frame(width: DesignTokens.Interactive.large, height: DesignTokens.Interactive.large)
             }
             .padding(.horizontal, DesignTokens.Spacing.lg)
             .frame(height: DesignTokens.EnvironmentHome.headerHeight)
@@ -43,16 +39,46 @@ public struct EnvironmentHomeView: View {
                 availableWidth: availableWidth
             )
             Spacer(minLength: 0)
+            HStack {
+                Spacer()
+                WindowMinimizeCapsule(
+                    title: String(localized: "Collapse window"),
+                    accessibilityLabel: String(localized: "Collapse window"),
+                    accessibilityIdentifier: "EnvironmentHome-button-minimize",
+                    cuePhase: minimizeCuePhase,
+                    action: minimize
+                )
+                Spacer()
+            }
+            .padding(.horizontal, DesignTokens.Spacing.lg)
+            .frame(height: DesignTokens.EnvironmentHome.headerHeight)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("EnvironmentHome-page")
         .accessibilityLabel("Environments")
         .onAppear { appModel.receiveSpatialPlatformResult(.environmentCardAppeared) }
-        .onDisappear { appModel.receiveSpatialPlatformResult(.environmentCardDisappeared) }
+        .onDisappear {
+            cancelAutoCollapse()
+            appModel.receiveSpatialPlatformResult(.environmentCardDisappeared)
+        }
+        .onChange(of: appModel.loadedEnvironment) { _, _ in
+            triggerAutoCollapseIfReady()
+        }
+        .onChange(of: appModel.environmentContext.environment) { _, environment in
+            if environment == nil {
+                cancelAutoCollapse()
+            }
+        }
+        .onChange(of: isCompact) { _, compact in
+            if compact {
+                cancelAutoCollapse()
+            }
+        }
     }
 
     private func minimize() {
+        cancelAutoCollapse()
 #if DEBUG
         appModel.recordSurfaceInputProbe(
             "environmentHome minimize delivered",
@@ -89,11 +115,13 @@ public struct EnvironmentHomeView: View {
     }
 
     private func toggleEnvironment() {
+        let wasActive = appModel.environmentContext.environment != nil
+        let targetEnvironment = appModel.centeredCardEnvironment
         do {
 #if DEBUG
             appModel.recordSurfaceInputProbe(
                 "environmentCard toggle delivered environment="
-                    + "\(appModel.environmentContext.environment?.rawValue ?? appModel.centeredCardEnvironment.rawValue)",
+                    + "\(appModel.environmentContext.environment?.rawValue ?? targetEnvironment.rawValue)",
                 retention: .evidence
             )
 #endif
@@ -101,6 +129,58 @@ public struct EnvironmentHomeView: View {
         } catch {
             return
         }
+        if wasActive {
+            cancelAutoCollapse()
+            return
+        }
+        guard isCompact == false else { return }
+        cancelAutoCollapse()
+        autoCollapseGate.arm(for: targetEnvironment)
+        triggerAutoCollapseIfReady()
+    }
+
+    private func triggerAutoCollapseIfReady() {
+        guard autoCollapseGate.consumeIfReady(
+            loadedEnvironment: appModel.loadedEnvironment,
+            activeEnvironment: appModel.environmentContext.environment,
+            isCompact: isCompact
+        ) else {
+            return
+        }
+        autoCollapseTask?.cancel()
+        autoCollapseTask = Task {
+            if reduceMotion {
+                minimizeCuePhase = .highlighted
+                try? await Task.sleep(for: DesignTokens.EnvironmentHome.autoCollapseReducedMotionDelay)
+            } else {
+                withAnimation(DesignTokens.AnimationToken.fadeIn) {
+                    minimizeCuePhase = .highlighted
+                }
+                try? await Task.sleep(for: DesignTokens.EnvironmentHome.autoCollapsePressDelay)
+                guard Task.isCancelled == false else { return }
+                withAnimation(DesignTokens.AnimationToken.scene) {
+                    minimizeCuePhase = .pressed
+                }
+                try? await Task.sleep(for: DesignTokens.EnvironmentHome.autoCollapseCommitDelay)
+            }
+            guard Task.isCancelled == false,
+                  isCompact == false,
+                  appModel.environmentContext.environment != nil else {
+                minimizeCuePhase = .idle
+                autoCollapseTask = nil
+                return
+            }
+            minimizeCuePhase = .idle
+            autoCollapseTask = nil
+            minimize()
+        }
+    }
+
+    private func cancelAutoCollapse() {
+        autoCollapseGate.cancel()
+        autoCollapseTask?.cancel()
+        autoCollapseTask = nil
+        minimizeCuePhase = .idle
     }
 }
 

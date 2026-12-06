@@ -215,7 +215,7 @@ struct TidalEnvironmentTests {
             let material = try #require(reflectionMaterials(in: water).first)
             #expect(material.getParameter(name: "LampSpecularGain") == .float(1))
             #expect(material.getParameter(name: "SkyReflectionGain") == .float(1))
-            #expect(material.getParameter(name: "ReflectionStrength") == .float(2.35))
+            #expect(material.getParameter(name: "ReflectionStrength") == .float(1.8))
         }
         for (entity, index, parameter, light) in highlights {
             let material = try #require(entity.components[ModelComponent.self]?.materials[index] as? ShaderGraphMaterial)

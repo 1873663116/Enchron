@@ -197,3 +197,58 @@ public struct EnvironmentPrefetchOwner: Hashable, Sendable, CustomStringConverti
     public static let views = EnvironmentPrefetchOwner("views")
     public static let session = EnvironmentPrefetchOwner("session")
 }
+
+public nonisolated enum ImmersiveSurroundingsEffect: Equatable, Sendable {
+    case none
+    case ultraDark
+    case colorMultiply(EnvironmentSurroundingsTint)
+}
+
+public enum ImmersiveSurroundingsEffectPolicy {
+    public static func resolve(
+        presentation: PlaybackPresentation,
+        environmentContext: EnvironmentContext,
+        transition: PlaybackPresentationTransition? = nil,
+        sourceRendererMayRelease: Bool = false,
+        playbackDimmingEnabled: Bool
+    ) -> ImmersiveSurroundingsEffect {
+        let effectivePresentation: PlaybackPresentation
+        let effectiveEnvironment: EnvironmentContext
+        if let transition {
+            if transition.previousPresentation.usesImmersiveSpace,
+               transition.targetPresentation.usesMainWindow,
+               sourceRendererMayRelease == false {
+                effectivePresentation = transition.previousPresentation
+                effectiveEnvironment = transition.previousEnvironment
+            } else {
+                effectivePresentation = transition.targetPresentation
+                effectiveEnvironment = transition.targetEnvironment
+            }
+        } else {
+            effectivePresentation = presentation
+            effectiveEnvironment = environmentContext
+        }
+
+        if let environment = effectiveEnvironment.environment {
+            let descriptor = EnvironmentSceneMapping.descriptor(for: environment)
+            let appearance: EnvironmentAppearance = if descriptor.supportsDarkAppearance {
+                (effectiveEnvironment.effect ?? .inactiveFallback).appearance
+            } else {
+                .light
+            }
+            let dimsForPlayback = playbackDimmingEnabled && effectivePresentation.usesImmersiveSpace
+            if let lighting = descriptor.surroundingsLighting {
+                return .colorMultiply(
+                    lighting.tint(for: appearance, dimmedForPlayback: dimsForPlayback)
+                )
+            }
+            return dimsForPlayback ? .ultraDark : .none
+        }
+
+        if effectivePresentation == .panorama {
+            return playbackDimmingEnabled ? .ultraDark : .none
+        }
+
+        return .none
+    }
+}
