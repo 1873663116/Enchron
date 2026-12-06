@@ -39,7 +39,8 @@ def main():
         developer = Path(enchron_target.developer_directory())
         frameworks = developer / 'Platforms/MacOSX.platform/Developer/Library/Frameworks'
         run('host-swift-compile', flags + ['-emit-module', '-emit-library', '-enable-testing', '-module-name', 'TidalEnvironment',
-                                str(source / 'TidalMotionTimeline.swift'), '-I', str(directory), '-L', str(directory),
+                                str(source / 'TidalMotionTimeline.swift'), str(source / 'DebrisOrbit.swift'),
+                                '-I', str(directory), '-L', str(directory),
                                 '-lEnvironmentSceneContract', '-Xlinker', '-rpath', '-Xlinker', str(directory),
                                 '-emit-module-path', str(directory / 'TidalEnvironment.swiftmodule'),
                                 '-o', str(directory / 'libTidalEnvironment.dylib')])
@@ -53,6 +54,7 @@ def main():
                                 '-Xlinker', '-rpath', '-Xlinker', str(directory), '-o', str(test_binary)])
         run('host-swift-run', [str(test_binary)])
         sources = ['TidalDarkParameters.swift', 'TidalDarkMaterial.swift', 'TidalMotionTimeline.swift',
+                   'DebrisOrbit.swift',
                    'TidalEnvironmentRuntime.swift', 'TidalScenePlacement.swift']
         binary = directory / 'verify'
         run('host-swift-compile', flags + [str(source / name) for name in sources]

@@ -32,12 +32,24 @@ struct TidalMotionGPUVerification {
         try await runtime.prewarm()
         print("Runtime prewarm: \(warmStart.duration(to: .now))")
         runtime.updateScreen(nil, in: root)
-        var fragments: [String: SIMD3<Float>] = [:]
+        var debris: [DebrisGroup: [Entity]] = [:]
         func capture(_ entity: Entity) {
-            if TidalScenePlacement.isFragment(entity.name) { fragments[entity.name] = entity.position(relativeTo: root) }
+            if DebrisGroup.isMember(entity.name), let group = DebrisGroup.region(of: entity) {
+                debris[group, default: []].append(entity)
+            }
             for child in entity.children { capture(child) }
         }
         capture(root)
+        let orbit = DebrisOrbit(groups: debris)
+        let posed = orbit.members.map { member
+            -> (DebrisMember, SIMD3<Float>, simd_quatf, Entity?, Float) in
+            let parent = member.entity.parent
+            let radius = parent?.parent.map {
+                simd_length(member.entity.position(relativeTo: $0))
+            } ?? 0
+            return (member, member.entity.position, member.entity.orientation, parent, radius)
+        }
+        let orbitStart = ContinuousClock.now
         let renderer = try RealityRenderer()
         renderer.cameraSettings.isToneMappingEnabled = false
         let camera = PerspectiveCamera()
@@ -106,17 +118,42 @@ struct TidalMotionGPUVerification {
         let skySpin = root.findEntity(named: "SkyDome")!.orientation * skyBaseOrientation.inverse
         precondition(abs(skySpin.imag.x) < 0.00001 && abs(skySpin.imag.z) < 0.00001)
         precondition(abs(skySpin.imag.y) > 0.001)
-        var orbitError: Float = 0
-        for (name, position) in fragments {
-            let actual = root.findEntity(named: name)!.position(relativeTo: root)
-            orbitError = max(orbitError, simd_length(actual - SIMD3<Float>(-position.x, position.y, -position.z)))
-        }
-        precondition(orbitError < 0.0001)
         TidalMotionSystem.registerSystem()
         root.components.set(TidalRuntimeComponent(runtime: runtime))
         runtime.request(.light)
         for index in 0..<5 { _ = try await render("system-\(index)", deltaTime: 0.1) }
         precondition(material().getParameter(name: "DarkMix") == .float(0))
+        let elapsed = orbitStart.duration(to: .now).components
+        let seconds = Double(elapsed.seconds) + Double(elapsed.attoseconds) / 1e18
+        var localError: Float = 0
+        var radiusError: Float = 0
+        var sharedError: Float = 0
+        var largestAngle: Float = 0
+        var roots: [ObjectIdentifier: simd_quatf] = [:]
+        for (member, position, orientation, parent, radius) in posed {
+            localError = max(localError, simd_length(member.entity.position - position))
+            localError = max(localError, simd_length(member.entity.orientation.vector - orientation.vector))
+            guard let parent, let region = parent.parent else { continue }
+            radiusError = max(radiusError, abs(
+                simd_length(member.entity.position(relativeTo: region)) - radius
+            ))
+            let rotation = parent.orientation
+            let identifier = ObjectIdentifier(parent)
+            if let known = roots[identifier] {
+                sharedError = max(sharedError, simd_length(rotation.vector - known.vector))
+            } else {
+                roots[identifier] = rotation
+                largestAngle = max(largestAngle, 2 * acos(min(1, abs(rotation.real))) * 180 / .pi)
+            }
+        }
+        precondition(orbit.members.count == 301, "debris group membership is incomplete")
+        precondition(localError < 0.0001, "the orbit moved a debris inside its class root")
+        precondition(radiusError < 0.001, "a debris changed its distance from the region root")
+        precondition(roots.count == 3 * DebrisOrbit.classCount, "the orbit did not build 24 class roots")
+        precondition(roots.values.allSatisfy { simd_length($0.imag) > 1e-6 }, "a class root never turned")
+        precondition(sharedError < 0.00001, "members of one class disagree about their root")
+        let rateBound = Float(1.05 * 0.070 * seconds + 0.001)
+        precondition(largestAngle <= rateBound, "debris turned faster than the near base rate")
         root.components.remove(TidalRuntimeComponent.self)
         let sky = root.findEntity(named: "SkyDome")!
         sky.setParent(nil, preservingWorldTransform: true)
@@ -148,11 +185,24 @@ struct TidalMotionGPUVerification {
         precondition(gradient(blurred) < gradient(sharp))
         precondition(mean(blurred) > mean(sharp) * 0.5 && mean(blurred) < mean(sharp) * 2)
         times.sort()
-        let report: [String: Any] = ["system_driven_transition": true, "frames": rows, "frame_times_ms": frameTimes, "orbit_error_m": orbitError, "fragments": fragments.count,
-                                   "sky_spin_axis": [skySpin.imag.x, skySpin.imag.y, skySpin.imag.z],
-                                   "sky_sharp_mean": mean(sharp), "sky_blurred_mean": mean(blurred),
-                                   "sky_sharp_gradient": gradient(sharp), "sky_blurred_gradient": gradient(blurred),
-                                   "median_frame_ms": times[times.count / 2], "maximum_frame_ms": times.last!]
+        var report: [String: Any] = [:]
+        report["system_driven_transition"] = true
+        report["frames"] = rows
+        report["frame_times_ms"] = frameTimes
+        report["sky_spin_axis"] = [skySpin.imag.x, skySpin.imag.y, skySpin.imag.z]
+        report["sky_sharp_mean"] = mean(sharp)
+        report["sky_blurred_mean"] = mean(blurred)
+        report["sky_sharp_gradient"] = gradient(sharp)
+        report["sky_blurred_gradient"] = gradient(blurred)
+        report["median_frame_ms"] = times[times.count / 2]
+        report["maximum_frame_ms"] = times.last!
+        report["orbit_seconds"] = seconds
+        report["orbit_shared_error"] = sharedError
+        report["orbit_largest_angle_degrees"] = largestAngle
+        report["orbit_members"] = orbit.members.count
+        report["orbit_class_roots"] = roots.count
+        report["orbit_local_error_m"] = localError
+        report["orbit_radius_error_m"] = radiusError
         try JSONSerialization.data(withJSONObject: report, options: [.prettyPrinted, .sortedKeys]).write(to: directory.appendingPathComponent("motion.json"))
         print("Motion GPU verification passed; median render ms=\(times[times.count / 2])")
     }

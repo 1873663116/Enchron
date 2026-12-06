@@ -43,7 +43,9 @@ def main():
     sys.path.insert(0, str(args.scene_workspace / 'scripts'))
     tm_parse = importlib.import_module('tm_parse')
     tm_graph = importlib.import_module('tm_graph')
-    project = args.scene_workspace / 'scenes/sykpool.realitycomposerpro'
+    project = args.scene_workspace / 'scenes/skypool/sykpool.realitycomposerpro'
+    if not project.is_dir():
+        project = args.scene_workspace / 'scenes/sykpool.realitycomposerpro'
     reports = [sync_sky_tilt(project, tm_parse, tm_graph)]
     reports.extend(patch_scene_frames(project, tm_parse, tm_graph))
     reports.extend(patch_appearances(project, tm_parse, tm_graph))

@@ -7,9 +7,4 @@ nonisolated enum TidalScenePlacement {
         ("BrokenRoad01", [0, 0, -2]),
         ("BuildingFragment02", [0, 10, 0])
     ]
-
-    static func isFragment(_ name: String) -> Bool {
-        name.hasPrefix("RockFragment") && !name.hasSuffix("Mesh")
-            || name == "BrokenRoad01" || name == "BuildingFragment02"
-    }
 }

@@ -13,6 +13,7 @@ WATER_TEXTURES = ('FloorPlane_color', 'WallLeftPlane_color', 'RecessPlane_color'
 SAMPLERS = {'ND_RealityKitTexture2D_vector4', 'ND_RealityKitTexture2DLOD_vector4',
             'ND_RealityKitTextureCube_vector4', 'ND_RealityKitTextureCubeLOD_vector4'}
 TAPS = ((0.0, 0.125), (0.25, 0.25), (0.5, 0.25), (0.75, 0.25), (1.0, 0.125))
+SKY_GAMMA = 1.12
 SKY_TILT_DEGREES = 180.0
 SKY_TILT_SINE = round(math.sin(math.radians(SKY_TILT_DEGREES)), 12)
 SKY_TILT_COSINE = round(math.cos(math.radians(SKY_TILT_DEGREES)), 12)
@@ -212,6 +213,29 @@ def patch_sky(editor, sampler):
     return True
 
 
+def patch_sky_gamma(editor, sampler):
+    marker = 'SkyGamma_' + sampler
+    if editor.has_marker(marker):
+        node = editor.nodes[identifier(editor.key + '/' + marker)]
+        exponent = editor.hash('in2')
+        for item in editor.graph.get('data', []):
+            if item['to_node'] == node['__uuid'] and item['to_connector_hash'] == exponent:
+                if item['data']['float'] == SKY_GAMMA:
+                    return False
+                item['data']['float'] = SKY_GAMMA
+                return True
+        raise ValueError('sky gamma exponent is not a literal')
+    source_marker = 'SkyOutput_' + sampler
+    if not editor.has_marker(source_marker):
+        raise ValueError('sky output marker is missing: ' + source_marker)
+    source = (identifier(editor.key + '/' + source_marker), editor.hash('out'))
+    links = [link for link in editor.graph['connections'] if link['from_node'] == source[0]]
+    editor.start('SkyGamma_' + sampler)
+    result = editor.node('ND_power_vector4FA', in1=source, in2=SKY_GAMMA)
+    editor.redirect(links, editor.mark(result, marker))
+    return True
+
+
 def patch_water(editor, texture, sampler):
     marker = 'WaterOutput_' + sampler
     if editor.has_marker(marker):
@@ -349,11 +373,18 @@ def patch_appearances(project, parser, author):
             for node, child in children(path):
                 for name in sorted(required[child]):
                     editor.connect(editor.parameter(name), node['__uuid'], editors[child].inputs[name]['id'])
-        sky_count = water_count = 0
+        for path in active:
+            if material != 'SkyDome':
+                continue
+            for item in graph(path)['interface'].get('inputs', []):
+                if item['name'] == 'SkyBrightness' and item.get('value', {}).get('__type') == 'tm_float':
+                    item['value']['float'] = 1.0
+        sky_count = water_count = gamma_count = 0
         for path, editor in editors.items():
             for texture, sampler in direct[path]:
                 if texture == 'SkyTexture_color':
                     sky_count += int(patch_sky(editor, sampler))
+                    gamma_count += int(patch_sky_gamma(editor, sampler))
                 elif texture in WATER_TEXTURES:
                     water_count += int(patch_water(editor, texture, sampler))
         changed = []
@@ -363,8 +394,8 @@ def patch_appearances(project, parser, author):
                 path.write_text(author.render_document(documents[path]))
                 changed.append(str(path))
         reports.append({'material': material, 'appearance_graphs': len(editors), 'sky_sampler_patches': sky_count,
-                        'water_sampler_patches': water_count, 'changed_graphs': len(changed),
-                        'parameters': sorted(required[material_path])})
+                        'water_sampler_patches': water_count, 'sky_gamma_graphs': gamma_count,
+                        'changed_graphs': len(changed), 'parameters': sorted(required[material_path])})
     return reports
 
 
@@ -405,8 +436,9 @@ def sync_sky_tilt(project, parser, author):
                 path.write_text(author.render_document(document))
                 aligned.append(str(path.relative_to(project)))
     sources = []
+    workspace = next(parent for parent in project.parents if (parent / 'scripts/shaders').is_dir())
     for name in SHADER_SOURCES:
-        path = project.parents[1] / 'scripts/shaders' / name
+        path = workspace / 'scripts/shaders' / name
         text = path.read_text()
         if SHADER_TILT_SOURCE not in text:
             continue

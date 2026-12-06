@@ -55,7 +55,8 @@ final class TidalEnvironmentRuntime {
     }
 
     private let surfaces: [Surface]
-    private weak var orbit: Entity?
+    private let orbit: DebrisOrbit
+    private var clock = DebrisClock()
     private weak var skyDome: Entity?
     private var skyBaseOrientation = simd_quatf(angle: 0, axis: [0, 1, 0])
     private var timeline = TidalMotionTimeline()
@@ -112,20 +113,12 @@ final class TidalEnvironmentRuntime {
         }
         try collect(root)
         surfaces = collected
-        let group = Entity()
-        group.name = "TidalDebrisOrbit"
-        root.addChild(group)
-        var fragments: [Entity] = []
-        func findFragments(_ entity: Entity) {
-            if TidalScenePlacement.isFragment(entity.name) {
-                fragments.append(entity)
-                return
-            }
-            for child in entity.children { findFragments(child) }
-        }
-        findFragments(root)
-        for fragment in fragments { fragment.setParent(group, preservingWorldTransform: true) }
-        orbit = group
+        let groups = Self.debrisGroups(in: root)
+        orbit = DebrisOrbit(groups: groups)
+        let counts = DebrisGroup.allCases
+            .map { "\($0)=" + String(groups[$0]?.count ?? 0) }
+            .joined(separator: " ")
+        logger.notice("Debris orbit \(counts, privacy: .public)")
         write(timeline.sample)
     }
 
@@ -134,11 +127,15 @@ final class TidalEnvironmentRuntime {
         write(timeline.sample)
     }
 
+    var timeScale: Double {
+        get { clock.timeScale }
+        set { clock.timeScale = newValue }
+    }
+
     func advance(by delta: Double) {
         timeline.advance(by: delta)
-        let sample = timeline.sample
-        orbit?.orientation = simd_quatf(angle: sample.orbitYaw, axis: [0, 1, 0])
-        write(sample)
+        write(timeline.sample)
+        if let seconds = clock.tick(.now) { orbit.write(at: seconds) }
     }
 
     private func write(_ sample: TidalMotionTimeline.Sample) {
@@ -230,6 +227,18 @@ final class TidalEnvironmentRuntime {
         logger.notice("Prewarm materials=\(representatives.count) longestSubmission=\(String(describing: longestSubmission), privacy: .public)")
         renderer.entities.removeAll()
         renderer.activeCamera = nil
+    }
+
+    private static func debrisGroups(in root: Entity) -> [DebrisGroup: [Entity]] {
+        var groups: [DebrisGroup: [Entity]] = [:]
+        func visit(_ entity: Entity) {
+            if DebrisGroup.isMember(entity.name), let group = DebrisGroup.region(of: entity) {
+                groups[group, default: []].append(entity)
+            }
+            for child in entity.children { visit(child) }
+        }
+        visit(root)
+        return groups
     }
 
     private func modify(_ surface: Surface, edit: (inout ShaderGraphMaterial) throws -> Void) {
