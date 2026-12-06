@@ -47,6 +47,7 @@ public struct EnvironmentCard: View {
     var isEnvironmentActive = false
     var detailVisibility: CGFloat = 1
     var atmosphericFade: CGFloat = 0
+    var allowsDetailInteraction = true
     var onEffectChange: (SpatialSceneDomain.EnvironmentEffect) -> Void = { _ in }
     var onExpand: () -> Void = {}
     var controlsEnabled = true
@@ -63,6 +64,7 @@ public struct EnvironmentCard: View {
 
         ZStack(alignment: .bottom) {
             backgroundImage
+            edgeBlurLayer
             topReadabilityScrim
             environmentInfoPanel
             topControls
@@ -158,15 +160,39 @@ public struct EnvironmentCard: View {
             height: metrics.height
         )
         .opacity(Double(clampedDetailVisibility))
-        .allowsHitTesting(clampedDetailVisibility == 1)
+        .allowsHitTesting(allowsDetailInteraction && clampedDetailVisibility == 1)
         .accessibilityHidden(clampedDetailVisibility < 1)
+    }
+
+    @ViewBuilder
+    private var edgeBlurLayer: some View {
+        if clampedDetailVisibility > 0 {
+            backgroundImage
+                .blur(radius: metrics.scrimBlurRadius, opaque: true)
+                .mask(edgeBlurMask)
+                .opacity(Double(clampedDetailVisibility))
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+        }
+    }
+
+    private var edgeBlurMask: some View {
+        VStack(spacing: 0) {
+            topReadabilityMask
+                .frame(height: metrics.topScrimHeight)
+            Spacer(minLength: 0)
+            infoMaterialFadeMask
+                .frame(height: metrics.informationHeight)
+        }
+        .frame(
+            width: metrics.width,
+            height: metrics.height
+        )
     }
 
     private var topReadabilityScrim: some View {
         VStack(spacing: 0) {
-            Rectangle()
-                .fill(DesignTokens.Surface.textScrimMaterial)
-                .mask(topReadabilityMask)
+            topReadabilityMask
                 .frame(height: metrics.topScrimHeight)
             Spacer(minLength: 0)
         }
@@ -174,9 +200,9 @@ public struct EnvironmentCard: View {
             width: metrics.width,
             height: metrics.height
         )
-        .opacity(Double(clampedDetailVisibility))
-        .allowsHitTesting(clampedDetailVisibility == 1)
-        .accessibilityHidden(clampedDetailVisibility < 1)
+        .opacity(DesignTokens.EnvironmentCard.scrimTintOpacity * Double(clampedDetailVisibility))
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
     }
 
     private var environmentInfoPanel: some View {
@@ -200,12 +226,11 @@ public struct EnvironmentCard: View {
                height: metrics.informationHeight,
                alignment: .bottomLeading)
         .background {
-            Rectangle()
-                .fill(DesignTokens.Surface.textScrimMaterial)
-                .mask(infoMaterialFadeMask)
+            infoMaterialFadeMask
+                .opacity(DesignTokens.EnvironmentCard.scrimTintOpacity)
         }
         .opacity(Double(clampedDetailVisibility))
-        .allowsHitTesting(clampedDetailVisibility == 1)
+        .allowsHitTesting(allowsDetailInteraction && clampedDetailVisibility == 1)
         .accessibilityHidden(clampedDetailVisibility < 1)
     }
 
@@ -237,6 +262,7 @@ public struct EnvironmentCard: View {
         isEnvironmentActive: Bool = false,
         detailVisibility: CGFloat = 1,
         atmosphericFade: CGFloat = 0,
+        allowsDetailInteraction: Bool = true,
         onEffectChange: @escaping (SpatialSceneDomain.EnvironmentEffect) -> Void = { _ in },
         onExpand: @escaping () -> Void = {},
         controlsEnabled: Bool = true,
@@ -249,6 +275,7 @@ public struct EnvironmentCard: View {
         self.isEnvironmentActive = isEnvironmentActive
         self.detailVisibility = detailVisibility
         self.atmosphericFade = atmosphericFade
+        self.allowsDetailInteraction = allowsDetailInteraction
         self.onEffectChange = onEffectChange
         self.onExpand = onExpand
         self.controlsEnabled = controlsEnabled
@@ -312,6 +339,162 @@ enum EnvironmentCarouselLayout {
     }
 }
 
+nonisolated enum EnvironmentCarouselMotion {
+    static func clamped(_ value: CGFloat, lowerBound: CGFloat, upperBound: CGFloat) -> CGFloat {
+        max(lowerBound, min(upperBound, value))
+    }
+
+    static func smoothstep(_ progress: CGFloat) -> CGFloat {
+        let clampedProgress = clamped(progress, lowerBound: 0, upperBound: 1)
+        return clampedProgress * clampedProgress * (3 - 2 * clampedProgress)
+    }
+
+    static func xOffset(
+        for position: CGFloat,
+        metrics: DesignTokens.EnvironmentCarousel.Metrics
+    ) -> CGFloat {
+        let distance = abs(position)
+        let sign: CGFloat = position < 0 ? -1 : 1
+        let baseOffset = distance <= 1
+            ? distance * metrics.centerCardGap
+            : metrics.centerCardGap + (distance - 1) * metrics.outerCardGap
+        return sign * (baseOffset + edgeExitProgress(for: distance) * metrics.edgeSlideOutDistance)
+    }
+
+    static func zOffset(
+        for position: CGFloat,
+        metrics: DesignTokens.EnvironmentCarousel.Metrics
+    ) -> CGFloat {
+        let distance = abs(position)
+        let baseOffset = metrics.centerDepthOffset - distance * metrics.sideDepthOffset
+        let edgeExitOffset = edgeExitProgress(for: distance) * metrics.edgeDepthRetreat
+        return max(metrics.windowFrontClearance, baseOffset - edgeExitOffset)
+    }
+
+    static func cardOpacity(for position: CGFloat) -> CGFloat {
+        let distance = abs(position)
+        if distance <= DesignTokens.EnvironmentCarousel.fullOpacityDistance {
+            return 1
+        }
+        if distance <= DesignTokens.EnvironmentCarousel.firstSideOpacityDistance {
+            return interpolatedOpacity(
+                from: 1,
+                to: DesignTokens.EnvironmentCarousel.firstSideOpacity,
+                distance: distance,
+                start: DesignTokens.EnvironmentCarousel.fullOpacityDistance,
+                end: DesignTokens.EnvironmentCarousel.firstSideOpacityDistance
+            )
+        }
+        if distance <= DesignTokens.EnvironmentCarousel.fullFadeDistance {
+            return interpolatedOpacity(
+                from: DesignTokens.EnvironmentCarousel.firstSideOpacity,
+                to: 0,
+                distance: distance,
+                start: DesignTokens.EnvironmentCarousel.firstSideOpacityDistance,
+                end: DesignTokens.EnvironmentCarousel.fullFadeDistance
+            )
+        }
+        return 0
+    }
+
+    static func detailVisibility(for position: CGFloat) -> CGFloat {
+        let distance = abs(position)
+        let start = DesignTokens.EnvironmentCarousel.detailRevealStart
+        let complete = DesignTokens.EnvironmentCarousel.detailRevealComplete
+        guard distance < start else { return 0 }
+        let revealRange = start - complete
+        guard revealRange > 0 else { return 1 }
+        return smoothstep((start - distance) / revealRange)
+    }
+
+    static func atmosphericFade(for position: CGFloat) -> CGFloat {
+        let distance = abs(position)
+        let start = DesignTokens.EnvironmentCarousel.atmosphericFadeStart
+        let end = DesignTokens.EnvironmentCarousel.atmosphericFadeEnd
+        guard distance > start else { return 0 }
+        let fadeRange = end - start
+        guard fadeRange > 0 else { return DesignTokens.EnvironmentCarousel.atmosphericFadeMaxOpacity }
+        let progress = smoothstep((distance - start) / fadeRange)
+        let edgeBoost = edgeExitProgress(for: distance) * DesignTokens.EnvironmentCarousel.edgeAtmosphericBoost
+        return min(1, progress * DesignTokens.EnvironmentCarousel.atmosphericFadeMaxOpacity + edgeBoost)
+    }
+
+    static func edgeExitProgress(for distance: CGFloat) -> CGFloat {
+        let start = DesignTokens.EnvironmentCarousel.edgeExitStart
+        let end = DesignTokens.EnvironmentCarousel.edgeExitEnd
+        guard distance > start else { return 0 }
+        let exitRange = end - start
+        guard exitRange > 0 else { return 1 }
+        let rawProgress = clamped((distance - start) / exitRange, lowerBound: 0, upperBound: 1)
+        return rawProgress * rawProgress
+    }
+
+    static func zIndex(for position: CGFloat) -> Double {
+        DesignTokens.EnvironmentCarousel.zIndexBase
+            - Double(abs(position)) * DesignTokens.EnvironmentCarousel.zIndexDistanceStep
+    }
+
+    private static func interpolatedOpacity(
+        from startOpacity: CGFloat,
+        to endOpacity: CGFloat,
+        distance: CGFloat,
+        start: CGFloat,
+        end: CGFloat
+    ) -> CGFloat {
+        let range = end - start
+        guard range > 0 else { return endOpacity }
+        let easedProgress = smoothstep((distance - start) / range)
+        return startOpacity + (endOpacity - startOpacity) * easedProgress
+    }
+}
+
+private struct EnvironmentCarouselCardSlot: View, Animatable {
+    var visualPosition: CGFloat
+    let environment: FeaturedEnvironment
+    let effect: SpatialSceneDomain.EnvironmentEffect
+    let isEnvironmentActive: Bool
+    let isDragging: Bool
+    let controlsEnabled: Bool
+    let isDefault: Bool
+    let scale: CGFloat
+    let metrics: DesignTokens.EnvironmentCarousel.Metrics
+    let onEffectChange: (SpatialSceneDomain.EnvironmentEffect) -> Void
+    let onExpand: () -> Void
+    let onSetDefault: () -> Void
+
+    nonisolated var animatableData: CGFloat {
+        get { visualPosition }
+        set { visualPosition = newValue }
+    }
+
+    var body: some View {
+        let distance = abs(visualPosition)
+        let isCentered = distance < DesignTokens.EnvironmentCarousel.centerHitTestingDistance
+        let detailVisibility = EnvironmentCarouselMotion.detailVisibility(for: visualPosition)
+        let atmosphericFade = EnvironmentCarouselMotion.atmosphericFade(for: visualPosition)
+
+        EnvironmentCard(
+            environment: environment,
+            effect: effect,
+            isEnvironmentActive: isEnvironmentActive,
+            detailVisibility: detailVisibility,
+            atmosphericFade: atmosphericFade,
+            allowsDetailInteraction: !isDragging,
+            onEffectChange: onEffectChange,
+            onExpand: onExpand,
+            controlsEnabled: controlsEnabled,
+            isDefault: isDefault,
+            onSetDefault: onSetDefault,
+            scale: scale
+        )
+        .allowsHitTesting(!isDragging && isCentered)
+        .opacity(Double(EnvironmentCarouselMotion.cardOpacity(for: visualPosition)))
+        .enchronSpatialOffset(z: EnvironmentCarouselMotion.zOffset(for: visualPosition, metrics: metrics))
+        .offset(x: EnvironmentCarouselMotion.xOffset(for: visualPosition, metrics: metrics))
+        .accessibilityHidden(!isCentered)
+    }
+}
+
 struct EnvironmentCardCarousel: View {
 #if DEBUG
     @Environment(PlaybackSessionModel.self) private var appModel
@@ -332,9 +515,7 @@ struct EnvironmentCardCarousel: View {
     @State private var dragTranslation: CGFloat = 0
     @State private var isDragging = false
     @State private var isSettling = false
-    @State private var detailsVisible = true
     @State private var motionGeneration = 0
-    @State private var detailRevealTask: Task<Void, Never>?
 
     private var compositionScale: CGFloat {
         availableWidth / DesignTokens.EnvironmentCarousel.referenceWindowWidth
@@ -358,25 +539,21 @@ struct EnvironmentCardCarousel: View {
                 EmptyView()
             } else {
                 ForEach(renderItems) { item in
-                    EnvironmentCard(
+                    EnvironmentCarouselCardSlot(
+                        visualPosition: item.visualPosition,
                         environment: item.environment,
                         effect: effect,
                         isEnvironmentActive: activeEnvironment != nil,
-                        detailVisibility: interactionDetailVisibility(for: item.visualPosition),
-                        atmosphericFade: atmosphericFade(for: item.visualPosition),
-                        onEffectChange: onEffectChange,
-                        onExpand: onToggle,
+                        isDragging: isDragging,
                         controlsEnabled: controlsEnabled,
                         isDefault: item.environment.environment == cardDefaultEnvironment,
-                        onSetDefault: { onSetDefault(item.environment.environment) },
-                        scale: compositionScale
+                        scale: compositionScale,
+                        metrics: metrics,
+                        onEffectChange: onEffectChange,
+                        onExpand: onToggle,
+                        onSetDefault: { onSetDefault(item.environment.environment) }
                     )
-                    .allowsHitTesting(abs(item.visualPosition) < Metrics.centerHitTestingDistance)
-                    .opacity(Double(cardOpacity(for: item.visualPosition)))
-                    .enchronSpatialOffset(z: zOffset(for: item.visualPosition))
-                    .offset(x: xOffset(for: item.visualPosition))
-                    .zIndex(zIndex(for: item.visualPosition))
-                    .accessibilityHidden(abs(item.visualPosition) >= Metrics.centerHitTestingDistance)
+                    .zIndex(EnvironmentCarouselMotion.zIndex(for: item.visualPosition))
                 }
             }
         }
@@ -417,11 +594,9 @@ struct EnvironmentCardCarousel: View {
 
     private func centerDefaultEnvironment() {
         motionGeneration += 1
-        detailRevealTask?.cancel()
         dragTranslation = 0
         isDragging = false
         isSettling = false
-        detailsVisible = true
         scrollPosition = EnvironmentCarouselLayout.initialPosition(
             environments: environments, cardDefaultEnvironment: cardDefaultEnvironment
         )
@@ -433,7 +608,7 @@ struct EnvironmentCardCarousel: View {
             scrollPosition: currentScrollPosition,
             maximumDistance: activeRenderCardDistance
         ).map { slot in
-            return RenderItem(
+            RenderItem(
                 id: slot.id,
                 visualPosition: slot.visualPosition,
                 environment: environments[slot.environmentIndex]
@@ -451,10 +626,6 @@ struct EnvironmentCardCarousel: View {
         return scrollPosition + gestureProgress
     }
 
-    private var interactionDetailScale: CGFloat {
-        detailsVisible && !isDragging ? 1 : 0
-    }
-
     private var dragGesture: some Gesture {
         DragGesture(minimumDistance: DesignTokens.Stroke.regular)
             .onChanged { value in
@@ -463,10 +634,8 @@ struct EnvironmentCardCarousel: View {
                     appModel.recordSurfaceInputProbe("environmentHome drag=began", retention: .evidence)
 #endif
                     motionGeneration += 1
-                    detailRevealTask?.cancel()
                     isDragging = true
                     isSettling = false
-                    detailsVisible = false
                 }
                 dragTranslation = value.translation.width
             }
@@ -482,12 +651,10 @@ struct EnvironmentCardCarousel: View {
                     actualPosition: actualPosition,
                     projectedPosition: projectedPosition
                 )
-                let targetStepDistance = abs(targetPosition - scrollPosition)
                 let generation = motionGeneration
 
                 isDragging = false
                 isSettling = true
-                scheduleDetailReveal(for: generation, stepDistance: targetStepDistance)
                 withAnimation(
                     DesignTokens.AnimationToken.sceneCarouselSettle,
                     completionCriteria: .logicallyComplete
@@ -498,55 +665,21 @@ struct EnvironmentCardCarousel: View {
                     guard generation == motionGeneration else {
                         return
                     }
-                    var transaction = Transaction()
-                    transaction.disablesAnimations = true
-                    withTransaction(transaction) {
-                        scrollPosition = normalizedScrollPosition(targetPosition)
-                        isSettling = false
-                    }
+                    isSettling = false
                 }
             }
-    }
-
-    private func scheduleDetailReveal(for generation: Int, stepDistance: CGFloat) {
-        detailRevealTask?.cancel()
-        detailRevealTask = Task { @MainActor in
-            try? await Task.sleep(nanoseconds: detailRevealDelay(for: stepDistance))
-            guard !Task.isCancelled,
-                  generation == motionGeneration,
-                  !isDragging
-            else {
-                return
-            }
-
-            withAnimation(DesignTokens.AnimationToken.fadeIn) {
-                detailsVisible = true
-            }
-        }
-    }
-
-    private func detailRevealDelay(for stepDistance: CGFloat) -> UInt64 {
-        Metrics.detailRevealDelayNanoseconds
-            + UInt64(max(0, stepDistance.rounded(.down))) * Metrics.detailRevealDelayPerStepNanoseconds
-    }
-
-    private func normalizedScrollPosition(_ position: CGFloat) -> CGFloat {
-        guard !environments.isEmpty else { return 0 }
-        let environmentCount = CGFloat(environments.count)
-        let remainder = position.truncatingRemainder(dividingBy: environmentCount)
-        return remainder >= 0 ? remainder : remainder + environmentCount
     }
 
     private func targetScrollPosition(actualPosition: CGFloat, projectedPosition: CGFloat) -> CGFloat {
         let actualDelta = actualPosition - scrollPosition
         let rawProjectedDelta = projectedPosition - scrollPosition
-        let projectedDelta = clamped(
+        let projectedDelta = EnvironmentCarouselMotion.clamped(
             rawProjectedDelta,
             lowerBound: actualDelta - Metrics.maximumPredictedStepLead,
             upperBound: actualDelta + Metrics.maximumPredictedStepLead
         )
         let dominantDelta = abs(projectedDelta) > abs(actualDelta) ? projectedDelta : actualDelta
-        let boundedDelta = clamped(
+        let boundedDelta = EnvironmentCarouselMotion.clamped(
             dominantDelta,
             lowerBound: -Metrics.maximumStepPerGesture,
             upperBound: Metrics.maximumStepPerGesture
@@ -560,129 +693,12 @@ struct EnvironmentCardCarousel: View {
         return scrollPosition + roundedDelta
     }
 
-    private func clamped(_ value: CGFloat, lowerBound: CGFloat, upperBound: CGFloat) -> CGFloat {
-        max(lowerBound, min(upperBound, value))
-    }
-
-    private func xOffset(for position: CGFloat) -> CGFloat {
-        let distance = abs(position)
-        let sign: CGFloat = position < 0 ? -1 : 1
-        let baseOffset = distance <= 1
-            ? distance * metrics.centerCardGap
-            : metrics.centerCardGap + (distance - 1) * metrics.outerCardGap
-        return sign * (baseOffset + edgeExitProgress(for: distance) * metrics.edgeSlideOutDistance)
-    }
-
-    private func zOffset(for position: CGFloat) -> CGFloat {
-        let distance = abs(position)
-        let baseOffset = metrics.centerDepthOffset - distance * metrics.sideDepthOffset
-        let edgeExitOffset = edgeExitProgress(for: distance) * metrics.edgeDepthRetreat
-        return max(metrics.windowFrontClearance, baseOffset - edgeExitOffset)
-    }
-
-    private func cardOpacity(for position: CGFloat) -> CGFloat {
-        let distance = abs(position)
-
-        if distance <= Metrics.fullOpacityDistance {
-            return 1
-        } else if distance <= Metrics.firstSideOpacityDistance {
-            return interpolatedOpacity(
-                from: 1,
-                to: Metrics.firstSideOpacity,
-                distance: distance,
-                start: Metrics.fullOpacityDistance,
-                end: Metrics.firstSideOpacityDistance
-            )
-        } else if distance <= Metrics.fullFadeDistance {
-            return interpolatedOpacity(
-                from: Metrics.firstSideOpacity,
-                to: 0,
-                distance: distance,
-                start: Metrics.firstSideOpacityDistance,
-                end: Metrics.fullFadeDistance
-            )
-        }
-
-        return 0
-    }
-
-    private func interpolatedOpacity(
-        from startOpacity: CGFloat,
-        to endOpacity: CGFloat,
-        distance: CGFloat,
-        start: CGFloat,
-        end: CGFloat
-    ) -> CGFloat {
-        let range = end - start
-        guard range > 0 else { return endOpacity }
-        let progress = clamped((distance - start) / range, lowerBound: 0, upperBound: 1)
-        let easedProgress = progress * progress * (3 - 2 * progress)
-        return startOpacity + (endOpacity - startOpacity) * easedProgress
-    }
-
-    private func interactionDetailVisibility(for position: CGFloat) -> CGFloat {
-        detailVisibility(for: position) * interactionDetailScale
-    }
-
-    private func detailVisibility(for position: CGFloat) -> CGFloat {
-        let distance = abs(position)
-        guard distance < Metrics.detailRevealStart else { return 0 }
-
-        let revealRange = Metrics.detailRevealStart - Metrics.detailRevealComplete
-        guard revealRange > 0 else { return 1 }
-
-        return max(0, min(1, (Metrics.detailRevealStart - distance) / revealRange))
-    }
-
-    private func atmosphericFade(for position: CGFloat) -> CGFloat {
-        let distance = abs(position)
-        guard distance > Metrics.atmosphericFadeStart else { return 0 }
-
-        let fadeRange = Metrics.atmosphericFadeEnd - Metrics.atmosphericFadeStart
-        guard fadeRange > 0 else { return Metrics.atmosphericFadeMaxOpacity }
-
-        let progress = max(0, min(1, (distance - Metrics.atmosphericFadeStart) / fadeRange))
-        let edgeBoost = edgeExitProgress(for: distance) * Metrics.edgeAtmosphericBoost
-        return min(1, progress * Metrics.atmosphericFadeMaxOpacity + edgeBoost)
-    }
-
-    private func edgeExitProgress(for distance: CGFloat) -> CGFloat {
-        guard distance > Metrics.edgeExitStart else { return 0 }
-
-        let exitRange = Metrics.edgeExitEnd - Metrics.edgeExitStart
-        guard exitRange > 0 else { return 1 }
-
-        let rawProgress = max(0, min(1, (distance - Metrics.edgeExitStart) / exitRange))
-        return rawProgress * rawProgress
-    }
-
-    private func zIndex(for position: CGFloat) -> Double {
-        DesignTokens.EnvironmentCarousel.zIndexBase
-            - Double(abs(position)) * DesignTokens.EnvironmentCarousel.zIndexDistanceStep
-    }
-
     private enum Metrics {
         static let snapThreshold: CGFloat = DesignTokens.EnvironmentCarousel.snapThreshold
         static let maximumPredictedStepLead: CGFloat = DesignTokens.EnvironmentCarousel.maximumPredictedStepLead
         static let maximumStepPerGesture: CGFloat = DesignTokens.EnvironmentCarousel.maximumStepPerGesture
-        static let detailRevealDelayNanoseconds = DesignTokens.EnvironmentCarousel.detailRevealDelayNanoseconds
-        static let detailRevealDelayPerStepNanoseconds =
-            DesignTokens.EnvironmentCarousel.detailRevealDelayPerStepNanoseconds
-        static let centerHitTestingDistance: CGFloat = DesignTokens.EnvironmentCarousel.centerHitTestingDistance
         static let stableRenderCardDistance: CGFloat = DesignTokens.EnvironmentCarousel.stableRenderCardDistance
         static let motionRenderCardDistance: CGFloat = DesignTokens.EnvironmentCarousel.motionRenderCardDistance
-        static let fullOpacityDistance: CGFloat = DesignTokens.EnvironmentCarousel.fullOpacityDistance
-        static let firstSideOpacityDistance: CGFloat = DesignTokens.EnvironmentCarousel.firstSideOpacityDistance
-        static let fullFadeDistance: CGFloat = DesignTokens.EnvironmentCarousel.fullFadeDistance
-        static let firstSideOpacity: CGFloat = DesignTokens.EnvironmentCarousel.firstSideOpacity
-        static let edgeExitStart: CGFloat = DesignTokens.EnvironmentCarousel.edgeExitStart
-        static let edgeExitEnd: CGFloat = DesignTokens.EnvironmentCarousel.edgeExitEnd
-        static let edgeAtmosphericBoost: CGFloat = DesignTokens.EnvironmentCarousel.edgeAtmosphericBoost
-        static let atmosphericFadeStart: CGFloat = DesignTokens.EnvironmentCarousel.atmosphericFadeStart
-        static let atmosphericFadeEnd: CGFloat = DesignTokens.EnvironmentCarousel.atmosphericFadeEnd
-        static let atmosphericFadeMaxOpacity: CGFloat = DesignTokens.EnvironmentCarousel.atmosphericFadeMaxOpacity
-        static let detailRevealStart: CGFloat = DesignTokens.EnvironmentCarousel.detailRevealStart
-        static let detailRevealComplete: CGFloat = DesignTokens.EnvironmentCarousel.detailRevealComplete
     }
 
     private struct RenderItem: Identifiable {

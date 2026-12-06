@@ -1,3 +1,4 @@
+import DesignSystem
 import EnvironmentSceneContract
 import Foundation
 import AVFoundation
@@ -336,6 +337,44 @@ struct DefaultCardEnvironmentTests {
             maximumDistance: 2
         ).filter { $0.visualPosition == 0 }
         #expect(centered.map(\.environmentIndex) == [1])
+    }
+
+    @Test("carousel detail visibility is strictly symmetric, smooth, and mutually exclusive across adjacent cards")
+    func carouselDetailVisibilityIsSymmetricAndExclusive() {
+        let complete = DesignTokens.EnvironmentCarousel.detailRevealComplete
+        let start = DesignTokens.EnvironmentCarousel.detailRevealStart
+        let midpoint = (complete + start) / 2
+
+        #expect(EnvironmentCarouselMotion.detailVisibility(for: 0) == 1)
+        #expect(EnvironmentCarouselMotion.detailVisibility(for: complete) == 1)
+        #expect(EnvironmentCarouselMotion.detailVisibility(for: -complete) == 1)
+        #expect(abs(EnvironmentCarouselMotion.detailVisibility(for: midpoint) - 0.5) < 1e-9)
+        #expect(abs(EnvironmentCarouselMotion.detailVisibility(for: -midpoint) - 0.5) < 1e-9)
+        #expect(EnvironmentCarouselMotion.detailVisibility(for: start) == 0)
+        #expect(EnvironmentCarouselMotion.detailVisibility(for: -start) == 0)
+        #expect(EnvironmentCarouselMotion.detailVisibility(for: 1) == 0)
+
+        var previous = CGFloat(1)
+        for step in 1...40 {
+            let d = complete + (start - complete) * CGFloat(step) / 40
+            let left = EnvironmentCarouselMotion.detailVisibility(for: -d)
+            let right = EnvironmentCarouselMotion.detailVisibility(for: d)
+            #expect(left == right)
+            #expect(right < previous)
+            previous = right
+
+            #expect(
+                EnvironmentCarouselMotion.atmosphericFade(for: -d)
+                    == EnvironmentCarouselMotion.atmosphericFade(for: d)
+            )
+        }
+
+        for step in 0...100 {
+            let p = CGFloat(step) / 100
+            let current = EnvironmentCarouselMotion.detailVisibility(for: -p)
+            let next = EnvironmentCarouselMotion.detailVisibility(for: 1 - p)
+            #expect(!(current > 0 && next > 0))
+        }
     }
 
     @Test("unsupported saved card preferences use Ocean")

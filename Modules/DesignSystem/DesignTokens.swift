@@ -412,6 +412,8 @@ public enum DesignTokens {
         public static let atmosphericContrastReduction: CGFloat = 0.68
         public static let atmosphericDesaturation: CGFloat = 0.38
         public static let atmosphericBlurRadius: CGFloat = 2.6
+        public static let scrimBlurRadius: CGFloat = 18
+        public static let scrimTintOpacity: Double = 0.42
 
         public struct Metrics {
             public let width: CGFloat
@@ -422,6 +424,7 @@ public enum DesignTokens {
             public let informationPaddingBottom: CGFloat
             public let topScrimHeight: CGFloat
             public let atmosphericBlurRadius: CGFloat
+            public let scrimBlurRadius: CGFloat
         }
 
         public static func metrics(scale: CGFloat) -> Metrics {
@@ -433,7 +436,8 @@ public enum DesignTokens {
                 informationPaddingH: informationPaddingH * scale,
                 informationPaddingBottom: informationPaddingBottom * scale,
                 topScrimHeight: topScrimHeight * scale,
-                atmosphericBlurRadius: atmosphericBlurRadius * scale
+                atmosphericBlurRadius: atmosphericBlurRadius * scale,
+                scrimBlurRadius: scrimBlurRadius * scale
             )
         }
     }
@@ -468,10 +472,8 @@ public enum DesignTokens {
         public static let snapThreshold: CGFloat = 0.32
         public static let maximumPredictedStepLead: CGFloat = 1.15
         public static let maximumStepPerGesture: CGFloat = 3
-        public static let detailRevealDelayNanoseconds: UInt64 = 120_000_000
-        public static let detailRevealDelayPerStepNanoseconds: UInt64 = 70_000_000
-        public static let detailRevealStart: CGFloat = 0.48
-        public static let detailRevealComplete: CGFloat = 0.10
+        public static let detailRevealStart: CGFloat = 0.46
+        public static let detailRevealComplete: CGFloat = 0.06
         public static let centerHitTestingDistance: CGFloat = 0.12
         public static let stableRenderCardDistance: CGFloat = 1.55
         public static let motionRenderCardDistance: CGFloat = 2.18
