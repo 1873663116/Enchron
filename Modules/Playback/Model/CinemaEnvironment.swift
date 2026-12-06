@@ -14,6 +14,7 @@ nonisolated extension SpatialSceneDomain {
         case tidal
 
         public static let cardEnvironments: [Self] = [.ocean, .tidal]
+        public static let defaultCardEnvironment: Self = .tidal
 
         public var isCardEnvironment: Bool {
             self != .quietRoom
@@ -90,9 +91,12 @@ public nonisolated enum EnvironmentSceneMapping {
     }
 
     @MainActor private static var scenes: [SpatialSceneDomain.CinemaEnvironment: any EnvironmentScene] = [:]
+    @MainActor private static var preparedEntities: [SpatialSceneDomain.CinemaEnvironment: Entity] = [:]
     @MainActor private static var prefetchTasks: [SpatialSceneDomain.CinemaEnvironment: Task<Entity, Error>] = [:]
     @MainActor private static var prefetchOwners: [SpatialSceneDomain.CinemaEnvironment: Set<EnvironmentPrefetchOwner>] = [:]
     @MainActor private static var prefetchStarted: [SpatialSceneDomain.CinemaEnvironment: ContinuousClock.Instant] = [:]
+    @MainActor private static var prefetchGeneration: [SpatialSceneDomain.CinemaEnvironment: UInt64] = [:]
+    @MainActor private static var prefetchQueueTask: Task<Void, Never>?
 
     @MainActor
     public static func prefetch(
@@ -109,39 +113,77 @@ public nonisolated enum EnvironmentSceneMapping {
                 prefetchOwners[environment] = owners
                 continue
             }
+            prefetchGeneration[environment] = (prefetchGeneration[environment] ?? 0) &+ 1
             prefetchOwners[environment] = nil
             prefetchTasks[environment]?.cancel()
             prefetchTasks[environment] = nil
+            preparedEntities[environment] = nil
             prefetchStarted[environment] = nil
             scenes[environment] = nil
         }
         for environment in requested {
+            startPrefetch(for: environment, owner: owner)
+        }
+    }
+
+    @MainActor
+    public static func prewarmCardEnvironmentsInBackground() {
+        TidalEnvironmentScene.prewarmBackground()
+        OceanEnvironmentScene.prewarmBackground()
+    }
+
+    @MainActor
+    public static func prefetchCardEnvironments(
+        prioritizing primary: SpatialSceneDomain.CinemaEnvironment,
+        owner: EnvironmentPrefetchOwner = .app
+    ) {
+        let primaryCard = primary.isCardEnvironment ? primary : .defaultCardEnvironment
+        let ordered = [primaryCard] + SpatialSceneDomain.CinemaEnvironment.cardEnvironments.filter {
+            $0 != primaryCard
+        }
+        for environment in ordered {
             prefetchOwners[environment, default: []].insert(owner)
-            guard prefetchTasks[environment] == nil else { continue }
-            let scene = scene(for: environment)
-            prefetchStarted[environment] = ContinuousClock().now
-            prefetchTasks[environment] = Task { @MainActor in
-                let root = try await scene.load()
-                if let ocean = scene as? OceanEnvironmentScene {
-                    ocean.prewarmRuntime(in: root)
+        }
+        startPrefetch(for: primaryCard, owner: owner)
+        prefetchQueueTask?.cancel()
+        prefetchQueueTask = Task { @MainActor in
+            for environment in ordered {
+                guard Task.isCancelled == false else { return }
+                if preparedEntities[environment] != nil {
+                    continue
                 }
-                try Task.checkCancellation()
-                return root
+                startPrefetch(for: environment, owner: owner)
+                if let task = prefetchTasks[environment] {
+                    _ = try? await task.value
+                }
             }
         }
+    }
+
+    @MainActor
+    public static func isPrepared(
+        for environment: SpatialSceneDomain.CinemaEnvironment
+    ) -> Bool {
+        preparedEntities[environment] != nil
     }
 
     @MainActor
     public static func waitForPrefetch(
         for environment: SpatialSceneDomain.CinemaEnvironment
     ) async throws {
+        if preparedEntities[environment] != nil {
+            return
+        }
         guard let task = prefetchTasks[environment] else { return }
+        let generation = prefetchGeneration[environment]
         do {
             _ = try await task.value
         } catch {
-            if prefetchTasks[environment] == task {
+            if prefetchGeneration[environment] == generation {
+                prefetchGeneration[environment] = (generation ?? 0) &+ 1
                 prefetchTasks[environment] = nil
                 prefetchOwners[environment] = nil
+                preparedEntities[environment] = nil
                 prefetchStarted[environment] = nil
                 scenes[environment] = nil
             }
@@ -150,15 +192,78 @@ public nonisolated enum EnvironmentSceneMapping {
     }
 
     @MainActor
+    public static func takeReadyPrepared(
+        for environment: SpatialSceneDomain.CinemaEnvironment
+    ) -> (entity: Entity, scene: any EnvironmentScene)? {
+        guard let entity = preparedEntities.removeValue(forKey: environment) else {
+            return nil
+        }
+        let scene = scene(for: environment)
+        prefetchGeneration[environment] = (prefetchGeneration[environment] ?? 0) &+ 1
+        prefetchTasks[environment] = nil
+        prefetchOwners[environment] = nil
+        prefetchStarted[environment] = nil
+        return (entity, scene)
+    }
+
+    @MainActor
     public static func takePrefetch(
         for environment: SpatialSceneDomain.CinemaEnvironment
     ) -> Task<Entity, Error>? {
-        defer {
-            prefetchTasks[environment] = nil
-            prefetchOwners[environment] = nil
-            prefetchStarted[environment] = nil
+        prefetchGeneration[environment] = (prefetchGeneration[environment] ?? 0) &+ 1
+        let ready = preparedEntities.removeValue(forKey: environment)
+        let task = prefetchTasks.removeValue(forKey: environment)
+        prefetchOwners[environment] = nil
+        prefetchStarted[environment] = nil
+        if let task {
+            return task
         }
-        return prefetchTasks[environment]
+        if let ready {
+            return Task { @MainActor in ready }
+        }
+        return nil
+    }
+
+    @MainActor
+    public static func returnPrepared(
+        _ entity: Entity,
+        scene: any EnvironmentScene,
+        for environment: SpatialSceneDomain.CinemaEnvironment,
+        owner: EnvironmentPrefetchOwner = .app
+    ) {
+        guard preparedEntities[environment] == nil,
+              prefetchTasks[environment] == nil else {
+            return
+        }
+        entity.removeFromParent()
+        scene.prepareForReuse(in: entity)
+        prefetchGeneration[environment] = (prefetchGeneration[environment] ?? 0) &+ 1
+        scenes[environment] = scene
+        preparedEntities[environment] = entity
+        prefetchOwners[environment, default: []].insert(owner)
+        prefetchStarted[environment] = nil
+    }
+
+    @MainActor
+    public static func evict(
+        _ environment: SpatialSceneDomain.CinemaEnvironment
+    ) {
+        prefetchGeneration[environment] = (prefetchGeneration[environment] ?? 0) &+ 1
+        prefetchTasks.removeValue(forKey: environment)?.cancel()
+        preparedEntities[environment] = nil
+        prefetchOwners[environment] = nil
+        prefetchStarted[environment] = nil
+        scenes[environment] = nil
+    }
+
+    @MainActor
+    public static func evictAll() {
+        prefetchQueueTask?.cancel()
+        prefetchQueueTask = nil
+        for environment in SpatialSceneDomain.CinemaEnvironment.allCases {
+            evict(environment)
+        }
+        TidalEnvironmentScene.evictBackgroundCache()
     }
 
     @MainActor
@@ -183,6 +288,33 @@ public nonisolated enum EnvironmentSceneMapping {
         scenes[environment] = scene
         return scene
     }
+
+    @MainActor
+    private static func startPrefetch(
+        for environment: SpatialSceneDomain.CinemaEnvironment,
+        owner: EnvironmentPrefetchOwner
+    ) {
+        prefetchOwners[environment, default: []].insert(owner)
+        guard preparedEntities[environment] == nil,
+              prefetchTasks[environment] == nil else {
+            return
+        }
+        let scene = scene(for: environment)
+        let generation = (prefetchGeneration[environment] ?? 0) &+ 1
+        prefetchGeneration[environment] = generation
+        prefetchStarted[environment] = ContinuousClock().now
+        prefetchTasks[environment] = Task { @MainActor in
+            let root = try await scene.load()
+            if let ocean = scene as? OceanEnvironmentScene {
+                await ocean.prewarmRuntimeAsync(in: root)
+            }
+            try Task.checkCancellation()
+            if prefetchGeneration[environment] == generation {
+                preparedEntities[environment] = root
+            }
+            return root
+        }
+    }
 }
 
 public struct EnvironmentPrefetchOwner: Hashable, Sendable, CustomStringConvertible {
@@ -194,6 +326,7 @@ public struct EnvironmentPrefetchOwner: Hashable, Sendable, CustomStringConverti
 
     public var description: String { name }
 
+    public static let app = EnvironmentPrefetchOwner("app")
     public static let views = EnvironmentPrefetchOwner("views")
     public static let session = EnvironmentPrefetchOwner("session")
 }

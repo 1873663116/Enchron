@@ -113,6 +113,17 @@ public final class OceanEnvironmentScene: EnvironmentScene {
 
     public init() {}
 
+    public static func prewarmBackground() {
+        Task.detached(priority: .utility) {
+            await OceanProbeRenderer.prewarmMetal()
+        }
+        if let parameters = try? OceanProbeParameters(Self.authoredSimulation) {
+            Task { @MainActor in
+                _ = await SwellSpectrumCalibrationCache.shared.value(for: parameters)
+            }
+        }
+    }
+
     public var descriptor: EnvironmentSceneDescriptor { Self.descriptor }
 
     public static func registerRuntimeIfNeeded() {
@@ -126,6 +137,7 @@ public final class OceanEnvironmentScene: EnvironmentScene {
         Self.registerRuntimeIfNeeded()
         let parameters = try OceanProbeParameters(Self.authoredSimulation)
         async let calibration = SwellSpectrumCalibrationCache.shared.value(for: parameters)
+        async let metalPrewarm: Void = OceanProbeRenderer.prewarmMetal()
         guard let url = Bundle.module.url(forResource: Self.resourceName, withExtension: "reality") else {
             throw EnvironmentSceneLoadingError.resourceMissing(Self.resourceName)
         }
@@ -153,6 +165,7 @@ public final class OceanEnvironmentScene: EnvironmentScene {
         SkyRotation.install(in: root)
         authoredLighting = captureAuthoredLighting(in: root)
         _ = await calibration
+        await metalPrewarm
         try Task.checkCancellation()
         return root
     }
@@ -240,6 +253,27 @@ public final class OceanEnvironmentScene: EnvironmentScene {
         audio.setVideoPlaying(isPlaying)
     }
 
+    public func prepareForReuse(in root: Entity) {
+        audio.stop()
+        while let surface = root.findEntity(named: OceanProbeSystem.surfaceName) {
+            surface.removeFromParent()
+        }
+        while let light = root.findEntity(named: RuntimeEnvironmentLighting.lightEntityName) {
+            light.removeFromParent()
+        }
+        lastMaterialWrite = nil
+        lastMaterialSource = nil
+        if let source = root.findEntity(named: Self.materialSourceEntityName),
+           var model = source.components[ModelComponent.self],
+           var material = model.materials.first as? ShaderGraphMaterial {
+            try? material.setParameter(name: Self.reflectionStrengthParameter, value: .float(0))
+            try? material.setParameter(name: Self.areaLightStrengthParameter, value: .float(0))
+            model.materials[0] = material
+            source.components.set(model)
+        }
+        OceanMaterialSyncEpoch.bump()
+    }
+
     public func prewarmRuntime(in root: Entity) {
         guard let dome = root.findEntity(named: Self.skyDomeEntityName),
               let model = dome.components[ModelComponent.self],
@@ -248,6 +282,16 @@ public final class OceanEnvironmentScene: EnvironmentScene {
             return
         }
         RuntimeEnvironmentLighting.prewarm(sky: SkyAppearance(material: sky))
+    }
+
+    public func prewarmRuntimeAsync(in root: Entity) async {
+        guard let dome = root.findEntity(named: Self.skyDomeEntityName),
+              let model = dome.components[ModelComponent.self],
+              let sky = model.materials.first as? ShaderGraphMaterial
+        else {
+            return
+        }
+        await RuntimeEnvironmentLighting.prewarmAsync(sky: SkyAppearance(material: sky))
     }
 
     private func captureAuthoredLighting(in root: Entity) -> AuthoredLighting {

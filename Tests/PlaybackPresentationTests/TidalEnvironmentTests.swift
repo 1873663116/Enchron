@@ -4,11 +4,65 @@ import Foundation
 import RealityKit
 import Metal
 import Testing
+import TidalEnvironment
 
 @MainActor
+@Suite(.serialized)
 struct TidalEnvironmentTests {
+    @Test("stage 1 background prewarm prepares the shader program and stage 2 loads and releases cleanly")
+    func twoStagePrewarmAndMainActorBudget() async throws {
+        EnvironmentSceneMapping.evict(.tidal)
+        TidalEnvironmentScene.evictBackgroundCache()
+        defer {
+            EnvironmentSceneMapping.evict(.tidal)
+        }
+
+        var stage1LongestTick = Duration.zero
+        let stage1Sampler = Task { @MainActor in
+            var previous = ContinuousClock.now
+            while !Task.isCancelled {
+                let now = ContinuousClock.now
+                stage1LongestTick = max(stage1LongestTick, previous.duration(to: now))
+                previous = now
+                try? await Task.sleep(for: .milliseconds(20))
+            }
+        }
+        let stage1Started = ContinuousClock.now
+        TidalEnvironmentScene.prewarmBackground()
+        try await TidalEnvironmentScene.waitForBackgroundPrewarm()
+        let stage1Elapsed = stage1Started.duration(to: .now)
+        stage1Sampler.cancel()
+
+        var stage2LongestTick = Duration.zero
+        let stage2Sampler = Task { @MainActor in
+            var previous = ContinuousClock.now
+            while !Task.isCancelled {
+                let now = ContinuousClock.now
+                stage2LongestTick = max(stage2LongestTick, previous.duration(to: now))
+                previous = now
+                try? await Task.sleep(for: .milliseconds(20))
+            }
+        }
+        let stage2Started = ContinuousClock.now
+        weak var released: Entity?
+        do {
+            EnvironmentSceneMapping.prefetch([.tidal], owner: EnvironmentPrefetchOwner("stage2"))
+            try await EnvironmentSceneMapping.waitForPrefetch(for: .tidal)
+            let prepared = try #require(EnvironmentSceneMapping.takeReadyPrepared(for: .tidal))
+            let stage2Elapsed = stage2Started.duration(to: .now)
+            stage2Sampler.cancel()
+            print("Tidal stage1=\(stage1Elapsed) stage1LongestTick=\(stage1LongestTick); stage2=\(stage2Elapsed) stage2LongestTick=\(stage2LongestTick)")
+            #expect(prepared.scene.restPose != nil)
+            #expect(prepared.entity.findEntity(named: "SkyDome") != nil)
+            released = prepared.entity
+        }
+        #expect(released == nil)
+    }
+
     @Test("Tidal blends appearances with one atlas and preserves water reflection gains")
     func appearanceRoundTrip() async throws {
+        EnvironmentSceneMapping.evict(.tidal)
+        TidalEnvironmentScene.evictBackgroundCache()
         let scene = try #require(EnvironmentSceneMapping.scene(for: .tidal))
         let initialMemory = ProcessMemoryFootprint.read()?.footprintBytes ?? 0
         var peakMemory = initialMemory
@@ -271,6 +325,48 @@ struct TidalEnvironmentTests {
         }
         renderer.entities.removeAll()
         renderer.activeCamera = nil
+
+        do {
+            let recycledRoot = try #require(root)
+            let reuseStarted = ContinuousClock.now
+            EnvironmentSceneMapping.returnPrepared(recycledRoot, scene: scene, for: .tidal, owner: .app)
+            #expect(EnvironmentSceneMapping.isPrepared(for: .tidal))
+            let reused = try #require(EnvironmentSceneMapping.takeReadyPrepared(for: .tidal))
+            let reuseElapsed = reuseStarted.duration(to: .now)
+            #expect(reused.entity === recycledRoot)
+            #expect(reuseElapsed < .milliseconds(50))
+
+            let secondRenderer = try RealityRenderer()
+            secondRenderer.cameraSettings.isToneMappingEnabled = false
+            let secondCamera = PerspectiveCamera()
+            secondCamera.camera.fieldOfViewInDegrees = 75
+            secondCamera.position = [0, 1.6, 0]
+            secondCamera.orientation = simd_quatf(angle: -.pi / 10, axis: [1, 0, 0])
+            secondRenderer.activeCamera = secondCamera
+            secondRenderer.entities.append(reused.entity)
+            secondRenderer.entities.append(secondCamera)
+            scene.apply(.dark, to: reused.entity)
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                do {
+                    try secondRenderer.updateAndRender(deltaTime: 1 / 90, cameraOutput: output, onComplete: { _ in continuation.resume() })
+                } catch {
+                    continuation.resume(throwing: error)
+                }
+            }
+            var reusedPixels = [UInt16](repeating: 0, count: 1280 * 720 * 4)
+            texture.getBytes(&reusedPixels, bytesPerRow: 1280 * 8, from: .init(
+                origin: .init(x: 0, y: 0, z: 0), size: .init(width: 1280, height: 720, depth: 1)
+            ), mipmapLevel: 0)
+            var reusedDarkTotal: Double = 0
+            for index in reusedPixels.indices where index % 4 != 3 {
+                reusedDarkTotal += Double(Float16(bitPattern: reusedPixels[index]))
+            }
+            let reusedDarkMean = reusedDarkTotal / Double(1280 * 720 * 3)
+            #expect(abs(reusedDarkMean - darkMean) < 0.05)
+            secondRenderer.entities.removeAll()
+            secondRenderer.activeCamera = nil
+        }
+
         surfaces.removeAll()
         highlights.removeAll()
         root = nil

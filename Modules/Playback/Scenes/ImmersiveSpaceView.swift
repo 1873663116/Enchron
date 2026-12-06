@@ -670,6 +670,7 @@ public struct ImmersiveSpaceView: View {
             installRealityViewHostMarker(into: content)
             observeImmersiveSceneUpdates(content)
             observeReflectionUpdates(content)
+            attachPreparedWorldIfReady(into: content)
             scheduleSpatialSurfaceUpdate(content)
             installControlsAttachment(from: attachments, into: content)
             installStallIndicator(from: attachments)
@@ -758,6 +759,7 @@ public struct ImmersiveSpaceView: View {
             realityViewUpdateScheduler.cancel()
             surfaceAccessibilityActivation.cancel()
             releaseSpatialSurface()
+            recycleWorld(from: nil, reason: "immersiveSpaceDisappeared")
         }
         .task(id: spatialSurfaceReadinessKey) {
             await retrySpatialSurfaceAttachment()
@@ -2066,6 +2068,79 @@ public struct ImmersiveSpaceView: View {
     }
 
     @MainActor
+    private func attachPreparedWorldIfReady(into content: RealityViewContent) {
+        guard needsWorld,
+              let environment = requestedEnvironmentContext.environment else {
+            return
+        }
+        if world.entity != nil, world.environment != environment {
+            unloadWorld(from: content, reason: "environmentChanged")
+        }
+        guard world.entity == nil, world.isLoading == false, world.hasFailed == false else {
+            return
+        }
+        guard let prepared = EnvironmentSceneMapping.takeReadyPrepared(for: environment) else {
+            return
+        }
+#if DEBUG
+        world.loadStartedInstant = ContinuousClock().now
+        world.firstFrameReported = false
+        appModel.recordSurfaceInputProbe(
+            "worldTiming phase=decoded"
+                + " environment=\(environment.rawValue)"
+                + " elapsedMS=0",
+            retention: .evidence
+        )
+#endif
+        mountWorld(
+            entity: prepared.entity,
+            scene: prepared.scene,
+            environment: environment,
+            into: content
+        )
+    }
+
+    @MainActor
+    private func mountWorld(
+        entity: Entity,
+        scene: any EnvironmentScene,
+        environment: SpatialSceneDomain.CinemaEnvironment,
+        into content: RealityViewContent
+    ) {
+        let restPose = scene.restPose ?? Self.fallbackRestPose
+        let anchor = Entity()
+        anchor.name = Self.playbackSurfaceAnchorName
+        world.rootAuthoredPosition = entity.position
+        world.rootAuthoredOrientation = entity.orientation
+        world.restPose = restPose
+        content.add(entity)
+        content.add(anchor)
+        anchor.position = restPose.center
+        world.entity = entity
+        world.playbackSurfaceAnchor = anchor
+        world.environment = environment
+        world.scene = scene
+        applyRequestedEnvironmentAppearance(to: entity)
+        applyVideoPlaybackToEnvironment(playbackRuntime.productLifecycle)
+        appModel.recordSpatialPlaybackSurfacePreparationStage("worldReady")
+        recordSkyboxActivity(in: entity)
+        recordRestPoseDrift(restPose, for: environment)
+        logger.notice("world load completed")
+#if DEBUG
+        appModel.recordSurfaceInputProbe(
+            "worldLoad event=completed"
+                + " anchor=\(Self.playbackSurfaceAnchorName)"
+                + " environment=\(environment.rawValue)"
+                + " restBottom=\(restPose.bottomHeight)"
+                + " restDistance=\(restPose.distance)"
+                + " restScreenHeight=\(restPose.screenHeight)"
+                + " restYaw=\(restPose.yawRadians)",
+            retention: .evidence
+        )
+#endif
+    }
+
+    @MainActor
     private func loadWorld(
         into content: RealityViewContent,
         dockedPlacement: PlaybackSurfaceTransform,
@@ -2076,6 +2151,31 @@ public struct ImmersiveSpaceView: View {
             unloadWorld(from: content, reason: "environmentChanged")
         }
         guard world.entity == nil, world.isLoading == false, world.hasFailed == false else { return }
+        if let prepared = EnvironmentSceneMapping.takeReadyPrepared(for: environment) {
+#if DEBUG
+            world.loadStartedInstant = ContinuousClock().now
+            world.firstFrameReported = false
+            appModel.recordSurfaceInputProbe(
+                "worldTiming phase=decoded"
+                    + " environment=\(environment.rawValue)"
+                    + " elapsedMS=0",
+                retention: .evidence
+            )
+#endif
+            mountWorld(
+                entity: prepared.entity,
+                scene: prepared.scene,
+                environment: environment,
+                into: content
+            )
+            update(
+                content,
+                revision: surfaceRefreshTick,
+                dockedPlacement: dockedPlacement,
+                spatialPresentationOpacity: spatialPresentationOpacity
+            )
+            return
+        }
         world.isLoading = true
         appModel.recordSpatialPlaybackSurfacePreparationStage("loadingWorld")
         defer { world.isLoading = false }
@@ -2112,38 +2212,12 @@ public struct ImmersiveSpaceView: View {
             }
 #endif
             try Task.checkCancellation()
-            let restPose = scene.restPose ?? Self.fallbackRestPose
-            let anchor = Entity()
-            anchor.name = Self.playbackSurfaceAnchorName
-            world.rootAuthoredPosition = entity.position
-            world.rootAuthoredOrientation = entity.orientation
-            world.restPose = restPose
-            content.add(entity)
-            content.add(anchor)
-            anchor.position = restPose.center
-            world.entity = entity
-            world.playbackSurfaceAnchor = anchor
-            world.environment = environment
-            world.scene = scene
-            applyRequestedEnvironmentAppearance(to: entity)
-            applyVideoPlaybackToEnvironment(playbackRuntime.productLifecycle)
-            appModel.recordSpatialPlaybackSurfacePreparationStage("worldReady")
-            recordSkyboxActivity(in: entity)
-            recordLoadedEnvironmentIfReady()
-            recordRestPoseDrift(restPose, for: environment)
-            logger.notice("world load completed")
-#if DEBUG
-            appModel.recordSurfaceInputProbe(
-                "worldLoad event=completed"
-                    + " anchor=\(Self.playbackSurfaceAnchorName)"
-                    + " environment=\(environment.rawValue)"
-                    + " restBottom=\(restPose.bottomHeight)"
-                    + " restDistance=\(restPose.distance)"
-                    + " restScreenHeight=\(restPose.screenHeight)"
-                    + " restYaw=\(restPose.yawRadians)",
-                retention: .evidence
+            mountWorld(
+                entity: entity,
+                scene: scene,
+                environment: environment,
+                into: content
             )
-#endif
             update(
                 content,
                 revision: surfaceRefreshTick,
@@ -2172,10 +2246,31 @@ public struct ImmersiveSpaceView: View {
 
     @MainActor
     private func unloadWorld(from content: RealityViewContent, reason: String) {
-        if let entity = world.entity { content.remove(entity) }
-        if let anchor = world.playbackSurfaceAnchor { content.remove(anchor) }
-        if let scene = world.scene, let entity = world.entity {
-            scene.update(nil, in: entity)
+        recycleWorld(from: content, reason: reason)
+    }
+
+    @MainActor
+    private func recycleWorld(from content: RealityViewContent?, reason: String) {
+        guard world.entity != nil || world.playbackSurfaceAnchor != nil else {
+            return
+        }
+        if let entity = world.entity {
+            content?.remove(entity)
+            entity.removeFromParent()
+            entity.position = world.rootAuthoredPosition
+            entity.orientation = world.rootAuthoredOrientation
+            if let scene = world.scene, let environment = world.environment {
+                EnvironmentSceneMapping.returnPrepared(
+                    entity,
+                    scene: scene,
+                    for: environment,
+                    owner: .app
+                )
+            }
+        }
+        if let anchor = world.playbackSurfaceAnchor {
+            content?.remove(anchor)
+            anchor.removeFromParent()
         }
         world.reset()
         appModel.clearEnvironmentSceneEffectObservation()

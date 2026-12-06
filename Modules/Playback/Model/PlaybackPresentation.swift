@@ -741,7 +741,8 @@ public final class PlaybackPresentationModel {
         self.environmentDefaults = environmentDefaults
         let savedEnvironment = environmentDefaults.string(forKey: "defaultCardEnvironment")
             .flatMap(SpatialSceneDomain.CinemaEnvironment.init(rawValue:))
-        defaultCardEnvironment = savedEnvironment.flatMap { $0.isCardEnvironment ? $0 : nil } ?? .ocean
+        defaultCardEnvironment = savedEnvironment.flatMap { $0.isCardEnvironment ? $0 : nil }
+            ?? .defaultCardEnvironment
         let savedEffect = environmentDefaults.string(forKey: "environmentEffect")
             .flatMap(SpatialSceneDomain.EnvironmentEffect.init(rawValue:))
         storedEnvironmentEffect = savedEffect ?? .inactiveFallback

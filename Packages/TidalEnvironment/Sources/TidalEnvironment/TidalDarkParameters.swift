@@ -4,6 +4,9 @@ import zlib
 nonisolated struct TidalDarkParameters: Sendable {
     static let tableWidth = 4096
     static let macroblockWidth = 1024
+    private static let encodedLUT: [UInt16] = (0..<2048).map {
+        Float16(UInt16($0)).bitPattern.littleEndian
+    }
 
     let macroblocks: Data
     let codes: Data
@@ -112,16 +115,17 @@ nonisolated struct TidalDarkParameters: Sendable {
                 guard offset == header.n_values else { throw Failure.invalidCodes }
             }
         }
+        let lut = Self.encodedLUT
         try values.withUnsafeMutableBytes { raw in
             try types.withUnsafeBytes { typeBytes in
                 let output = raw.bindMemory(to: UInt16.self)
                 let flags = typeBytes.bindMemory(to: UInt8.self)
                 for index in 0..<header.n_values {
-                    if index % 65536 == 0 { try Task.checkCancellation() }
-                    let code = UInt16(littleEndian: output[index])
+                    if index & 65535 == 0 { try Task.checkCancellation() }
+                    let code = Int(UInt16(littleEndian: output[index]))
                     guard code <= 1023 else { throw Failure.invalidCodes }
-                    let absolute = UInt16((flags[index / 8] >> (7 - index % 8)) & 1)
-                    output[index] = Float16(code + absolute * 1024).bitPattern.littleEndian
+                    let absolute = Int((flags[index >> 3] >> (7 - (index & 7))) & 1)
+                    output[index] = lut[code + (absolute << 10)]
                 }
             }
         }

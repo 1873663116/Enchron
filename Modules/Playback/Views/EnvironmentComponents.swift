@@ -499,23 +499,55 @@ struct EnvironmentCardCarousel: View {
 #if DEBUG
     @Environment(PlaybackSessionModel.self) private var appModel
 #endif
-    var environments: [FeaturedEnvironment] = FeaturedEnvironment.catalog
+    var environments: [FeaturedEnvironment]
     var activeEnvironment: SpatialSceneDomain.CinemaEnvironment?
-    var cardDefaultEnvironment: SpatialSceneDomain.CinemaEnvironment = .ocean
-    var isPresented = true
-    var onSetDefault: (SpatialSceneDomain.CinemaEnvironment) -> Void = { _ in }
-    var effect: SpatialSceneDomain.EnvironmentEffect = .inactiveFallback
-    var controlsEnabled = true
-    var onCenterChange: (SpatialSceneDomain.CinemaEnvironment) -> Void = { _ in }
-    var onEffectChange: (SpatialSceneDomain.EnvironmentEffect) -> Void = { _ in }
-    var onToggle: () -> Void = {}
-    var availableWidth: CGFloat = DesignTokens.EnvironmentCarousel.referenceWindowWidth
+    var cardDefaultEnvironment: SpatialSceneDomain.CinemaEnvironment
+    var isPresented: Bool
+    var onSetDefault: (SpatialSceneDomain.CinemaEnvironment) -> Void
+    var effect: SpatialSceneDomain.EnvironmentEffect
+    var controlsEnabled: Bool
+    var onCenterChange: (SpatialSceneDomain.CinemaEnvironment) -> Void
+    var onEffectChange: (SpatialSceneDomain.EnvironmentEffect) -> Void
+    var onToggle: () -> Void
+    var availableWidth: CGFloat
 
-    @State private var scrollPosition: CGFloat = 0
+    @State private var scrollPosition: CGFloat
     @State private var dragTranslation: CGFloat = 0
     @State private var isDragging = false
     @State private var isSettling = false
     @State private var motionGeneration = 0
+
+    init(
+        environments: [FeaturedEnvironment] = FeaturedEnvironment.catalog,
+        activeEnvironment: SpatialSceneDomain.CinemaEnvironment? = nil,
+        cardDefaultEnvironment: SpatialSceneDomain.CinemaEnvironment = .defaultCardEnvironment,
+        isPresented: Bool = true,
+        onSetDefault: @escaping (SpatialSceneDomain.CinemaEnvironment) -> Void = { _ in },
+        effect: SpatialSceneDomain.EnvironmentEffect = .inactiveFallback,
+        controlsEnabled: Bool = true,
+        onCenterChange: @escaping (SpatialSceneDomain.CinemaEnvironment) -> Void = { _ in },
+        onEffectChange: @escaping (SpatialSceneDomain.EnvironmentEffect) -> Void = { _ in },
+        onToggle: @escaping () -> Void = {},
+        availableWidth: CGFloat = DesignTokens.EnvironmentCarousel.referenceWindowWidth
+    ) {
+        self.environments = environments
+        self.activeEnvironment = activeEnvironment
+        self.cardDefaultEnvironment = cardDefaultEnvironment
+        self.isPresented = isPresented
+        self.onSetDefault = onSetDefault
+        self.effect = effect
+        self.controlsEnabled = controlsEnabled
+        self.onCenterChange = onCenterChange
+        self.onEffectChange = onEffectChange
+        self.onToggle = onToggle
+        self.availableWidth = availableWidth
+        _scrollPosition = State(
+            initialValue: EnvironmentCarouselLayout.initialPosition(
+                environments: environments,
+                cardDefaultEnvironment: cardDefaultEnvironment
+            )
+        )
+    }
 
     private var compositionScale: CGFloat {
         availableWidth / DesignTokens.EnvironmentCarousel.referenceWindowWidth
@@ -561,21 +593,23 @@ struct EnvironmentCardCarousel: View {
         .contentShape(Rectangle())
         .simultaneousGesture(dragGesture)
         .onAppear(perform: centerDefaultEnvironment)
-        .onChange(of: prefetchEnvironment, initial: true) { _, environment in
-            guard activeEnvironment == nil else { return }
-            EnvironmentSceneMapping.prefetch(environment.map { [$0] } ?? [], owner: .views)
-        }
-        .onDisappear {
-            if activeEnvironment == nil { EnvironmentSceneMapping.prefetch([], owner: .views) }
-        }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
-            EnvironmentSceneMapping.prefetch([], owner: .views)
+            EnvironmentSceneMapping.evictAll()
         }
         .onChange(of: centeredEnvironment, initial: true) { _, environment in
             onCenterChange(environment)
         }
+        .onChange(of: idlePrefetchEnvironment, initial: true) { _, environment in
+            guard let environment else { return }
+            EnvironmentSceneMapping.prefetchCardEnvironments(
+                prioritizing: environment,
+                owner: .app
+            )
+        }
         .onChange(of: isPresented) { _, presented in
-            if presented { centerDefaultEnvironment() }
+            if presented {
+                centerDefaultEnvironment()
+            }
         }
     }
 
@@ -584,12 +618,9 @@ struct EnvironmentCardCarousel: View {
             .environment.environment ?? cardDefaultEnvironment
     }
 
-    private var prefetchEnvironment: SpatialSceneDomain.CinemaEnvironment? {
-        guard isPresented, activeEnvironment == nil, !isDragging, !isSettling,
-              !environments.isEmpty else { return nil }
-        let index = Int(currentScrollPosition.rounded())
-        let wrapped = ((index % environments.count) + environments.count) % environments.count
-        return environments[wrapped].environment
+    private var idlePrefetchEnvironment: SpatialSceneDomain.CinemaEnvironment? {
+        guard isPresented, !isDragging, !isSettling else { return nil }
+        return centeredEnvironment
     }
 
     private func centerDefaultEnvironment() {

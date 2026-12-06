@@ -88,6 +88,10 @@ public final class QuietRoomEnvironmentScene: EnvironmentScene {
 
     public func apply(_ appearance: EnvironmentAppearance, to root: Entity) {}
 
+    public func prepareForReuse(in root: Entity) {
+        update(nil, in: root)
+    }
+
     public func update(_ screen: EnvironmentScreenState?, in root: Entity) {
         if let screen {
             root.alignDockingRegion(to: screen)

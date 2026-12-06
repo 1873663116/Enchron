@@ -110,6 +110,21 @@ final class OceanEnvironmentAudio {
         }
     }
 
+    func stop() {
+        scheduler?.cancel()
+        scheduler = nil
+        pauseTask?.cancel()
+        pauseTask = nil
+        ambientController?.stop()
+        ambientController = nil
+        for controller in swellControllers {
+            controller.stop()
+        }
+        swellControllers.removeAll()
+        isStarted = false
+        isVideoPlaying = false
+    }
+
     func startIfNeeded() {
         guard !isStarted, !isVideoPlaying else { return }
         fadeIn()
