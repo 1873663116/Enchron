@@ -908,6 +908,7 @@ public final class SampleBufferPlaybackSession: @unchecked Sendable {
             .first { $0.streamIndex == selectedStreamIndex }?.video
             ?? videoStreams.first?.video
         diagnostics.videoReorderDepth = selectedVideoStream?.reorderDepth ?? 0
+        diagnostics.videoBitDepth = selectedVideoStream?.bitsPerRawSample ?? 0
         diagnostics.decodedBytesPerPixel = selectedVideoStream?.decodedBytesPerPixel ?? 0
         diagnostics.codecName = mediaKind == .audioOnly
             ? (audioProvider.info?.codecName ?? "audio")

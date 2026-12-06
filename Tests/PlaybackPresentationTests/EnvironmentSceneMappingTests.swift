@@ -228,6 +228,74 @@ struct EnvironmentSceneMappingTests {
         }
     }
 
+    @Test("10-bit SDR LightSpillGamma compensation excludes HDR formats")
+    func lightSpillGammaPolicy() {
+        #expect(EnvironmentLightSpillGammaPolicy.resolve(hdrType: .sdr, videoBitDepth: 10, displayedPixelFormat: nil) == 2.2)
+        #expect(EnvironmentLightSpillGammaPolicy.resolve(hdrType: .sdr, videoBitDepth: 8, displayedPixelFormat: nil) == 1.0)
+        #expect(
+            EnvironmentLightSpillGammaPolicy.resolve(
+                hdrType: .sdr,
+                videoBitDepth: 0,
+                displayedPixelFormat: kCVPixelFormatType_Lossless_420YpCbCr10PackedBiPlanarVideoRange
+            ) == 2.2
+        )
+        for hdrType: PlaybackModel.HDRType in [.hdr10, .hlg, .dolbyVision] {
+            #expect(EnvironmentLightSpillGammaPolicy.resolve(hdrType: hdrType, videoBitDepth: 10, displayedPixelFormat: nil) == 1.0)
+        }
+    }
+
+    @Test("immersive scenes write and reset LightSpillGamma across updates and reuse")
+    func immersiveScenesUpdateAndResetLightSpillGamma() async throws {
+        let screen = EnvironmentScreenState(
+            center: .zero,
+            right: [1, 0, 0],
+            up: [0, 1, 0],
+            halfWidth: 1,
+            halfHeight: 1,
+            lightSpillGamma: 2.2
+        )
+
+        func gammaValues(in root: Entity) -> [Float] {
+            func values(in entity: Entity) -> [Float] {
+                let local = entity.components[ModelComponent.self]?.materials.compactMap { material -> Float? in
+                    guard let graph = material as? ShaderGraphMaterial,
+                          graph.parameterNames.contains("LightSpillGamma"),
+                          case .float(let value)? = graph.getParameter(name: "LightSpillGamma") else {
+                        return nil
+                    }
+                    return value
+                } ?? []
+                return local + entity.children.flatMap(values)
+            }
+            return values(in: root)
+        }
+
+        func verify(_ scene: any EnvironmentScene, root: Entity) {
+            scene.update(screen, in: root)
+            let activeValues = gammaValues(in: root)
+            #expect(!activeValues.isEmpty)
+            #expect(activeValues.allSatisfy { $0 == 2.2 })
+
+            scene.update(nil, in: root)
+            let clearedValues = gammaValues(in: root)
+            #expect(!clearedValues.isEmpty)
+            #expect(clearedValues.allSatisfy { $0 == 1.0 })
+
+            scene.update(screen, in: root)
+            scene.prepareForReuse(in: root)
+            let reusedValues = gammaValues(in: root)
+            #expect(!reusedValues.isEmpty)
+            #expect(reusedValues.allSatisfy { $0 == 1.0 })
+        }
+
+        let ocean = OceanEnvironmentScene()
+        verify(ocean, root: try await ocean.load())
+        let quietRoom = QuietRoomEnvironmentScene()
+        verify(quietRoom, root: try await quietRoom.load())
+        let tidal = TidalEnvironmentScene()
+        verify(tidal, root: try await tidal.load())
+    }
+
     @Test("environment IDs resolve their screen heights with the fallback")
     func environmentIDsResolveScreenHeights() {
         for environment in SpatialSceneDomain.CinemaEnvironment.allCases {
