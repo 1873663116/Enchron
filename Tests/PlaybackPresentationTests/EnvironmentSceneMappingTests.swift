@@ -392,7 +392,6 @@ struct DefaultCardEnvironmentTests {
         #expect(centered.map(\.environmentIndex) == [1])
     }
 
-
     @Test("carousel detail visibility is strictly symmetric, smooth, and mutually exclusive across adjacent cards")
     func carouselDetailVisibilityIsSymmetricAndExclusive() {
         let complete = DesignTokens.EnvironmentCarousel.detailRevealComplete
@@ -430,7 +429,6 @@ struct DefaultCardEnvironmentTests {
             #expect(!(current > 0 && next > 0))
         }
     }
-
 
     @Test("default card persists without changing the active environment or opening a space")
     func persistsWithoutPresentationSideEffects() throws {

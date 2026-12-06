@@ -2212,12 +2212,11 @@ public struct ImmersiveSpaceView: View {
             }
 #endif
             try Task.checkCancellation()
-mountWorld(
+            mountWorld(
                 entity: entity,
                 scene: scene,
                 environment: environment,
                 into: content
-            )
             )
             update(
                 content,
