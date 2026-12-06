@@ -3,6 +3,9 @@ import EnvironmentSceneContract
 import Foundation
 import AVFoundation
 import RealityKit
+import OceanEnvironment
+import QuietRoomEnvironment
+import TidalEnvironment
 #if os(visionOS)
 import AVKit
 import UIKit
@@ -200,6 +203,29 @@ struct EnvironmentSceneMappingTests {
                 playbackDimmingEnabled: true
             ) == .colorMultiply(tidalLighting.tint(for: .dark, dimmedForPlayback: false))
         )
+    }
+
+    @Test("ocean, quiet room, and tidal scene assets expose LightSpillGamma")
+    func immersiveSceneAssetsExposeLightSpillGamma() async throws {
+        func gammaMaterialCount(in entity: Entity) -> Int {
+            let local = entity.components[ModelComponent.self]?.materials.compactMap {
+                $0 as? ShaderGraphMaterial
+            }.filter { $0.parameterNames.contains("LightSpillGamma") }.count ?? 0
+            return local + entity.children.reduce(0) { $0 + gammaMaterialCount(in: $1) }
+        }
+
+        for environment in [SpatialSceneDomain.CinemaEnvironment.ocean, .quietRoom, .tidal] {
+            EnvironmentSceneMapping.prefetch([environment], owner: EnvironmentPrefetchOwner("light-spill-test"))
+            try await EnvironmentSceneMapping.waitForPrefetch(for: environment)
+            let prepared = try #require(EnvironmentSceneMapping.takeReadyPrepared(for: environment))
+            #expect(gammaMaterialCount(in: prepared.entity) > 0, "\(environment) must expose LightSpillGamma")
+            EnvironmentSceneMapping.returnPrepared(
+                prepared.entity,
+                scene: prepared.scene,
+                for: environment,
+                owner: EnvironmentPrefetchOwner("light-spill-test")
+            )
+        }
     }
 
     @Test("environment IDs resolve their screen heights with the fallback")
