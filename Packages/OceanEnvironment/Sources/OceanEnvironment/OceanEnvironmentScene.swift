@@ -39,10 +39,13 @@ public final class OceanEnvironmentScene: EnvironmentScene {
             screenHeightRangeMeters: 20...20,
             defaultViewerHeightMeters: 1,
             viewerHeightRangeMeters: -3...5,
-            elevationRangeDegrees: 0...90,
-            dimsSurroundings: true
+            elevationRangeDegrees: 0...90
         ),
-        supportsDarkAppearance: true
+        supportsDarkAppearance: true,
+        surroundingsLighting: EnvironmentSurroundingsLighting(
+            lightTint: EnvironmentSurroundingsTint(red: 0.435, green: 0.449, blue: 0.500),
+            darkTint: EnvironmentSurroundingsTint(red: 0.230, green: 0.240, blue: 0.269)
+        )
     )
 
     public static let authoredSimulation = OceanProbeComponent(

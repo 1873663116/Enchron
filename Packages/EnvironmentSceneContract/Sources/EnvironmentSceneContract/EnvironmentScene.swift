@@ -18,7 +18,6 @@ public nonisolated struct EnvironmentSceneGeometry: Sendable, Equatable {
     public var defaultViewerHeightMeters: Double
     public var viewerHeightRangeMeters: ClosedRange<Double>
     public var elevationRangeDegrees: ClosedRange<Double>
-    public var dimsSurroundings: Bool
 
     public init(
         ceilingHeightMeters: Float? = nil,
@@ -30,8 +29,7 @@ public nonisolated struct EnvironmentSceneGeometry: Sendable, Equatable {
         screenHeightRangeMeters: ClosedRange<Double> = 2...6,
         defaultViewerHeightMeters: Double = 0,
         viewerHeightRangeMeters: ClosedRange<Double> = -2...2,
-        elevationRangeDegrees: ClosedRange<Double> = 0...90,
-        dimsSurroundings: Bool = false
+        elevationRangeDegrees: ClosedRange<Double> = 0...90
     ) {
         self.ceilingHeightMeters = ceilingHeightMeters
         self.ceilingClearanceMeters = ceilingClearanceMeters
@@ -43,7 +41,52 @@ public nonisolated struct EnvironmentSceneGeometry: Sendable, Equatable {
         self.defaultViewerHeightMeters = defaultViewerHeightMeters
         self.viewerHeightRangeMeters = viewerHeightRangeMeters
         self.elevationRangeDegrees = elevationRangeDegrees
-        self.dimsSurroundings = dimsSurroundings
+    }
+}
+
+public nonisolated struct EnvironmentSurroundingsTint: Sendable, Equatable {
+    public var red: Double
+    public var green: Double
+    public var blue: Double
+
+    public init(red: Double, green: Double, blue: Double) {
+        self.red = red
+        self.green = green
+        self.blue = blue
+    }
+
+    public func scaled(by factor: Double) -> Self {
+        let clamped = max(0, factor)
+        return Self(red: red * clamped, green: green * clamped, blue: blue * clamped)
+    }
+}
+
+public nonisolated struct EnvironmentSurroundingsLighting: Sendable, Equatable {
+    public static let defaultPlaybackDimmingFactor: Double = 0.40
+
+    public var lightTint: EnvironmentSurroundingsTint
+    public var darkTint: EnvironmentSurroundingsTint
+    public var playbackDimmingFactor: Double
+
+    public init(
+        lightTint: EnvironmentSurroundingsTint,
+        darkTint: EnvironmentSurroundingsTint? = nil,
+        playbackDimmingFactor: Double = EnvironmentSurroundingsLighting.defaultPlaybackDimmingFactor
+    ) {
+        self.lightTint = lightTint
+        self.darkTint = darkTint ?? lightTint
+        self.playbackDimmingFactor = playbackDimmingFactor
+    }
+
+    public func tint(
+        for appearance: EnvironmentAppearance,
+        dimmedForPlayback: Bool
+    ) -> EnvironmentSurroundingsTint {
+        let base = switch appearance {
+        case .light: lightTint
+        case .dark: darkTint
+        }
+        return dimmedForPlayback ? base.scaled(by: playbackDimmingFactor) : base
     }
 }
 
@@ -158,17 +201,20 @@ public nonisolated struct EnvironmentSceneDescriptor: Sendable, Equatable {
     public var geometry: EnvironmentSceneGeometry
     public var supportsDarkAppearance: Bool
     public var videoReflectionSource: EnvironmentVideoReflectionSource
+    public var surroundingsLighting: EnvironmentSurroundingsLighting?
 
     public init(
         identifier: String,
         geometry: EnvironmentSceneGeometry,
         supportsDarkAppearance: Bool,
-        videoReflectionSource: EnvironmentVideoReflectionSource = .displayedPixelBuffer
+        videoReflectionSource: EnvironmentVideoReflectionSource = .displayedPixelBuffer,
+        surroundingsLighting: EnvironmentSurroundingsLighting? = nil
     ) {
         self.identifier = identifier
         self.geometry = geometry
         self.supportsDarkAppearance = supportsDarkAppearance
         self.videoReflectionSource = videoReflectionSource
+        self.surroundingsLighting = surroundingsLighting
     }
 }
 

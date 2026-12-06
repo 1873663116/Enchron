@@ -15,7 +15,11 @@ public final class TidalEnvironmentScene: EnvironmentScene {
             viewerHeightRangeMeters: 0...0
         ),
         supportsDarkAppearance: true,
-        videoReflectionSource: .dockingRegion
+        videoReflectionSource: .dockingRegion,
+        surroundingsLighting: EnvironmentSurroundingsLighting(
+            lightTint: EnvironmentSurroundingsTint(red: 0.349, green: 0.291, blue: 0.247),
+            darkTint: EnvironmentSurroundingsTint(red: 0.155, green: 0.159, blue: 0.187)
+        )
     )
 
     private static let textureNames = [

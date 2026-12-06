@@ -70,6 +70,136 @@ struct EnvironmentSceneMappingTests {
         #expect(EnvironmentSceneMapping.descriptor(for: .tidal).supportsDarkAppearance == true)
     }
 
+    @Test("every environment declares calibrated surroundings lighting for hands and passthrough")
+    func environmentsDeclareSurroundingsLighting() throws {
+        for environment in SpatialSceneDomain.CinemaEnvironment.allCases {
+            let descriptor = EnvironmentSceneMapping.descriptor(for: environment)
+            let lighting = try #require(descriptor.surroundingsLighting)
+            #expect(lighting.playbackDimmingFactor > 0 && lighting.playbackDimmingFactor < 1)
+            #expect(lighting.lightTint.red > 0 && lighting.lightTint.green > 0 && lighting.lightTint.blue > 0)
+            #expect(lighting.darkTint.red > 0 && lighting.darkTint.green > 0 && lighting.darkTint.blue > 0)
+            if descriptor.supportsDarkAppearance {
+                #expect(lighting.darkTint.red < lighting.lightTint.red)
+                #expect(lighting.darkTint.green < lighting.lightTint.green)
+                #expect(lighting.darkTint.blue < lighting.lightTint.blue)
+            } else {
+                #expect(lighting.darkTint == lighting.lightTint)
+            }
+        }
+    }
+
+    @Test("immersive surroundings policy tints preview, dims playback, and preserves tint when dimming is off")
+    func immersiveSurroundingsPolicyCoversAllScenesAndModes() throws {
+        for environment in SpatialSceneDomain.CinemaEnvironment.allCases {
+            let descriptor = EnvironmentSceneMapping.descriptor(for: environment)
+            let lighting = try #require(descriptor.surroundingsLighting)
+            let effects: [SpatialSceneDomain.EnvironmentEffect] = descriptor.supportsDarkAppearance
+                ? [.light, .dark]
+                : [.light]
+
+            for effect in effects {
+                let expectedAmbient = lighting.tint(for: effect.appearance, dimmedForPlayback: false)
+                let expectedDimmed = lighting.tint(for: effect.appearance, dimmedForPlayback: true)
+
+                #expect(
+                    ImmersiveSurroundingsEffectPolicy.resolve(
+                        presentation: .window,
+                        environmentContext: .active(environment: environment, effect: effect),
+                        playbackDimmingEnabled: true
+                    ) == .colorMultiply(expectedAmbient)
+                )
+                #expect(
+                    ImmersiveSurroundingsEffectPolicy.resolve(
+                        presentation: .window,
+                        environmentContext: .active(environment: environment, effect: effect),
+                        playbackDimmingEnabled: false
+                    ) == .colorMultiply(expectedAmbient)
+                )
+                #expect(
+                    ImmersiveSurroundingsEffectPolicy.resolve(
+                        presentation: .docked,
+                        environmentContext: .active(environment: environment, effect: effect),
+                        playbackDimmingEnabled: true
+                    ) == .colorMultiply(expectedDimmed)
+                )
+                #expect(
+                    ImmersiveSurroundingsEffectPolicy.resolve(
+                        presentation: .docked,
+                        environmentContext: .active(environment: environment, effect: effect),
+                        playbackDimmingEnabled: false
+                    ) == .colorMultiply(expectedAmbient)
+                )
+            }
+        }
+
+        #expect(
+            ImmersiveSurroundingsEffectPolicy.resolve(
+                presentation: .panorama,
+                environmentContext: .none,
+                playbackDimmingEnabled: true
+            ) == .ultraDark
+        )
+        #expect(
+            ImmersiveSurroundingsEffectPolicy.resolve(
+                presentation: .panorama,
+                environmentContext: .none,
+                playbackDimmingEnabled: false
+            ) == .none
+        )
+        #expect(
+            ImmersiveSurroundingsEffectPolicy.resolve(
+                presentation: .window,
+                environmentContext: .none,
+                playbackDimmingEnabled: true
+            ) == .none
+        )
+    }
+
+    @Test("immersive surroundings policy follows enter and exit transitions without premature reset")
+    func immersiveSurroundingsPolicyHandlesTransitions() throws {
+        let tidalLighting = try #require(EnvironmentSceneMapping.descriptor(for: .tidal).surroundingsLighting)
+        let enteringDocked = PlaybackPresentationTransition(
+            previousPresentation: .window,
+            targetPresentation: .docked,
+            previousEnvironment: .none,
+            targetEnvironment: .active(environment: .tidal, effect: .dark)
+        )
+        #expect(
+            ImmersiveSurroundingsEffectPolicy.resolve(
+                presentation: .window,
+                environmentContext: .none,
+                transition: enteringDocked,
+                sourceRendererMayRelease: false,
+                playbackDimmingEnabled: true
+            ) == .colorMultiply(tidalLighting.tint(for: .dark, dimmedForPlayback: true))
+        )
+
+        let exitingDocked = PlaybackPresentationTransition(
+            previousPresentation: .docked,
+            targetPresentation: .window,
+            previousEnvironment: .active(environment: .tidal, effect: .dark),
+            targetEnvironment: .active(environment: .tidal, effect: .dark)
+        )
+        #expect(
+            ImmersiveSurroundingsEffectPolicy.resolve(
+                presentation: .docked,
+                environmentContext: .active(environment: .tidal, effect: .dark),
+                transition: exitingDocked,
+                sourceRendererMayRelease: false,
+                playbackDimmingEnabled: true
+            ) == .colorMultiply(tidalLighting.tint(for: .dark, dimmedForPlayback: true))
+        )
+        #expect(
+            ImmersiveSurroundingsEffectPolicy.resolve(
+                presentation: .docked,
+                environmentContext: .active(environment: .tidal, effect: .dark),
+                transition: exitingDocked,
+                sourceRendererMayRelease: true,
+                playbackDimmingEnabled: true
+            ) == .colorMultiply(tidalLighting.tint(for: .dark, dimmedForPlayback: false))
+        )
+    }
+
     @Test("environment IDs resolve their screen heights with the fallback")
     func environmentIDsResolveScreenHeights() {
         for environment in SpatialSceneDomain.CinemaEnvironment.allCases {
