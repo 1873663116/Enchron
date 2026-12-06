@@ -272,11 +272,13 @@ public protocol EnvironmentScene: AnyObject {
     func update(_ screen: EnvironmentScreenState?, in root: Entity)
     func setVideoPlaying(_ isPlaying: Bool, in root: Entity)
     func advance(_ deltaTime: TimeInterval, in root: Entity)
+    func prepareForReuse(in root: Entity)
 }
 
 extension EnvironmentScene {
     public func setVideoPlaying(_ isPlaying: Bool, in root: Entity) {}
     public func advance(_ deltaTime: TimeInterval, in root: Entity) {}
+    public func prepareForReuse(in root: Entity) {}
 }
 
 public enum EnvironmentSceneLoadingError: Error, Equatable {

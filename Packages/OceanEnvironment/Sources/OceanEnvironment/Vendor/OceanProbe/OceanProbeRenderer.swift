@@ -1,3 +1,4 @@
+import Foundation
 import Metal
 import RealityKit
 
@@ -533,9 +534,9 @@ final class OceanProbeRenderer {
     private static let resolution = OceanSimulationGrid.resolution
     private static let ifftThreadsPerThreadgroup = resolution / 2
     private static let publishedFieldResolution = PublishedSurfaceFields.resolution
-    private static let ringCellsPerSide = 64
-    private static let ringCount = 10
-    private static let innerPatchSize: Float = 24
+    private nonisolated static let ringCellsPerSide = 64
+    private nonisolated static let ringCount = 10
+    private nonisolated static let innerPatchSize: Float = 24
 
     private let simulationQueue: any MTLCommandQueue
     private let presentationQueue: any MTLCommandQueue
@@ -569,6 +570,12 @@ final class OceanProbeRenderer {
     private(set) var hasPresentedFrame = false
     private weak var surfaceEntity: ModelEntity?
 
+    static func prewarmMetal() async {
+        await Task.detached(priority: .userInitiated) {
+            _ = try? MetalCache.shared.prepare()
+        }.value
+    }
+
     init(material authoredMaterial: ShaderGraphMaterial) throws {
         guard let device = MTLCreateSystemDefaultDevice() else {
             throw OceanProbeRendererError.metalDeviceUnavailable
@@ -579,11 +586,8 @@ final class OceanProbeRenderer {
             throw OceanProbeRendererError.commandQueueUnavailable
         }
 
-        let library = try device.makeLibrary(
-            source: OceanFFTMetalSource.source,
-            options: nil
-        )
-        let pipelines = try Pipelines(device: device, library: library)
+        let cached = try MetalCache.shared.prepare(device: device)
+        let pipelines = cached.pipelines
         guard pipelines.horizontalIFFT.maxTotalThreadsPerThreadgroup
                 >= Self.ifftThreadsPerThreadgroup
         else {
@@ -600,7 +604,7 @@ final class OceanProbeRenderer {
             resolution: Self.resolution
         )
 
-        let mesh = try Self.makeGridMesh()
+        let mesh = try Self.makeGridMesh(from: cached.grid)
         lowLevelMesh = mesh.lowLevelMesh
         meshResource = mesh.meshResource
         gridVertexBuffer = try mesh.gridVertices.withUnsafeBytes { grid in
@@ -1691,11 +1695,51 @@ final class OceanProbeRenderer {
         )
     }
 
-    private static func makeGridMesh() throws -> (
-        lowLevelMesh: LowLevelMesh,
-        meshResource: MeshResource,
-        gridVertices: [OceanVertex]
-    ) {
+    private nonisolated struct GridTemplate: Sendable {
+        let vertices: [OceanVertex]
+        let indices: [UInt32]
+    }
+
+    private nonisolated final class MetalCache: @unchecked Sendable {
+        struct Prepared {
+            let pipelines: Pipelines
+            let grid: GridTemplate
+        }
+
+        static let shared = MetalCache()
+        private let lock = NSLock()
+        private var cached: Prepared?
+
+        func prepare(device suppliedDevice: (any MTLDevice)? = nil) throws -> Prepared {
+            lock.lock()
+            if let cached {
+                lock.unlock()
+                return cached
+            }
+            lock.unlock()
+
+            guard let device = suppliedDevice ?? MTLCreateSystemDefaultDevice() else {
+                throw OceanProbeRendererError.metalDeviceUnavailable
+            }
+            let library = try device.makeLibrary(
+                source: OceanFFTMetalSource.source,
+                options: nil
+            )
+            let pipelines = try Pipelines(device: device, library: library)
+            let grid = OceanProbeRenderer.buildGridTemplate()
+            let prepared = Prepared(pipelines: pipelines, grid: grid)
+
+            lock.lock()
+            defer { lock.unlock() }
+            if let existing = cached {
+                return existing
+            }
+            cached = prepared
+            return prepared
+        }
+    }
+
+    private nonisolated static func buildGridTemplate() -> GridTemplate {
         let side = ringCellsPerSide + 1
         var sourceVertices: [OceanVertex] = []
         var sourceIndices: [UInt32] = []
@@ -1776,6 +1820,16 @@ final class OceanProbeRenderer {
                 }
             }
         }
+        return GridTemplate(vertices: sourceVertices, indices: sourceIndices)
+    }
+
+    private static func makeGridMesh(from grid: GridTemplate) throws -> (
+        lowLevelMesh: LowLevelMesh,
+        meshResource: MeshResource,
+        gridVertices: [OceanVertex]
+    ) {
+        let sourceVertices = grid.vertices
+        let sourceIndices = grid.indices
 
         let descriptor = LowLevelMesh.Descriptor(
             vertexCapacity: sourceVertices.count,
@@ -1818,16 +1872,14 @@ final class OceanProbeRenderer {
         let mesh = try LowLevelMesh(descriptor: descriptor)
 
         mesh.replaceUnsafeMutableBytes(bufferIndex: 0) { rawBuffer in
-            let vertices = rawBuffer.bindMemory(to: OceanVertex.self)
-            for index in sourceVertices.indices {
-                vertices[index] = sourceVertices[index]
+            sourceVertices.withUnsafeBytes { bytes in
+                rawBuffer.copyMemory(from: bytes)
             }
         }
 
         mesh.replaceUnsafeMutableIndices { rawBuffer in
-            let indices = rawBuffer.bindMemory(to: UInt32.self)
-            for index in sourceIndices.indices {
-                indices[index] = sourceIndices[index]
+            sourceIndices.withUnsafeBytes { bytes in
+                rawBuffer.copyMemory(from: bytes)
             }
         }
 
@@ -1850,7 +1902,7 @@ final class OceanProbeRenderer {
 }
 
 private extension OceanProbeRenderer {
-    struct Pipelines {
+    nonisolated struct Pipelines {
         let initializeSpectrum: any MTLComputePipelineState
         let packSpectrumConjugate: any MTLComputePipelineState
         let updateSpectrum: any MTLComputePipelineState

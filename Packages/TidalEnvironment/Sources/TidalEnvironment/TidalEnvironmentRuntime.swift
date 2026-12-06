@@ -63,7 +63,24 @@ final class TidalEnvironmentRuntime {
     private var lastMix: Float?
     private let logger = Logger(subsystem: "com.xiongzhipeng.Enchron", category: "TidalMotion")
 
-    init(root: Entity, template: ShaderGraphMaterial, darkTextures: [String: TextureResource]) throws {
+    private init(
+        surfaces: [Surface],
+        orbit: DebrisOrbit,
+        skyDome: Entity,
+        skyBaseOrientation: simd_quatf
+    ) {
+        self.surfaces = surfaces
+        self.orbit = orbit
+        self.skyDome = skyDome
+        self.skyBaseOrientation = skyBaseOrientation
+        write(timeline.sample)
+    }
+
+    static func make(
+        root: Entity,
+        template: ShaderGraphMaterial,
+        darkTextures: [String: TextureResource]
+    ) async throws -> TidalEnvironmentRuntime {
         func hasParameter(_ entity: Entity, _ name: String) -> Bool {
             if entity.components[ModelComponent.self]?.materials.contains(where: {
                 ($0 as? ShaderGraphMaterial)?.parameterNames.contains(name) == true
@@ -73,8 +90,7 @@ final class TidalEnvironmentRuntime {
         guard let skyDome = root.findEntity(named: "SkyDome") else {
             throw TidalDarkMaterial.Failure.missingParameter("SkyDome")
         }
-        self.skyDome = skyDome
-        self.skyBaseOrientation = skyDome.orientation
+        let skyBaseOrientation = skyDome.orientation
         for (entityName, parameter) in [
             ("PoolWater", "DarkMix"), ("PoolWater", "SkyOrientationAxis"),
             ("GlassPoolSide", "SkyOrientationAxis"), ("CartGlass350", "SkyOrientationAxis"), ("CartDrinkBottleBody", "SkyOrientationAxis")
@@ -83,8 +99,16 @@ final class TidalEnvironmentRuntime {
                 throw TidalDarkMaterial.Failure.missingParameter(entityName + "." + parameter)
             }
         }
+        var modelEntities: [Entity] = []
+        func gatherModels(_ entity: Entity) {
+            if entity.components.has(ModelComponent.self) {
+                modelEntities.append(entity)
+            }
+            for child in entity.children { gatherModels(child) }
+        }
+        gatherModels(root)
         var collected: [Surface] = []
-        func collect(_ entity: Entity) throws {
+        for (processed, entity) in modelEntities.enumerated() {
             if var model = entity.components[ModelComponent.self] {
                 for index in model.materials.indices {
                     guard var material = model.materials[index] as? ShaderGraphMaterial else { continue }
@@ -109,17 +133,24 @@ final class TidalEnvironmentRuntime {
                 }
                 entity.components.set(model)
             }
-            for child in entity.children { try collect(child) }
+            if (processed + 1).isMultiple(of: 12) {
+                try Task.checkCancellation()
+                await Task.yield()
+            }
         }
-        try collect(root)
-        surfaces = collected
         let groups = Self.debrisGroups(in: root)
-        orbit = DebrisOrbit(groups: groups)
+        let orbit = try await DebrisOrbit.make(groups: groups)
+        let runtime = TidalEnvironmentRuntime(
+            surfaces: collected,
+            orbit: orbit,
+            skyDome: skyDome,
+            skyBaseOrientation: skyBaseOrientation
+        )
         let counts = DebrisGroup.allCases
             .map { "\($0)=" + String(groups[$0]?.count ?? 0) }
             .joined(separator: " ")
-        logger.notice("Debris orbit \(counts, privacy: .public)")
-        write(timeline.sample)
+        runtime.logger.notice("Debris orbit \(counts, privacy: .public)")
+        return runtime
     }
 
     func request(_ appearance: EnvironmentAppearance) {
@@ -186,47 +217,11 @@ final class TidalEnvironmentRuntime {
         }
     }
 
-    func prewarm() async throws {
-        var representatives: [String: ShaderGraphMaterial] = [:]
-        for surface in surfaces {
-            guard let material = surface.entity?.components[ModelComponent.self]?.materials[surface.index] as? ShaderGraphMaterial else { continue }
-            let key = material.parameterNames.sorted().joined(separator: ",")
-            representatives[key] = material
-        }
-        let renderer = try RealityRenderer()
-        let camera = PerspectiveCamera()
-        camera.camera.fieldOfViewInDegrees = 90
-        renderer.activeCamera = camera
-        renderer.entities.append(camera)
-        let mesh = MeshResource.generateBox(size: 0.1)
-        guard let device = MTLCreateSystemDefaultDevice() else { throw TidalDarkMaterial.Failure.metalUnavailable }
-        let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba16Float, width: 96, height: 96, mipmapped: false)
-        descriptor.usage = [.renderTarget, .shaderRead]
-        guard let texture = device.makeTexture(descriptor: descriptor) else { throw TidalDarkMaterial.Failure.metalUnavailable }
-        let output = try RealityRenderer.CameraOutput(.singleProjection(colorTexture: texture))
-        var longestSubmission = Duration.zero
-        for value in representatives.values {
-            try Task.checkCancellation()
-            var material = value
-            if material.parameterNames.contains("DarkMix") { try material.setParameter(name: "DarkMix", value: .float(0.5)) }
-            let entity = ModelEntity(mesh: mesh, materials: [material])
-            entity.position = [0, 0, -1]
-            renderer.entities.append(entity)
-            for _ in 0..<3 {
-                try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-                    do {
-                        let started = ContinuousClock.now
-                        try renderer.updateAndRender(deltaTime: 0, cameraOutput: output, onComplete: { _ in continuation.resume() })
-                        longestSubmission = max(longestSubmission, started.duration(to: .now))
-                    } catch { continuation.resume(throwing: error) }
-                }
-            }
-            renderer.entities.remove(entity)
-            await Task.yield()
-        }
-        logger.notice("Prewarm materials=\(representatives.count) longestSubmission=\(String(describing: longestSubmission), privacy: .public)")
-        renderer.entities.removeAll()
-        renderer.activeCamera = nil
+    func prepareForReuse(in root: Entity) {
+        updateScreen(nil, in: root)
+        timeline.prepareForReuse()
+        lastMix = nil
+        write(timeline.sample)
     }
 
     private static func debrisGroups(in root: Entity) -> [DebrisGroup: [Entity]] {

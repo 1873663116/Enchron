@@ -11,20 +11,88 @@ enum TidalDarkMaterial {
         case missingParameter(String)
     }
 
-    static func prepare(parameters: TidalDarkParameters, lightTexture: TextureResource) async throws -> ShaderGraphMaterial {
-        guard let device = MTLCreateSystemDefaultDevice(), let queue = device.makeCommandQueue() else {
+    private nonisolated struct PreparedBuffers: @unchecked Sendable {
+        let device: any MTLDevice
+        let queue: any MTLCommandQueue
+        let macroblocks: any MTLBuffer
+        let codes: any MTLBuffer
+        let placeholder: any MTLBuffer
+        let macroblocksBytes: Int
+        let codesBytes: Int
+        let tableHeight: Int
+    }
+
+    private static var programTask: Task<ShaderGraphMaterial.Program, Error>?
+    private static var cachedURL: URL?
+
+    static func prewarmProgram(parameterURL: URL) {
+        if cachedURL == parameterURL, programTask != nil {
+            return
+        }
+        programTask?.cancel()
+        cachedURL = parameterURL
+        programTask = Task { @MainActor in
+            let prepared = try await Task.detached(priority: .utility) {
+                let parameters = try TidalDarkParameters.load(from: parameterURL)
+                try Task.checkCancellation()
+                guard let device = MTLCreateSystemDefaultDevice(),
+                      let queue = device.makeCommandQueue() else {
+                    throw Failure.metalUnavailable
+                }
+                let macroblocks = parameters.macroblocks.withUnsafeBytes { raw in
+                    device.makeBuffer(bytes: raw.baseAddress!, length: raw.count, options: .storageModeShared)
+                }
+                let codes = parameters.codes.withUnsafeBytes { raw in
+                    device.makeBuffer(bytes: raw.baseAddress!, length: raw.count, options: .storageModeShared)
+                }
+                var pixel: [UInt8] = [255, 255, 255, 255]
+                let placeholder = device.makeBuffer(bytes: &pixel, length: 4, options: .storageModeShared)
+                guard let macroblocks, let codes, let placeholder else {
+                    throw Failure.metalUnavailable
+                }
+                return PreparedBuffers(
+                    device: device,
+                    queue: queue,
+                    macroblocks: macroblocks,
+                    codes: codes,
+                    placeholder: placeholder,
+                    macroblocksBytes: parameters.macroblocks.count,
+                    codesBytes: parameters.codes.count,
+                    tableHeight: parameters.tableHeight
+                )
+            }.value
+            try Task.checkCancellation()
+            let (placeholder, macroblocks, codes) = try await uploadPrepared(prepared)
+            try Task.checkCancellation()
+            return try await makeProgram(
+                lightTexture: placeholder,
+                macroblocks: macroblocks,
+                codes: codes
+            )
+        }
+    }
+
+    static func preparedMaterial(parameterURL: URL) async throws -> ShaderGraphMaterial {
+        prewarmProgram(parameterURL: parameterURL)
+        guard let task = programTask else {
             throw Failure.metalUnavailable
         }
-        let macroblocks = try await upload(
-            parameters.macroblocks, width: 1024, height: 1024,
-            format: .rgba8Unorm, bytesPerPixel: 4, device: device, queue: queue
-        )
-        let codes = try await upload(
-            parameters.codes, width: TidalDarkParameters.tableWidth, height: parameters.tableHeight,
-            format: .r16Float, bytesPerPixel: 2, device: device, queue: queue
-        )
-        let program = try await makeProgram(lightTexture: lightTexture, macroblocks: macroblocks, codes: codes)
-        return ShaderGraphMaterial(program: program)
+        do {
+            let program = try await task.value
+            return ShaderGraphMaterial(program: program)
+        } catch {
+            if programTask == task {
+                programTask = nil
+                cachedURL = nil
+            }
+            throw error
+        }
+    }
+
+    static func clearCache() {
+        programTask?.cancel()
+        programTask = nil
+        cachedURL = nil
     }
 
     @concurrent
@@ -45,24 +113,43 @@ enum TidalDarkMaterial {
         ))
     }
 
-    private static func upload(
-        _ data: Data, width: Int, height: Int, format: MTLPixelFormat,
-        bytesPerPixel: Int, device: any MTLDevice, queue: any MTLCommandQueue
-    ) async throws -> TextureResource {
-        let texture = try LowLevelTexture(descriptor: .init(
-            pixelFormat: format, width: width, height: height,
+    private static func uploadPrepared(
+        _ prepared: PreparedBuffers
+    ) async throws -> (placeholder: TextureResource, macroblocks: TextureResource, codes: TextureResource) {
+        let placeholderTexture = try LowLevelTexture(descriptor: .init(
+            pixelFormat: .rgba8Unorm, width: 1, height: 1,
             mipmapLevelCount: 1, textureUsage: .shaderRead
         ))
-        let buffer = data.withUnsafeBytes { raw in
-            device.makeBuffer(bytes: raw.baseAddress!, length: raw.count, options: .storageModeShared)
+        let macroblockTexture = try LowLevelTexture(descriptor: .init(
+            pixelFormat: .rgba8Unorm, width: 1024, height: 1024,
+            mipmapLevelCount: 1, textureUsage: .shaderRead
+        ))
+        let codeTexture = try LowLevelTexture(descriptor: .init(
+            pixelFormat: .r16Float, width: TidalDarkParameters.tableWidth, height: prepared.tableHeight,
+            mipmapLevelCount: 1, textureUsage: .shaderRead
+        ))
+        guard let command = prepared.queue.makeCommandBuffer(),
+              let encoder = command.makeBlitCommandEncoder() else {
+            throw Failure.metalUnavailable
         }
-        guard let buffer, let command = queue.makeCommandBuffer(),
-              let encoder = command.makeBlitCommandEncoder() else { throw Failure.metalUnavailable }
-        let destination = texture.replace(using: command)
         encoder.copy(
-            from: buffer, sourceOffset: 0, sourceBytesPerRow: width * bytesPerPixel,
-            sourceBytesPerImage: data.count, sourceSize: .init(width: width, height: height, depth: 1),
-            to: destination, destinationSlice: 0, destinationLevel: 0,
+            from: prepared.placeholder, sourceOffset: 0, sourceBytesPerRow: 4,
+            sourceBytesPerImage: 4, sourceSize: .init(width: 1, height: 1, depth: 1),
+            to: placeholderTexture.replace(using: command), destinationSlice: 0, destinationLevel: 0,
+            destinationOrigin: .init(x: 0, y: 0, z: 0)
+        )
+        encoder.copy(
+            from: prepared.macroblocks, sourceOffset: 0, sourceBytesPerRow: 1024 * 4,
+            sourceBytesPerImage: prepared.macroblocksBytes,
+            sourceSize: .init(width: 1024, height: 1024, depth: 1),
+            to: macroblockTexture.replace(using: command), destinationSlice: 0, destinationLevel: 0,
+            destinationOrigin: .init(x: 0, y: 0, z: 0)
+        )
+        encoder.copy(
+            from: prepared.codes, sourceOffset: 0, sourceBytesPerRow: TidalDarkParameters.tableWidth * 2,
+            sourceBytesPerImage: prepared.codesBytes,
+            sourceSize: .init(width: TidalDarkParameters.tableWidth, height: prepared.tableHeight, depth: 1),
+            to: codeTexture.replace(using: command), destinationSlice: 0, destinationLevel: 0,
             destinationOrigin: .init(x: 0, y: 0, z: 0)
         )
         encoder.endEncoding()
@@ -76,7 +163,10 @@ enum TidalDarkMaterial {
             }
             command.commit()
         }
-        return try await TextureResource(from: texture)
+        async let placeholderResource = TextureResource(from: placeholderTexture)
+        async let macroblockResource = TextureResource(from: macroblockTexture)
+        async let codeResource = TextureResource(from: codeTexture)
+        return try await (placeholderResource, macroblockResource, codeResource)
     }
 
     private nonisolated final class DecoderGraph {

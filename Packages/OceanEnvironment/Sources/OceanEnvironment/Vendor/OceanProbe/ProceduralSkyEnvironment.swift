@@ -3,7 +3,7 @@ import Foundation
 import RealityKit
 import simd
 
-struct SkyAppearance: Equatable {
+struct SkyAppearance: Equatable, Sendable {
     var skyGain: Float = 1
 
     var profile: (

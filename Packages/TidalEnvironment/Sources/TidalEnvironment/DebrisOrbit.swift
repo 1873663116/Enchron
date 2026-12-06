@@ -96,6 +96,50 @@ nonisolated struct DebrisOrbit {
     let members: [DebrisMember]
     private let classRoots: [DebrisGroup: [Entity]]
 
+    private init(members: [DebrisMember], classRoots: [DebrisGroup: [Entity]]) {
+        self.members = members
+        self.classRoots = classRoots
+    }
+
+    @MainActor static func make(groups: [DebrisGroup: [Entity]]) async throws -> DebrisOrbit {
+        var members: [DebrisMember] = []
+        var roots: [DebrisGroup: [Entity]] = [:]
+        var processed = 0
+        for group in DebrisGroup.allCases {
+            let entities = groups[group] ?? []
+            guard let first = entities.first,
+                  let region = DebrisGroup.regionRoot(of: first) else {
+                roots[group] = []
+                continue
+            }
+            let classRoots = (0 ..< Self.classCount).map { index in
+                let name = "TidalDebrisClass_\(group)_\(index)"
+                if let existing = region.children.first(where: { $0.name == name }) {
+                    existing.position = .zero
+                    existing.orientation = .init()
+                    existing.scale = .one
+                    return existing
+                }
+                let root = Entity()
+                root.name = name
+                region.addChild(root)
+                return root
+            }
+            let indices = DebrisClass.indices(for: entities.map(\.name))
+            for (entity, classIndex) in zip(entities, indices) {
+                entity.setParent(classRoots[classIndex], preservingWorldTransform: true)
+                members.append(DebrisMember(entity: entity, group: group, classIndex: classIndex))
+                processed += 1
+                if processed.isMultiple(of: 24) {
+                    try Task.checkCancellation()
+                    await Task.yield()
+                }
+            }
+            roots[group] = classRoots
+        }
+        return DebrisOrbit(members: members, classRoots: roots)
+    }
+
     @MainActor init(groups: [DebrisGroup: [Entity]]) {
         var members: [DebrisMember] = []
         var roots: [DebrisGroup: [Entity]] = [:]

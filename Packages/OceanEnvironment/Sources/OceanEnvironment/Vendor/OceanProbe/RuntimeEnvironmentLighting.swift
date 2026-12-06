@@ -33,6 +33,26 @@ enum RuntimeEnvironmentLighting {
         _ = try? environmentResource(for: sky)
     }
 
+    static func prewarmAsync(sky: SkyAppearance) async {
+        if cachedEnvironment != nil, cachedAppearance == sky {
+            return
+        }
+        let image = await Task.detached(priority: .utility) {
+            sky.makeEquirectangularImage()
+        }.value
+        guard let image else { return }
+        if cachedEnvironment != nil, cachedAppearance == sky {
+            return
+        }
+        if let environment = try? await EnvironmentResource(
+            equirectangular: image,
+            withName: environmentName
+        ) {
+            cachedEnvironment = environment
+            cachedAppearance = sky
+        }
+    }
+
     static func synchronize(
         surface: Entity,
         to oceanEntity: Entity,

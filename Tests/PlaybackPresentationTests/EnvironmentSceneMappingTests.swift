@@ -2,6 +2,7 @@ import DesignSystem
 import EnvironmentSceneContract
 import Foundation
 import AVFoundation
+import RealityKit
 #if os(visionOS)
 import AVKit
 import UIKit
@@ -372,27 +373,16 @@ struct EnvironmentSceneMappingTests {
 
 @MainActor
 struct DefaultCardEnvironmentTests {
-    @Test("default card persists without changing the active environment or opening a space")
-    func persistsWithoutPresentationSideEffects() throws {
+    @Test("fresh preferences default to Tidal and center it on first render")
+    func freshDefaultIsTidal() throws {
         let suite = "DefaultCardEnvironmentTests.\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         let model = PlaybackPresentationModel(environmentDefaults: defaults)
-        try model.activateEnvironment(.ocean, effect: .dark)
-        let before = model.snapshot
-        model.setDefaultCardEnvironment(.tidal)
         #expect(model.defaultCardEnvironment == .tidal)
-        #expect(model.environmentContext == before.environmentContext)
-        #expect(model.presentation == before.presentation)
-        #expect(model.pendingSpatialPlatformEffect == nil)
-        let reopened = PlaybackPresentationModel(environmentDefaults: defaults)
-        #expect(reopened.defaultCardEnvironment == .tidal)
-        try model.activateEnvironment(.ocean, effect: .light)
-        #expect(model.defaultCardEnvironment == .tidal)
-        #expect(PlaybackPresentationModel(environmentDefaults: defaults).defaultCardEnvironment == .tidal)
         let position = EnvironmentCarouselLayout.initialPosition(
             environments: FeaturedEnvironment.catalog,
-            cardDefaultEnvironment: reopened.defaultCardEnvironment
+            cardDefaultEnvironment: model.defaultCardEnvironment
         )
         let centered = EnvironmentCarouselLayout.renderSlots(
             environmentCount: FeaturedEnvironment.catalog.count,
@@ -401,6 +391,7 @@ struct DefaultCardEnvironmentTests {
         ).filter { $0.visualPosition == 0 }
         #expect(centered.map(\.environmentIndex) == [1])
     }
+
 
     @Test("carousel detail visibility is strictly symmetric, smooth, and mutually exclusive across adjacent cards")
     func carouselDetailVisibilityIsSymmetricAndExclusive() {
@@ -440,15 +431,93 @@ struct DefaultCardEnvironmentTests {
         }
     }
 
-    @Test("unsupported saved card preferences use Ocean")
+
+    @Test("default card persists without changing the active environment or opening a space")
+    func persistsWithoutPresentationSideEffects() throws {
+        let suite = "DefaultCardEnvironmentTests.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let model = PlaybackPresentationModel(environmentDefaults: defaults)
+        try model.activateEnvironment(.tidal, effect: .dark)
+        let before = model.snapshot
+        model.setDefaultCardEnvironment(.ocean)
+        #expect(model.defaultCardEnvironment == .ocean)
+        #expect(model.environmentContext == before.environmentContext)
+        #expect(model.presentation == before.presentation)
+        #expect(model.pendingSpatialPlatformEffect == nil)
+        let reopened = PlaybackPresentationModel(environmentDefaults: defaults)
+        #expect(reopened.defaultCardEnvironment == .ocean)
+        try model.activateEnvironment(.tidal, effect: .light)
+        #expect(model.defaultCardEnvironment == .ocean)
+        #expect(PlaybackPresentationModel(environmentDefaults: defaults).defaultCardEnvironment == .ocean)
+        let position = EnvironmentCarouselLayout.initialPosition(
+            environments: FeaturedEnvironment.catalog,
+            cardDefaultEnvironment: reopened.defaultCardEnvironment
+        )
+        let centered = EnvironmentCarouselLayout.renderSlots(
+            environmentCount: FeaturedEnvironment.catalog.count,
+            scrollPosition: position,
+            maximumDistance: 2
+        ).filter { $0.visualPosition == 0 }
+        #expect(centered.map(\.environmentIndex) == [0])
+    }
+
+    @Test("unsupported saved card preferences use Tidal")
+
     func invalidSavedPreference() throws {
         let suite = "DefaultCardEnvironmentTests.\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         for value in ["removed-environment", "quiet-room"] {
             defaults.set(value, forKey: "defaultCardEnvironment")
-            #expect(PlaybackPresentationModel(environmentDefaults: defaults).defaultCardEnvironment == .ocean)
+            #expect(PlaybackPresentationModel(environmentDefaults: defaults).defaultCardEnvironment == .tidal)
         }
+    }
+
+    @Test("warm cache returns prepared scenes immediately and evicts cleanly")
+    func warmCacheRoundTripAndEviction() async throws {
+        EnvironmentSceneMapping.evict(.ocean)
+        defer { EnvironmentSceneMapping.evict(.ocean) }
+
+        EnvironmentSceneMapping.prefetch([.ocean], owner: .app)
+        try await EnvironmentSceneMapping.waitForPrefetch(for: .ocean)
+        #expect(EnvironmentSceneMapping.isPrepared(for: .ocean))
+
+        let first = try #require(EnvironmentSceneMapping.takeReadyPrepared(for: .ocean))
+        #expect(EnvironmentSceneMapping.isPrepared(for: .ocean) == false)
+
+        let surface = Entity()
+        surface.name = "OceanProbeSurface"
+        first.entity.addChild(surface)
+        let light = Entity()
+        light.name = "OceanEnvironmentLight"
+        first.entity.addChild(light)
+
+        EnvironmentSceneMapping.returnPrepared(
+            first.entity,
+            scene: first.scene,
+            for: .ocean,
+            owner: .app
+        )
+        #expect(EnvironmentSceneMapping.isPrepared(for: .ocean))
+        #expect(first.entity.findEntity(named: "OceanProbeSurface") == nil)
+        #expect(first.entity.findEntity(named: "OceanEnvironmentLight") == nil)
+
+        let reopenStarted = ContinuousClock.now
+        try await EnvironmentSceneMapping.waitForPrefetch(for: .ocean)
+        let second = try #require(EnvironmentSceneMapping.takeReadyPrepared(for: .ocean))
+        let reopenElapsed = reopenStarted.duration(to: .now)
+        #expect(second.entity === first.entity)
+        #expect(reopenElapsed < .milliseconds(50))
+
+        EnvironmentSceneMapping.returnPrepared(
+            second.entity,
+            scene: second.scene,
+            for: .ocean,
+            owner: .app
+        )
+        EnvironmentSceneMapping.evict(.ocean)
+        #expect(EnvironmentSceneMapping.isPrepared(for: .ocean) == false)
     }
 }
 

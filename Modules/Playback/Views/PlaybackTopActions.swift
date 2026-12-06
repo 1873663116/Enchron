@@ -487,7 +487,7 @@ public struct PlaybackTopActions: View {
         projection: PlaybackModel.ProjectionType = .flat,
         horizontalFieldOfViewDegrees: Int = PanoramaHorizontalCoverage.defaultCustomAngle,
         stereoLayout: PlaybackModel.StereoLayout = .mono,
-        cardEnvironment: SpatialSceneDomain.CinemaEnvironment = .ocean,
+        cardEnvironment: SpatialSceneDomain.CinemaEnvironment = .defaultCardEnvironment,
         cardEnvironmentEffect: SpatialSceneDomain.EnvironmentEffect = .light,
         onEnterImmersive: ((SpatialSceneDomain.CinemaEnvironment?, SpatialSceneDomain.EnvironmentEffect?) -> Void)? = nil,
         onApplyFormat: ((PlaybackModel.ProjectionType, Int?, PlaybackModel.StereoLayout) -> Void)? = nil,
@@ -644,7 +644,7 @@ public struct PlaybackTopActions: View {
     }
 
     private var dockCardEnvironment: SpatialSceneDomain.CinemaEnvironment {
-        cardEnvironment.isCardEnvironment ? cardEnvironment : .ocean
+        cardEnvironment.isCardEnvironment ? cardEnvironment : .defaultCardEnvironment
     }
 
     private func toggle(_ menu: PlaybackTopSecondaryMenu) {
@@ -910,7 +910,7 @@ struct PlaybackDockMenuTrigger<Label: View>: View {
     private var cardEnvironment: SpatialSceneDomain.CinemaEnvironment {
         let card = appModel.environmentContext.environment
             ?? appModel.centeredCardEnvironment
-        return card.isCardEnvironment ? card : .ocean
+        return card.isCardEnvironment ? card : appModel.defaultCardEnvironment
     }
 
     private func enterDock(
@@ -980,7 +980,7 @@ public struct PlaybackDockMenuAnchor: View {
     private var cardEnvironment: SpatialSceneDomain.CinemaEnvironment {
         let card = appModel.environmentContext.environment
             ?? appModel.centeredCardEnvironment
-        return card.isCardEnvironment ? card : .ocean
+        return card.isCardEnvironment ? card : appModel.defaultCardEnvironment
     }
 
     private func enterDock(

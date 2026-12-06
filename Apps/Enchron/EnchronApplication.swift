@@ -125,6 +125,8 @@ final class EnchronApplication {
     @ObservationIgnored
     private var backgroundNotificationObserver: NSObjectProtocol?
     private var activeNotificationObserver: NSObjectProtocol?
+    @ObservationIgnored
+    private var memoryWarningObserver: NSObjectProtocol?
     private var applicationBackgroundedAt: Date?
     private var suspendedPlaybackPresentation: PlaybackPresentation?
     private var suspendedPlaybackPositionSeconds: Double?
@@ -688,6 +690,15 @@ final class EnchronApplication {
         ) { [weak self] _ in
             MainActor.assumeIsolated {
                 self?.streamingModel.resumeFromBackground()
+            }
+        }
+        memoryWarningObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.didReceiveMemoryWarningNotification,
+            object: nil,
+            queue: .main
+        ) { _ in
+            MainActor.assumeIsolated {
+                EnvironmentSceneMapping.evictAll()
             }
         }
     }

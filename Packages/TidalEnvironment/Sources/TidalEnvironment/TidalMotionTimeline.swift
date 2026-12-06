@@ -80,4 +80,13 @@ nonisolated struct TidalMotionTimeline {
             phase = .settled(transition.target)
         }
     }
+
+    mutating func prepareForReuse() {
+        if case .transitioning(let transition) = phase {
+            turnOffset = (transition.fromTurn + .pi).truncatingRemainder(dividingBy: 2 * .pi)
+            phase = .prepared(transition.target)
+        } else {
+            phase = .prepared(phase.target)
+        }
+    }
 }

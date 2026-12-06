@@ -349,6 +349,14 @@ public struct MainView: View {
             guard embySession.server != nil, embyHome.shelves.isEmpty else { return }
             await embyHome.refresh()
         }
+        .task {
+#if DEBUG
+            guard ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil else { return }
+#endif
+            try? await Task.sleep(for: .milliseconds(300))
+            guard Task.isCancelled == false else { return }
+            EnvironmentSceneMapping.prewarmCardEnvironmentsInBackground()
+        }
 #if DEBUG
         .task {
             guard let route = MediaServerLaunchRoute.current else { return }

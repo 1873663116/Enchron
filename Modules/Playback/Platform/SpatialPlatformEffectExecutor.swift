@@ -2070,7 +2070,15 @@ public final class SpatialPlatformEffectCoordinator {
     ) async -> SpatialPlatformImmersiveOpenWaitOutcome {
         let environment = appModel.presentationTransition?.targetEnvironment
             ?? appModel.environmentContext
-        if let selected = environment.environment {
+        let waitsForEnvironmentBeforeOpen: Bool = switch execution.request.effect {
+        case .presentEnvironmentPreview:
+            false
+        default:
+            true
+        }
+        if waitsForEnvironmentBeforeOpen,
+           let selected = environment.environment,
+           EnvironmentSceneMapping.isPrepared(for: selected) == false {
             do {
                 try await EnvironmentSceneMapping.waitForPrefetch(for: selected)
             } catch {

@@ -34,6 +34,24 @@ public final class TidalEnvironmentScene: EnvironmentScene {
 
     public init() {}
 
+    public static func prewarmBackground() {
+        guard let parameterURL = Bundle.module.url(forResource: "dark-parameters", withExtension: "bin") else {
+            return
+        }
+        TidalDarkMaterial.prewarmProgram(parameterURL: parameterURL)
+    }
+
+    public static func waitForBackgroundPrewarm() async throws {
+        guard let parameterURL = Bundle.module.url(forResource: "dark-parameters", withExtension: "bin") else {
+            throw EnvironmentSceneLoadingError.resourceMissing("dark-parameters")
+        }
+        _ = try await TidalDarkMaterial.preparedMaterial(parameterURL: parameterURL)
+    }
+
+    public static func evictBackgroundCache() {
+        TidalDarkMaterial.clearCache()
+    }
+
     public func load() async throws -> Entity {
         let started = ContinuousClock.now
         guard let sceneURL = Bundle.module.url(forResource: "tidal", withExtension: "reality") else {
@@ -42,10 +60,30 @@ public final class TidalEnvironmentScene: EnvironmentScene {
         guard let parameterURL = Bundle.module.url(forResource: "dark-parameters", withExtension: "bin") else {
             throw EnvironmentSceneLoadingError.resourceMissing("dark-parameters")
         }
-        let parameterTask = Task.detached(priority: .userInitiated) {
-            try TidalDarkParameters.load(from: parameterURL)
+        TidalDarkMaterial.prewarmProgram(parameterURL: parameterURL)
+        var textureURLs: [(parameter: String, url: URL)] = []
+        for (parameter, name) in Self.textureNames {
+            guard let url = Bundle.module.url(forResource: name, withExtension: "ktx") else {
+                throw EnvironmentSceneLoadingError.resourceMissing(name)
+            }
+            textureURLs.append((parameter, url))
         }
-        defer { parameterTask.cancel() }
+        let darkTexturesTask = Task {
+            try await withThrowingTaskGroup(of: (String, TextureResource).self) { group in
+                for (parameter, url) in textureURLs {
+                    group.addTask {
+                        let texture = try await TextureResource(contentsOf: url, options: .init(semantic: .color))
+                        return (parameter, texture)
+                    }
+                }
+                var loaded: [String: TextureResource] = [:]
+                for try await (parameter, texture) in group {
+                    loaded[parameter] = texture
+                }
+                return loaded
+            }
+        }
+        defer { darkTexturesTask.cancel() }
         let root = try await Entity(contentsOf: sceneURL)
         root.position.y += TidalScenePlacement.rootHeight
         for (name, offset) in TidalScenePlacement.debrisOffsets {
@@ -56,14 +94,8 @@ public final class TidalEnvironmentScene: EnvironmentScene {
         }
         logger.notice("load stage=entities elapsed=\(String(describing: started.duration(to: .now)), privacy: .public)")
         try Task.checkCancellation()
-        var darkTextures: [String: TextureResource] = [:]
-        for (parameter, name) in Self.textureNames {
-            guard let url = Bundle.module.url(forResource: name, withExtension: "ktx") else {
-                throw EnvironmentSceneLoadingError.resourceMissing(name)
-            }
-            darkTextures[parameter] = try await TextureResource(contentsOf: url, options: .init(semantic: .color))
-            try Task.checkCancellation()
-        }
+        let darkTextures = try await darkTexturesTask.value
+        try Task.checkCancellation()
         logger.notice("load stage=water elapsed=\(String(describing: started.duration(to: .now)), privacy: .public)")
         guard var pose = EnvironmentScreenRestPose.dockingRegion(
             in: root, screenHeight: Float(Self.descriptor.geometry.defaultScreenHeightMeters)
@@ -72,30 +104,14 @@ public final class TidalEnvironmentScene: EnvironmentScene {
         }
         pose.center.y += 0.65
         pose.center.z -= TidalScenePlacement.screenRecess
-        func firstAtlas(in entity: Entity) -> TextureResource? {
-            if let model = entity.components[ModelComponent.self] {
-                for material in model.materials {
-                    if let graph = material as? ShaderGraphMaterial,
-                       case .textureResource(let atlas)? = graph.getParameter(name: "SceneAtlas_color") {
-                        return atlas
-                    }
-                }
-            }
-            for child in entity.children {
-                if let atlas = firstAtlas(in: child) { return atlas }
-            }
-            return nil
-        }
-        guard let atlas = firstAtlas(in: root) else {
-            throw EnvironmentSceneLoadingError.entityMissing("SceneAtlas_color")
-        }
-        let parameters = try await parameterTask.value
-        let darkTemplate = try await TidalDarkMaterial.prepare(parameters: parameters, lightTexture: atlas)
+        let darkTemplate = try await TidalDarkMaterial.preparedMaterial(parameterURL: parameterURL)
         try Task.checkCancellation()
         logger.notice("load stage=program elapsed=\(String(describing: started.duration(to: .now)), privacy: .public)")
-        logger.notice("Runtime parameter textures: \(parameters.textureBytes) bytes")
-        let runtime = try TidalEnvironmentRuntime(root: root, template: darkTemplate, darkTextures: darkTextures)
-        try await runtime.prewarm()
+        let runtime = try await TidalEnvironmentRuntime.make(
+            root: root,
+            template: darkTemplate,
+            darkTextures: darkTextures
+        )
         try Task.checkCancellation()
         TidalMotionSystem.registerSystem()
         root.components.set(TidalRuntimeComponent(runtime: runtime))
@@ -116,5 +132,9 @@ public final class TidalEnvironmentScene: EnvironmentScene {
 
     public func advance(_ deltaTime: TimeInterval, in root: Entity) {
         root.components[TidalRuntimeComponent.self]?.runtime.advance(by: deltaTime)
+    }
+
+    public func prepareForReuse(in root: Entity) {
+        root.components[TidalRuntimeComponent.self]?.runtime.prepareForReuse(in: root)
     }
 }
