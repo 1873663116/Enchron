@@ -59,7 +59,7 @@ nonisolated final class PlaybackSourceAndAudioSessionTests: XCTestCase {
     @MainActor
     private func openAndStartWindowPlayback(
         fixture: URL, entityPrefix: String, runtime: PlaybackRuntime? = nil
-    ) async throws -> (PlaybackRuntime, UUID, SampleBufferPlaybackSession, Entity, PlaybackRealityViewTestHost) {
+    ) async throws -> (PlaybackRuntime, String, SampleBufferPlaybackSession, Entity, PlaybackRealityViewTestHost) {
         let runtime = runtime ?? PlaybackRuntime()
         addTeardownBlock { @MainActor in await runtime.leavePlaybackAndWait(reason: .backButton) }
         try await runtime.open(PlaybackLaunchRequest(url: fixture, displayName: fixture.lastPathComponent))
@@ -116,7 +116,7 @@ nonisolated final class PlaybackSourceAndAudioSessionTests: XCTestCase {
     @MainActor
     func testEverySurfaceInputSourceUsesTheSameStableToggleAction() {
         let moment = Date(timeIntervalSinceReferenceDate: 2_000)
-        let models = [PlaybackSurfaceInputSource.windowSwiftUI, .spatialTap, .accessibilityActivate].map { source in
+        let models = [PlaybackSurfaceInputAction.Source.windowSwiftUI, .spatialTap, .accessibilityActivate].map { source in
             let model = PlaybackSessionModel()
             PlaybackSurfaceInputAction.perform(source, appModel: model, at: moment)
             return model
@@ -659,7 +659,8 @@ nonisolated final class PlaybackSourceAndAudioSessionTests: XCTestCase {
         let webDAVAdapter = WebDAVDataSourceAdapter(credentialStore: credentials)
         try await webDAVAdapter.connect(with: webDAVInfo)
         defer { webDAVAdapter.disconnect() }
-        let webDAVFile = try XCTUnwrap(try await webDAVAdapter.listContents(at: webDAVInfo.rootPath).first { $0.name == name }, "the WebDAV regression collection does not serve \(name)")
+        let webDAVContents = try await webDAVAdapter.listContents(at: webDAVInfo.rootPath)
+        let webDAVFile = try XCTUnwrap(webDAVContents.first { $0.name == name }, "the WebDAV regression collection does not serve \(name)")
         let webDAVSource = try await webDAVAdapter.resolvePlayableSource(for: webDAVFile)
         defer { webDAVSource.byteStreamHandle?.release(); webDAVSource.accessLease?.release() }
         let overWebDAV = try await observePlaybackRoute(PlaybackLaunchRequest(source: PlaybackAddress(byteStreamHandle: try XCTUnwrap(webDAVSource.byteStreamHandle)), displayName: webDAVFile.name))
@@ -671,7 +672,8 @@ nonisolated final class PlaybackSourceAndAudioSessionTests: XCTestCase {
         try await smbAdapter.connect(with: smbInfo)
         defer { smbAdapter.disconnect() }
         let smbFolder = "/\(try XCTUnwrap(smb.shareName))/TestVectors/Enchron/PlaybackBehavior"
-        let smbFile = try XCTUnwrap(try await smbAdapter.listContents(at: smbFolder).first { $0.name == name }, "the SMB share does not list \(name) under \(smbFolder)")
+        let smbContents = try await smbAdapter.listContents(at: smbFolder)
+        let smbFile = try XCTUnwrap(smbContents.first { $0.name == name }, "the SMB share does not list \(name) under \(smbFolder)")
         let smbSource = try await smbAdapter.resolvePlayableSource(for: smbFile)
         defer { smbSource.byteStreamHandle?.release(); smbSource.accessLease?.release() }
         let overSMB = try await observePlaybackRoute(PlaybackLaunchRequest(source: PlaybackAddress(byteStreamHandle: try XCTUnwrap(smbSource.byteStreamHandle)), displayName: smbFile.name))

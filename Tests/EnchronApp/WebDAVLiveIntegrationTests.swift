@@ -15,7 +15,8 @@ nonisolated final class WebDAVLiveIntegrationTests: XCTestCase {
         try credentials.saveCredential(for: info.credentialSourceID, credential: StorageCredential(username: username, password: password))
         let adapter = WebDAVDataSourceAdapter(credentialStore: credentials)
         try await adapter.connect(with: info)
-        let media = try XCTUnwrap(try await adapter.listContents(at: "/").first)
+        let contents = try await adapter.listContents(at: "/")
+        let media = try XCTUnwrap(contents.first)
         let playable = try await adapter.resolvePlayableSource(for: media)
         defer { playable.accessLease?.release() }
         guard case .connected = adapter.connectionStatus else {

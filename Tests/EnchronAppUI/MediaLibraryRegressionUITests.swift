@@ -258,6 +258,19 @@ nonisolated final class MediaLibraryRegressionUITests: XCTestCase {
         return card
     }
 
+    /// Sorts frames into reading order (top-to-bottom, then left-to-right) with small vertical
+    /// tolerances treated as the same row. Kept separate and fully annotated because inlining the
+    /// comparison into call sites blows up Swift's type-checking budget.
+    private static func sortedReadingOrder(_ frames: [CGRect]) -> [CGRect] {
+        return frames.sorted { (lhs: CGRect, rhs: CGRect) -> Bool in
+            let sharesRow: Bool = abs(lhs.minY - rhs.minY) < 4
+            if sharesRow {
+                return lhs.minX < rhs.minX
+            }
+            return lhs.minY < rhs.minY
+        }
+    }
+
     @MainActor
     private func assertStableGridGeometry(_ cards: [XCUIElement], file: StaticString = #filePath, line: UInt = #line) {
         guard let first = cards.first else { XCTFail("Grid assertion requires cards.", file: file, line: line); return }
@@ -271,25 +284,36 @@ nonisolated final class MediaLibraryRegressionUITests: XCTestCase {
                 XCTAssertTrue(overlap.isNull || overlap.isEmpty, "Grid cards overlap: \(cards[leftIndex].identifier) and \(cards[rightIndex].identifier)", file: file, line: line)
             }
         }
-        let orderedFrames = cards.map(\.frame).sorted { abs($0.minY - $1.minY) < 4 ? $0.minX < $1.minX : $0.minY < $1.minY }
+        let cardFrames: [CGRect] = cards.map { (card: XCUIElement) -> CGRect in
+            card.frame
+        }
+        let orderedFrames: [CGRect] = Self.sortedReadingOrder(cardFrames)
         var rows: [[CGRect]] = []
         for frame in orderedFrames {
-            if let rowIndex = rows.firstIndex(where: { abs(($0.first?.minY ?? frame.minY) - frame.minY) < 4 }) {
-                rows[rowIndex].append(frame)
+            let matchingRowIndex: Int? = rows.firstIndex { (row: [CGRect]) -> Bool in
+                let rowY: CGFloat = row.first?.minY ?? frame.minY
+                return abs(rowY - frame.minY) < 4
+            }
+            if let matchingRowIndex {
+                rows[matchingRowIndex].append(frame)
             } else {
                 rows.append([frame])
             }
         }
         for row in rows {
-            let ordered = row.sorted { $0.minX < $1.minX }
+            let ordered: [CGRect] = row.sorted { (lhs: CGRect, rhs: CGRect) -> Bool in lhs.minX < rhs.minX }
             for index in ordered.indices.dropFirst() {
-                XCTAssertEqual(ordered[index].minX - ordered[index - 1].maxX, 20, accuracy: 4, file: file, line: line)
+                let gap: CGFloat = ordered[index].minX - ordered[index - 1].maxX
+                XCTAssertEqual(gap, 20, accuracy: 4, file: file, line: line)
             }
         }
+        let firstRowFrames: [CGRect] = rows[0].sorted { (lhs: CGRect, rhs: CGRect) -> Bool in lhs.minX < rhs.minX }
         for index in rows.indices.dropFirst() {
             guard let previous = rows[index - 1].first, let current = rows[index].first else { continue }
-            XCTAssertEqual(current.minY - previous.maxY, 20, accuracy: 4, file: file, line: line)
-            for (expected, actual) in zip(rows[0].sorted { $0.minX < $1.minX }, rows[index].sorted { $0.minX < $1.minX }) {
+            let verticalGap: CGFloat = current.minY - previous.maxY
+            XCTAssertEqual(verticalGap, 20, accuracy: 4, file: file, line: line)
+            let currentRowFrames: [CGRect] = rows[index].sorted { (lhs: CGRect, rhs: CGRect) -> Bool in lhs.minX < rhs.minX }
+            for (expected, actual) in zip(firstRowFrames, currentRowFrames) {
                 XCTAssertEqual(actual.minX, expected.minX, accuracy: 4, file: file, line: line)
             }
         }
