@@ -2708,6 +2708,11 @@ public final class PlaybackRuntime: PlaybackRuntimeControlling {
         }
     }
 
+    public func recoverAbortedTechnicalSessionReplacement() async {
+        guard await rendererTransferCoordinator.recoverAbortedCutover() else { return }
+        technicalSessionReplacementStage = .failed
+    }
+
     public func interruptPreparedTechnicalSessionReplacement() {
         openingTechnicalSessionDriver?.interruptInFlightOpen()
     }

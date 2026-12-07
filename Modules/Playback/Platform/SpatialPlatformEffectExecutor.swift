@@ -1121,6 +1121,7 @@ public final class SpatialPlatformEffectCoordinator {
             return
         }
         guard appModel.allowPresentationTargetRendererBinding() else {
+            await playbackRuntime.recoverAbortedTechnicalSessionReplacement()
             _ = await restorePlaybackWindow(
                 for: immersiveEntryFailureWindowTransition,
                 execution: execution
@@ -1132,6 +1133,7 @@ public final class SpatialPlatformEffectCoordinator {
                 to: presentation
             )
         } catch {
+            await playbackRuntime.recoverAbortedTechnicalSessionReplacement()
             guard executionIsLive(execution),
                   setRuntimeIssue(
                     .presentationConversionFailed,
@@ -1313,6 +1315,7 @@ public final class SpatialPlatformEffectCoordinator {
             return
         }
         guard appModel.allowPresentationTargetRendererBinding() else {
+            await playbackRuntime.recoverAbortedTechnicalSessionReplacement()
             return
         }
         guard SpatialPlatformImmersiveExitWindowRevealPolicy.shouldRevealMainWindow(
@@ -1338,6 +1341,7 @@ public final class SpatialPlatformEffectCoordinator {
             rebaseTask.cancel()
             _ = try? await rebaseTask.value
             await playbackRuntime.cancelPreparedTechnicalSessionReplacement()
+            await playbackRuntime.recoverAbortedTechnicalSessionReplacement()
             lastPlatformOperation = "main-window-appearance-failed"
             guard executionIsLive(execution) else { return }
             guard setRuntimeIssue(
@@ -1353,6 +1357,7 @@ public final class SpatialPlatformEffectCoordinator {
         do {
             try await rebaseTask.value
         } catch {
+            await playbackRuntime.recoverAbortedTechnicalSessionReplacement()
             guard executionIsLive(execution),
                   setRuntimeIssue(
                     .presentationConversionFailed,
@@ -1454,6 +1459,7 @@ public final class SpatialPlatformEffectCoordinator {
                 to: presentation
             )
         } catch {
+            await playbackRuntime.recoverAbortedTechnicalSessionReplacement()
             guard setRuntimeIssue(
                 .presentationConversionFailed,
                 execution: execution

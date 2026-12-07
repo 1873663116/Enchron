@@ -148,6 +148,7 @@ final class RendererTransferCoordinator { enum Phase: Equatable {
         case closing(Closing)
     }
     private var state = State.empty
+    private(set) var videoDeliveryRecoveryCount = 0
     private var epoch = 0
     private var cutoverSerial: UInt64 = 0
     private var closingSerial: UInt64 = 0
@@ -358,6 +359,7 @@ final class RendererTransferCoordinator { enum Phase: Equatable {
                 state = reconciledState(for: prepared.active)
                 await prepared.active.resource.driver?
                     .retireDepartingVideoRendererGraph()
+                await restartActiveVideoDelivery()
             case .technicalSession(let replacement):
                 state = reconciledState(for: prepared.active)
                 await replacement.resource.driver?.close(clearSource: false)
@@ -377,6 +379,15 @@ final class RendererTransferCoordinator { enum Phase: Equatable {
               replacement.isHeldByItsSource else { return false }
         state = .active(replacingActive(prepared.active, with: replacement))
         await replacementDriver.retireDepartingVideoRendererGraph()
+        await restartActiveVideoDelivery()
+        return true
+    }
+    @discardableResult
+    func recoverAbortedCutover() async -> Bool { guard case .cutover(let cutover) = state, case .pending = cutover.delivery else { return false }
+        let departing = cutover.departing
+        state = reconciledState(for: cutover.active)
+        if let departing { await retire(departing) }
+        await restartActiveVideoDelivery()
         return true
     }
     func cutoverSnapshot(
@@ -706,6 +717,13 @@ final class RendererTransferCoordinator { enum Phase: Equatable {
     private func snapshot(
                           _ cutover: Cutover
                           ) -> CutoverSnapshot { CutoverSnapshot( token: cutover.token, sourcePresentation: cutover.sourcePresentation, delivery: cutover.delivery )
+    }
+    private func restartActiveVideoDelivery() async { videoDeliveryRecoveryCount &+= 1
+        guard let driver = activeDriver else { return }
+        if let continuity = driver.endedContinuity { try? await driver.restartVideoSampleDelivery(preserving: continuity)
+            return }
+        guard let time = driver.currentTime() else { return }
+        try? await driver.restartVideoSampleDelivery(at: time, after: .preserveCurrentPauseState)
     }
     private func retire(_ departing: Departing) async { switch departing {
         case .rendererGraph(let driver):

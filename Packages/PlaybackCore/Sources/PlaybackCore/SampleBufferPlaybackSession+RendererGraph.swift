@@ -6,7 +6,7 @@ extension SampleBufferPlaybackSession {
     func replaceVideoRendererGraph() async throws -> AVSampleBufferVideoRenderer {
         guard !isClosed else { throw PlaybackControlError.noActiveMediaSession }
         let departing = renderer
-        await suspendVideoSampleDelivery()
+        await suspendVideoSampleDelivery(flushingRenderer: true)
 
         let replacement = AVSampleBufferVideoRenderer()
         let revision = adoptVideoRendererGraph(

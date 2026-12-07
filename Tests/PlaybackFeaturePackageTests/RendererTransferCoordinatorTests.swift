@@ -95,6 +95,61 @@ struct RendererTransferCoordinatorTests {
         await c4.beginClose()?.value
     }
 
+    @Test("cancelling a prepared renderer graph transfer restarts video delivery")
+    func cancelledRendererGraphTransferRestartsDelivery() async throws {
+        let c = RendererTransferCoordinator()
+        let s = try await Self.openedDriver("cancel-delivery")
+        defer { try? FileManager.default.removeItem(at: s.url) }
+        let k = RendererTransferCoordinator.TransferKey(generation: 4, logicalSessionID: "logical", sourceTechnicalSessionID: s.resource.sessionID)
+        try c.installActive(s.resource)
+        try c.beginTransfer(key: k, mode: .rendererGraph)
+        try c.finishRendererGraphPreparation(key: k)
+        _ = try await c.replaceActiveVideoRendererGraph()
+        #expect(c.phase == .prepared && c.videoDeliveryRecoveryCount == 0)
+        #expect(await c.cancelPreparedTransfer() && c.phase == .active && c.transferIsInFlight == false)
+        #expect(c.videoDeliveryRecoveryCount == 1 && c.activeDriver === s.driver)
+        await c.beginClose()?.value
+    }
+
+    @Test("abandoning an installed renderer graph restarts video delivery")
+    func abandonedInstalledRendererGraphRestartsDelivery() async throws {
+        let c = RendererTransferCoordinator()
+        let s = try await Self.openedDriver("abandon-delivery")
+        defer { try? FileManager.default.removeItem(at: s.url) }
+        let k = RendererTransferCoordinator.TransferKey(generation: 5, logicalSessionID: "logical", sourceTechnicalSessionID: s.resource.sessionID)
+        try c.installActive(s.resource)
+        try c.beginTransfer(key: k, mode: .rendererGraph)
+        try c.finishRendererGraphPreparation(key: k)
+        let replacement = try await c.replaceActiveVideoRendererGraph()
+        #expect(await c.abandonInstalledRendererGraph(key: k, replacement: replacement))
+        #expect(c.phase == .active && c.activeRenderer === replacement.renderer && c.transferIsInFlight == false)
+        #expect(c.videoDeliveryRecoveryCount == 1)
+        await c.beginClose()?.value
+    }
+
+    @Test("recovering an aborted cutover retires the departing graph and restarts delivery")
+    func abortedCutoverRecoveryRestartsDelivery() async throws {
+        let c = RendererTransferCoordinator()
+        let s = try await Self.openedDriver("cutover-recovery")
+        defer { try? FileManager.default.removeItem(at: s.url) }
+        let k = RendererTransferCoordinator.TransferKey(generation: 6, logicalSessionID: "logical", sourceTechnicalSessionID: s.resource.sessionID)
+        try c.installActive(s.resource)
+        try c.beginTransfer(key: k, mode: .rendererGraph)
+        try c.finishRendererGraphPreparation(key: k)
+        let replacement = try await c.replaceActiveVideoRendererGraph()
+        let activation = try c.activateRendererGraph(
+            key: k, replacement: replacement, cutoverTime: CMTime(seconds: 3, preferredTimescale: 600), endedContinuity: nil,
+            sourcePresentation: .window, naturalEndNotificationWasPublished: false, beforeCutover: {}
+        )
+        let pendingSnapshot = c.cutoverSnapshot(generation: 6, logicalSessionID: "logical", activeTechnicalSessionID: s.resource.sessionID)
+        #expect(c.phase == .cutover && c.transferIsInFlight && pendingSnapshot?.delivery == .pending(activation.continuity))
+        #expect(await c.recoverAbortedCutover())
+        #expect(c.phase == .active && c.transferIsInFlight == false && c.activeRenderer === replacement.renderer)
+        #expect(c.videoDeliveryRecoveryCount == 1 && c.cutoverIsCurrent(activation.token, generation: 6, logicalSessionID: "logical", activeTechnicalSessionID: s.resource.sessionID) == false)
+        #expect(await c.recoverAbortedCutover() == false)
+        await c.beginClose()?.value
+    }
+
     private struct OpenedDriver {
         let driver: PlaybackMediaSessionDriver
         let resource: PlaybackMediaSessionDriver.SessionResource
