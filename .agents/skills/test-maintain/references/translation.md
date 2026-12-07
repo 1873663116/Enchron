@@ -2,7 +2,7 @@
 
 A generated catalog unit can pass alone and fail inside the catalog block: the block is sequence sensitive, so a green single run does not prove the tier is green.
 
-Scenario units come from `Regression/journeys/` through `Scripts/console/catalog_units.py`. A scenario whose operations no XCUITest lane can deliver goes into `Config/console/skipped-scenarios.json` and stays out of generation. Every other scenario enters generation only after a verification run passes: add its id to the operation-family set in `catalog_units.py` (`VERIFIED_PRESENTATION_SCENARIOS`, `VERIFIED_SEEK_SCENARIOS`, `VERIFIED_CLEAR_SCENARIOS`, `VERIFIED_RESET_SCENARIOS`), regenerate the units, and run the generated unit. A failing scenario keeps its id out of the set, so it reports in `--gaps` instead of shipping a red unit.
+Scenario units live under `Config/console/units/` and are declared in `Config/console/features/`. Scenarios that no XCUITest lane can deliver stay listed in `Config/console/skipped-scenarios.json`.
 
 A generated unit may carry `cases`: ordered `{key, start}` entries whose `start` is an action index. `console run UNIT --case KEY` keeps the steps before the first case and the selected case, gives the run its own digest and evidence name, and is the way to reproduce one catalog case in 10–30 seconds.
 
@@ -10,7 +10,7 @@ The e2e tier clears playback, immersive space and media navigation state before 
 
 The device-state and fixture constraints the generated units depend on — certificate trust injected by `trustCertificate`, host frame capture, wildcard WebDAV bind, the Files-root return after connect, receipt restore, the 180 s receipt cache, structural prefetch and settings `selectMenuItem` — are in docs/UI_TEST_HARNESS_CONSTRAINTS.md, section 端到端档的设备状态与夹具约束.
 
-`Config/console/cold-start-cases.json` maps every `operation:app.relaunch` in `Regression/journeys/` to a cold-start or isolation decision. The translator keeps only declared cold starts; every isolation case establishes its start with `leavePlayback`, `resetState`, a re-import and `playMedia`. `python3 Scripts/console/catalog_units.py --restarts` prints the audit and fails on an undeclared or stale entry.
+`Config/console/cold-start-cases.json` records which scenarios require a cold start rather than `leavePlayback`, `resetState`, re-import, and `playMedia`.
 
 Form scenarios fill the product's source connection sheet from `device.source-facts` runtime facts and then tap Connect followed by whichever trust or save-password control appears; the unit never pre-writes the certificate fingerprint, because the point is the product's own connection path. A scenario whose evidence needs the certificate trust prompt does not run on the simulator lane: the simulator trusts the fixture certificate, so the product accepts the first connection silently.
 
