@@ -214,17 +214,17 @@ struct EnvironmentSceneMappingTests {
             return local + entity.children.reduce(0) { $0 + gammaMaterialCount(in: $1) }
         }
 
+        func scene(for environment: SpatialSceneDomain.CinemaEnvironment) -> any EnvironmentScene {
+            switch environment {
+            case .ocean: OceanEnvironmentScene()
+            case .quietRoom: QuietRoomEnvironmentScene()
+            case .tidal: TidalEnvironmentScene()
+            }
+        }
+
         for environment in [SpatialSceneDomain.CinemaEnvironment.ocean, .quietRoom, .tidal] {
-            EnvironmentSceneMapping.prefetch([environment], owner: EnvironmentPrefetchOwner("light-spill-test"))
-            try await EnvironmentSceneMapping.waitForPrefetch(for: environment)
-            let prepared = try #require(EnvironmentSceneMapping.takeReadyPrepared(for: environment))
-            #expect(gammaMaterialCount(in: prepared.entity) > 0, "\(environment) must expose LightSpillGamma")
-            EnvironmentSceneMapping.returnPrepared(
-                prepared.entity,
-                scene: prepared.scene,
-                for: environment,
-                owner: EnvironmentPrefetchOwner("light-spill-test")
-            )
+            let root = try await scene(for: environment).load()
+            #expect(gammaMaterialCount(in: root) > 0, "\(environment) must expose LightSpillGamma")
         }
     }
 
