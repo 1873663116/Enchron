@@ -10,50 +10,28 @@ struct ResolvedSecurityScopedFile: Sendable {
 final class SecurityScopedFileReferenceResolver {
     enum ResolutionError: LocalizedError {
         case unavailable
-
-        var errorDescription: String? {
-            "The original file is unavailable. Choose it again to restore access."
-        }
+        var errorDescription: String? { "The original file is unavailable. Choose it again to restore access." }
     }
 
-    nonisolated static var bookmarkCreationOptions: URL.BookmarkCreationOptions {
-        .minimalBookmark
-    }
-
-    private nonisolated static var bookmarkResolutionOptions: URL.BookmarkResolutionOptions {
-        []
-    }
+    nonisolated static var bookmarkCreationOptions: URL.BookmarkCreationOptions { .minimalBookmark }
 
     nonisolated func resolve(bookmark: Data, relativePath: String) throws -> ResolvedSecurityScopedFile {
         var stale = false
-        let selectedURL = try URL(
-            resolvingBookmarkData: bookmark,
-            options: Self.bookmarkResolutionOptions,
-            relativeTo: nil,
-            bookmarkDataIsStale: &stale
-        )
+        let selectedURL = try URL(resolvingBookmarkData: bookmark, options: [], relativeTo: nil, bookmarkDataIsStale: &stale)
         let access = MediaAccessLease.securityScoped(selectedURL)
         let playableURL: URL
         if relativePath.isEmpty {
             playableURL = selectedURL
         } else {
             let components = relativePath.split(separator: "/", omittingEmptySubsequences: false)
-            guard !relativePath.hasPrefix("/"),
-                  components.allSatisfy({ component in
-                      !component.isEmpty && component != "." && component != ".."
-                  }) else {
+            guard !relativePath.hasPrefix("/"), components.allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." }) else {
                 access?.release()
                 throw ResolutionError.unavailable
             }
-            playableURL = components.reduce(selectedURL) { partialURL, component in
-                partialURL.appending(path: String(component))
-            }
-            let authorizedRootComponents = selectedURL.standardizedFileURL
-                .resolvingSymlinksInPath().pathComponents
-            let resolvedPlayableComponents = playableURL.standardizedFileURL
-                .resolvingSymlinksInPath().pathComponents
-            guard resolvedPlayableComponents.count > authorizedRootComponents.count,
-                  resolvedPlayableComponents.starts(with: authorizedRootComponents) else {
+            playableURL = components.reduce(selectedURL) { $0.appending(path: String($1)) }
+            let rootParts = selectedURL.standardizedFileURL.resolvingSymlinksInPath().pathComponents
+            let targetParts = playableURL.standardizedFileURL.resolvingSymlinksInPath().pathComponents
+            guard targetParts.count > rootParts.count, targetParts.starts(with: rootParts) else {
                 access?.release()
                 throw ResolutionError.unavailable
             }

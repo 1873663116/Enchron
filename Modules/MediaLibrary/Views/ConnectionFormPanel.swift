@@ -13,14 +13,7 @@ public struct SourceConnectionRequest: Sendable, Equatable {
     public let password: String
     public let connectsAsGuest: Bool
 
-    public init(
-        kind: SourceConnectionKind,
-        name: String,
-        address: String,
-        username: String,
-        password: String,
-        connectsAsGuest: Bool
-    ) {
+    public init(kind: SourceConnectionKind, name: String, address: String, username: String, password: String, connectsAsGuest: Bool) {
         self.kind = kind
         self.name = name
         self.address = address
@@ -37,13 +30,7 @@ public struct SourceConnectionDraft: Sendable, Equatable {
     public var password: String
     public var connectsAsGuest: Bool
 
-    public init(
-        name: String = "",
-        address: String = "",
-        username: String = "",
-        password: String = "",
-        connectsAsGuest: Bool = false
-    ) {
+    public init(name: String = "", address: String = "", username: String = "", password: String = "", connectsAsGuest: Bool = false) {
         self.name = name
         self.address = address
         self.username = username
@@ -51,25 +38,16 @@ public struct SourceConnectionDraft: Sendable, Equatable {
         self.connectsAsGuest = connectsAsGuest
     }
 
-    public mutating func clearAfterDismissal() {
-        password = ""
-    }
-
-    public mutating func clearAfterSuccessfulConnection() {
-        self = SourceConnectionDraft()
-    }
+    public mutating func clearAfterDismissal() { password = "" }
+    public mutating func clearAfterSuccessfulConnection() { self = SourceConnectionDraft() }
 }
 
 public struct ConnectionFormPanel: View {
-    public typealias ConnectAction = @MainActor (
-        SourceConnectionRequest
-    ) async -> RemoteConnectionResult
+    public typealias ConnectAction = @MainActor (SourceConnectionRequest) async -> RemoteConnectionResult
 
     private enum Phase: Equatable {
-        case idle
-        case connecting
+        case idle, connecting, connected
         case failed(RemoteConnectionFailure)
-        case connected
     }
 
     private let kind: SourceConnectionKind
@@ -78,13 +56,11 @@ public struct ConnectionFormPanel: View {
     private let onConnect: ConnectAction
     private let onCancel: () -> Void
     private let onConnected: () -> Void
-
     @Binding private var name: String
     @Binding private var address: String
     @Binding private var username: String
     @Binding private var password: String
     @Binding private var connectsAsGuest: Bool
-
     @State private var phase: Phase = .idle
     @State private var connectTask: Task<Void, Never>?
 
@@ -114,12 +90,41 @@ public struct ConnectionFormPanel: View {
         self.onConnected = onConnected
     }
 
+    private var showsCredentials: Bool { kind.alwaysShowsCredentials || !connectsAsGuest }
+    private var isBusy: Bool { phase == .connecting || phase == .connected }
+    private var connectDisabled: Bool {
+        isBusy || trimmed(address).isEmpty || (showsCredentials && (trimmed(username).isEmpty || password.isEmpty))
+    }
+
     public var body: some View {
         VStack(alignment: .leading, spacing: DesignTokens.Spacing.lg) {
-            header
+            HStack(spacing: DesignTokens.Spacing.sm) {
+                Image(systemName: kind.connectionIcon)
+                    .font(DesignTokens.SymbolSize.selectionHeaderIcon)
+                    .foregroundStyle(DesignTokens.Theme.accent)
+                    .frame(width: DesignTokens.Interactive.regular)
+                VStack(alignment: .leading, spacing: DesignTokens.Spacing.xxs) {
+                    Text("Connect to \(kind.title)").font(DesignTokens.Typography.headline)
+                    Text(kind.connectionSubtitle).font(DesignTokens.Typography.metadata).foregroundStyle(DesignTokens.Surface.supportingText)
+                }
+                Spacer(minLength: 0)
+            }
             fields
             statusRegion
-            actions
+            HStack(spacing: DesignTokens.Interactive.buttonSpacing) {
+                Spacer(minLength: 0)
+                GlassCapsuleIconLabelButton(
+                    title: String(localized: "Cancel"), systemName: "xmark", accessibilityLabel: String(localized: "Cancel"),
+                    action: { connectTask?.cancel(); onCancel() },
+                    accessibilityIdentifier: "\(accessibilityIdentifierPrefix)-cancel"
+                )
+                GlassCapsuleIconLabelButton(
+                    title: String(localized: "Connect"), systemName: "link", accessibilityLabel: String(localized: "Connect"),
+                    action: connect, accessibilityIdentifier: "\(accessibilityIdentifierPrefix)-connect"
+                )
+                .opacity(connectDisabled ? DesignTokens.SourceConnection.disabledActionOpacity : 1)
+                .disabled(connectDisabled)
+            }
         }
         .padding(DesignTokens.Spacing.xl)
         .frame(width: DesignTokens.SourceConnection.panelWidth, alignment: .leading)
@@ -129,100 +134,21 @@ public struct ConnectionFormPanel: View {
         .interactiveDismissDisabled(isBusy)
     }
 
-    private var showsCredentials: Bool {
-        kind.alwaysShowsCredentials || !connectsAsGuest
-    }
-
-    private var isBusy: Bool {
-        phase == .connecting || phase == .connected
-    }
-
-    private var inputsComplete: Bool {
-        guard !trimmed(address).isEmpty else { return false }
-        return !showsCredentials || (!trimmed(username).isEmpty && !password.isEmpty)
-    }
-
-    private var connectDisabled: Bool {
-        isBusy || !inputsComplete
-    }
-
-    private var header: some View {
-        HStack(spacing: DesignTokens.Spacing.sm) {
-            Image(systemName: kind.connectionIcon)
-                .font(DesignTokens.SymbolSize.selectionHeaderIcon)
-                .foregroundStyle(DesignTokens.Theme.accent)
-                .frame(width: DesignTokens.Interactive.regular)
-
-            VStack(alignment: .leading, spacing: DesignTokens.Spacing.xxs) {
-                Text("Connect to \(kind.title)")
-                    .font(DesignTokens.Typography.headline)
-                Text(kind.connectionSubtitle)
-                    .font(DesignTokens.Typography.metadata)
-                    .foregroundStyle(DesignTokens.Surface.supportingText)
-            }
-            Spacer(minLength: 0)
-        }
-    }
-
-    private var credentialsTransition: AnyTransition {
-        .asymmetric(
-            insertion: AnyTransition.scale(scale: 0.96, anchor: .top)
-                .combined(with: .opacity)
-                .combined(with: .move(edge: .top))
-                .animation(
-                    DesignTokens.AnimationToken.selection.delay(
-                        DesignTokens.SourceConnection.credentialRevealDelay
-                    )
-                ),
-            removal: AnyTransition.opacity
-                .animation(DesignTokens.AnimationToken.selection)
-        )
-    }
-
-    @ViewBuilder
     private var fields: some View {
         VStack(alignment: .leading, spacing: DesignTokens.Spacing.md) {
-            labelledField(
-                "Display Name",
-                accessibilityIdentifier: "\(accessibilityIdentifierPrefix)-name"
-            ) {
-                TextField("Display Name", text: $name, prompt: Text("Optional"))
-            }
-            labelledField(
-                kind.addressLabel,
-                accessibilityIdentifier: "\(accessibilityIdentifierPrefix)-address"
-            ) {
-                TextField(
-                    kind.addressLabel,
-                    text: $address,
-                    prompt: Text(kind.addressPlaceholder)
-                )
-            }
-
+            labelledField("Display Name", id: "\(accessibilityIdentifierPrefix)-name") { TextField("Display Name", text: $name, prompt: Text("Optional")) }
+            labelledField(kind.addressLabel, id: "\(accessibilityIdentifierPrefix)-address") { TextField(kind.addressLabel, text: $address, prompt: Text(kind.addressPlaceholder)) }
             if showsCredentials {
                 VStack(alignment: .leading, spacing: DesignTokens.Spacing.md) {
-                    labelledField(
-                        "Username",
-                        accessibilityIdentifier: "\(accessibilityIdentifierPrefix)-username"
-                    ) {
-                        TextField("Username",
-                            text: $username,
-                            prompt: Text("Username")
-                        )
-                    }
-                    labelledField(
-                        "Password",
-                        accessibilityIdentifier: "\(accessibilityIdentifierPrefix)-password"
-                    ) {
-                        SecureField("Password",
-                            text: $password,
-                            prompt: Text("Password")
-                        )
-                    }
+                    labelledField("Username", id: "\(accessibilityIdentifierPrefix)-username") { TextField("Username", text: $username, prompt: Text("Username")) }
+                    labelledField("Password", id: "\(accessibilityIdentifierPrefix)-password") { SecureField("Password", text: $password, prompt: Text("Password")) }
                 }
-                .transition(credentialsTransition)
+                .transition(.asymmetric(
+                    insertion: AnyTransition.scale(scale: 0.96, anchor: .top).combined(with: .opacity).combined(with: .move(edge: .top))
+                        .animation(DesignTokens.AnimationToken.selection.delay(DesignTokens.SourceConnection.credentialRevealDelay)),
+                    removal: AnyTransition.opacity.animation(DesignTokens.AnimationToken.selection)
+                ))
             }
-
             if kind.allowsGuestAccess {
                 Toggle("Connect as Guest", isOn: $connectsAsGuest)
                     .font(DesignTokens.Typography.selectionHeader)
@@ -235,18 +161,10 @@ public struct ConnectionFormPanel: View {
         .disabled(isBusy)
     }
 
-    private func labelledField(
-        _ label: String,
-        accessibilityIdentifier: String,
-        @ViewBuilder field: () -> some View
-    ) -> some View {
+    private func labelledField(_ label: String, id: String, @ViewBuilder field: () -> some View) -> some View {
         VStack(alignment: .leading, spacing: DesignTokens.Spacing.xs) {
-            Text(label)
-                .font(DesignTokens.Typography.sectionHeader)
-                .foregroundStyle(DesignTokens.Surface.supportingText)
-            field()
-                .accessibilityIdentifier(accessibilityIdentifier)
-                .accessibilityLabel(label)
+            Text(label).font(DesignTokens.Typography.sectionHeader).foregroundStyle(DesignTokens.Surface.supportingText)
+            field().accessibilityIdentifier(id).accessibilityLabel(label)
         }
     }
 
@@ -254,90 +172,45 @@ public struct ConnectionFormPanel: View {
     private var statusRegion: some View {
         Group {
             switch phase {
-            case .idle:
-                EmptyView()
+            case .idle: EmptyView()
             case .connecting:
                 HStack(spacing: DesignTokens.Spacing.sm) {
-                    ProgressView()
-                        .controlSize(.small)
-                    Text("Connecting…")
-                        .font(DesignTokens.Typography.metadata)
-                        .foregroundStyle(DesignTokens.Surface.supportingText)
+                    ProgressView().controlSize(.small)
+                    Text("Connecting…").font(DesignTokens.Typography.metadata).foregroundStyle(DesignTokens.Surface.supportingText)
                 }
             case .failed(let failure):
                 statusLine(
-                    systemImage: failure.sourceConnectionSystemImage,
+                    systemImage: failure == .serverUnreachable ? "network.slash" : "exclamationmark.triangle.fill",
                     text: failure.sourceConnectionMessage,
-                    tint: failure.sourceConnectionTint,
-                    accessibilityIdentifier: "\(accessibilityIdentifierPrefix)-error"
+                    tint: failure == .serverUnreachable ? DesignTokens.SourceConnection.timeoutColor : DesignTokens.SourceConnection.failureColor,
+                    id: "\(accessibilityIdentifierPrefix)-error"
                 )
             case .connected:
-                statusLine(
-                    systemImage: "checkmark.circle.fill",
-                    text: "Connected",
-                    tint: DesignTokens.SourceConnection.successColor,
-                    accessibilityIdentifier: "\(accessibilityIdentifierPrefix)-success"
-                )
+                statusLine(systemImage: "checkmark.circle.fill", text: "Connected", tint: DesignTokens.SourceConnection.successColor, id: "\(accessibilityIdentifierPrefix)-success")
             }
         }
         .transition(.opacity.combined(with: .move(edge: .top)))
     }
 
-    private func statusLine(
-        systemImage: String,
-        text: String,
-        tint: Color,
-        accessibilityIdentifier: String
-    ) -> some View {
+    private func statusLine(systemImage: String, text: String, tint: Color, id: String) -> some View {
         HStack(spacing: DesignTokens.Spacing.xs) {
-            Image(systemName: systemImage)
-                .foregroundStyle(tint).accessibilityHidden(true)
-            Text(text)
-                .font(DesignTokens.Typography.metadata)
-                .foregroundStyle(DesignTokens.Surface.accessoryText)
+            Image(systemName: systemImage).foregroundStyle(tint).accessibilityHidden(true)
+            Text(text).font(DesignTokens.Typography.metadata).foregroundStyle(DesignTokens.Surface.accessoryText)
             Spacer(minLength: 0)
         }
-        .accessibilityElement(children: .combine).accessibilityIdentifier(accessibilityIdentifier)
-    }
-
-    private var actions: some View {
-        HStack(spacing: DesignTokens.Interactive.buttonSpacing) {
-            Spacer(minLength: 0)
-            GlassCapsuleIconLabelButton(
-                title: String(localized: "Cancel"),
-                systemName: "xmark",
-                accessibilityLabel: String(localized: "Cancel"),
-                action: cancel,
-                accessibilityIdentifier: "\(accessibilityIdentifierPrefix)-cancel"
-            )
-            GlassCapsuleIconLabelButton(
-                title: String(localized: "Connect"),
-                systemName: "link",
-                accessibilityLabel: String(localized: "Connect"),
-                action: connect,
-                accessibilityIdentifier: "\(accessibilityIdentifierPrefix)-connect"
-            )
-            .opacity(connectDisabled ? DesignTokens.SourceConnection.disabledActionOpacity : 1)
-            .disabled(connectDisabled)
-        }
+        .accessibilityElement(children: .combine).accessibilityIdentifier(id)
     }
 
     private func connect() {
         connectTask?.cancel()
         phase = .connecting
         let request = SourceConnectionRequest(
-            kind: kind,
-            name: trimmed(name),
-            address: trimmed(address),
-            username: trimmed(username),
-            password: password,
-            connectsAsGuest: kind == .smb && connectsAsGuest
+            kind: kind, name: trimmed(name), address: trimmed(address),
+            username: trimmed(username), password: password, connectsAsGuest: kind == .smb && connectsAsGuest
         )
-
         connectTask = Task { @MainActor in
             let outcome = await onConnect(request)
             guard !Task.isCancelled else { return }
-
             switch outcome {
             case .connected:
                 phase = .connected
@@ -350,47 +223,9 @@ public struct ConnectionFormPanel: View {
         }
     }
 
-    private func cancel() {
-        connectTask?.cancel()
-        onCancel()
-    }
-
-    private func trimmed(_ value: String) -> String {
-        value.trimmingCharacters(in: .whitespacesAndNewlines)
-    }
+    private func trimmed(_ value: String) -> String { value.trimmingCharacters(in: .whitespacesAndNewlines) }
 }
 
 public extension RemoteConnectionFailure {
-    var sourceConnectionMessage: String {
-        switch self {
-        case .credentialsRejected:
-            return "Credentials rejected. Check your username and password."
-        case .serverUnreachable:
-            return "Server unreachable. Check the address and your network connection."
-        case .invalidAddress:
-            return "Invalid address. Check the server address and try again."
-        case .requiresHTTPS:
-            return "This server requires HTTPS. Add https:// to the address and try again."
-        }
-    }
-}
-
-private extension RemoteConnectionFailure {
-    var sourceConnectionSystemImage: String {
-        switch self {
-        case .serverUnreachable:
-            return "network.slash"
-        case .credentialsRejected, .invalidAddress, .requiresHTTPS:
-            return "exclamationmark.triangle.fill"
-        }
-    }
-
-    var sourceConnectionTint: Color {
-        switch self {
-        case .serverUnreachable:
-            return DesignTokens.SourceConnection.timeoutColor
-        case .credentialsRejected, .invalidAddress, .requiresHTTPS:
-            return DesignTokens.SourceConnection.failureColor
-        }
-    }
+    var sourceConnectionMessage: String { errorDescription ?? "" }
 }

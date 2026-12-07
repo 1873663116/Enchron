@@ -477,6 +477,7 @@ public enum DesignTokens {
         public static let reorderSwitchThreshold: CGFloat = 0.5
         public static let reorderReturnThreshold: CGFloat = 0.65
         public static let reorderLiftScale: CGFloat = 1.02
+        public static let storageMeterFillFraction: CGFloat = 0.3
         public static let shape = ShapeToken.panel
     }
 

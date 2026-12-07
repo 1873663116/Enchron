@@ -8,14 +8,7 @@ public struct ResolvedExternalSubtitleSource: @unchecked Sendable, Equatable, Id
     public let accessLease: MediaAccessLease?
     public let byteStreamHandle: MediaByteStreamHandle?
 
-    public init(
-        id: String,
-        url: URL,
-        displayName: String,
-        versionedIdentity: VersionedMediaIdentity? = nil,
-        accessLease: MediaAccessLease? = nil,
-        byteStreamHandle: MediaByteStreamHandle? = nil
-    ) {
+    public init(id: String, url: URL, displayName: String, versionedIdentity: VersionedMediaIdentity? = nil, accessLease: MediaAccessLease? = nil, byteStreamHandle: MediaByteStreamHandle? = nil) {
         self.id = id
         self.url = url
         self.displayName = displayName
@@ -25,38 +18,26 @@ public struct ResolvedExternalSubtitleSource: @unchecked Sendable, Equatable, Id
     }
 
     public static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.id == rhs.id
-            && lhs.url == rhs.url
-            && lhs.displayName == rhs.displayName
-            && lhs.versionedIdentity == rhs.versionedIdentity
+        lhs.id == rhs.id && lhs.url == rhs.url && lhs.displayName == rhs.displayName && lhs.versionedIdentity == rhs.versionedIdentity
     }
 }
 
 @MainActor
 public final class ExternalSubtitleDiscovery: Equatable {
-    public enum DiscoveryError: Error, Sendable, Equatable {
-        case deadlineExceeded
-    }
+    public enum DiscoveryError: Error, Sendable, Equatable { case deadlineExceeded }
 
     nonisolated public let id = UUID()
     private let operation: @MainActor @Sendable () async throws -> [ResolvedExternalSubtitleSource]
 
-    public init(
-        operation: @escaping @MainActor @Sendable () async throws -> [ResolvedExternalSubtitleSource]
-    ) {
+    public init(operation: @escaping @MainActor @Sendable () async throws -> [ResolvedExternalSubtitleSource]) {
         self.operation = operation
     }
 
-    public func resolve(
-        discardingLateSources: (@MainActor @Sendable ([ResolvedExternalSubtitleSource]) -> Void)? = nil
-    ) async throws -> [ResolvedExternalSubtitleSource] {
+    public func resolve(discardingLateSources: (@MainActor @Sendable ([ResolvedExternalSubtitleSource]) -> Void)? = nil) async throws -> [ResolvedExternalSubtitleSource] {
         try await resolve(deadline: .seconds(30), discardingLateSources: discardingLateSources)
     }
 
-    func resolve(
-        deadline: Duration,
-        discardingLateSources: (@MainActor @Sendable ([ResolvedExternalSubtitleSource]) -> Void)? = nil
-    ) async throws -> [ResolvedExternalSubtitleSource] {
+    func resolve(deadline: Duration, discardingLateSources: (@MainActor @Sendable ([ResolvedExternalSubtitleSource]) -> Void)? = nil) async throws -> [ResolvedExternalSubtitleSource] {
         let resolution = Resolution()
         return try await withTaskCancellationHandler {
             try Task.checkCancellation()
@@ -93,9 +74,7 @@ public final class ExternalSubtitleDiscovery: Equatable {
         }
     }
 
-    nonisolated public static func == (lhs: ExternalSubtitleDiscovery, rhs: ExternalSubtitleDiscovery) -> Bool {
-        lhs.id == rhs.id
-    }
+    nonisolated public static func == (lhs: ExternalSubtitleDiscovery, rhs: ExternalSubtitleDiscovery) -> Bool { lhs.id == rhs.id }
 
     @MainActor
     private final class Resolution {

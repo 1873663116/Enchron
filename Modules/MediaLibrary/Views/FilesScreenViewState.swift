@@ -3,23 +3,15 @@ import Observation
 
 #if DEBUG
 import DesignSystem
-#endif
 
-#if DEBUG
-public enum FilesScreenAlertField: Sendable {
-    case newFolderName
-    case renameFolderName
-}
+public enum FilesScreenAlertField: Sendable { case newFolderName, renameFolderName }
 #endif
 
 public enum FilesScreenFileImportKind: Equatable, Sendable {
-    case mediaFiles
-    case folder
+    case mediaFiles, folder
 
     func action(for urls: [URL]) -> FilesScreenFileImportAction {
-        if self == .folder, let folder = urls.first {
-            return .addFolder(folder)
-        }
+        if self == .folder, let folder = urls.first { return .addFolder(folder) }
         return .addFiles(urls)
     }
 }
@@ -29,61 +21,24 @@ enum FilesScreenFileImportAction: Equatable, Sendable {
     case addFolder(URL)
 }
 
-public enum FilesScreenProductEntry: Equatable, Sendable {
-    case fileImporter(FilesScreenFileImportKind)
-}
-
-public typealias FilesScreenProductEntryCompletion = @MainActor (
-    Result<[URL], any Error>
-) -> Void
-
-public typealias FilesScreenProductEntryRequest = @MainActor (
-    FilesScreenProductEntry,
-    @escaping FilesScreenProductEntryCompletion
-) -> Void
+public enum FilesScreenProductEntry: Equatable, Sendable { case fileImporter(FilesScreenFileImportKind) }
+public typealias FilesScreenProductEntryCompletion = @MainActor (Result<[URL], any Error>) -> Void
+public typealias FilesScreenProductEntryRequest = @MainActor (FilesScreenProductEntry, @escaping FilesScreenProductEntryCompletion) -> Void
 
 public enum FilesScreenModalEvent {
     case sourceConnectionPresented(dismiss: @MainActor () -> Void)
     case sourceConnectionDismissed
 }
 
-public enum FilesScreenSourceConnectionInteraction: String, Equatable, Sendable {
-    case cancel
-    case name
-    case address
-    case username
-    case password
-    case guest
-    case connect
-}
-
-public enum FilesScreenMultiSelectionInteraction: String, Equatable, Sendable {
-    case confirmDelete
-    case delete
-    case done
-    case move
-}
-
-public enum FilesScreenFileBrowserErrorInteraction: String, Equatable, Sendable {
-    case primary
-    case secondary
-}
-
-public enum FilesScreenNavigationDirection: String, Equatable, Sendable {
-    case back
-    case forward
-}
-
-public enum FilesScreenBreadcrumbKind: String, Equatable, Sendable {
-    case mediaLibrary
-    case files
-}
+public enum FilesScreenSourceConnectionInteraction: String, Equatable, Sendable { case cancel, name, address, username, password, guest, connect }
+public enum FilesScreenMultiSelectionInteraction: String, Equatable, Sendable { case confirmDelete, delete, done, move }
+public enum FilesScreenFileBrowserErrorInteraction: String, Equatable, Sendable { case primary, secondary }
+public enum FilesScreenNavigationDirection: String, Equatable, Sendable { case back, forward }
+public enum FilesScreenBreadcrumbKind: String, Equatable, Sendable { case mediaLibrary, files }
+public enum FilesScreenScrollLayout: String, Equatable, Sendable { case grid, list }
 
 public enum FilesScreenManageAction: String, CaseIterable, Equatable, Sendable {
-    case addFiles
-    case addFolder
-    case newFolder
-    case selectMultiple
+    case addFiles, addFolder, newFolder, selectMultiple
 
     var title: String {
         switch self {
@@ -95,111 +50,56 @@ public enum FilesScreenManageAction: String, CaseIterable, Equatable, Sendable {
     }
 }
 
-public enum FilesScreenScrollLayout: String, Equatable, Sendable {
-    case grid
-    case list
-}
-
 public enum FilesScreenReachabilityAction: Equatable, Sendable {
-    case newFolderNameChanged
-    case renameFolderNameChanged
-    case sourceConnection(
-        SourceConnectionKind,
-        FilesScreenSourceConnectionInteraction
-    )
-    case newFolderCreate
-    case newFolderCancel
-    case renameFolderConfirm
-    case renameFolderCancel
+    case newFolderNameChanged, renameFolderNameChanged, newFolderCreate, newFolderCancel, renameFolderConfirm, renameFolderCancel
+    case mediaLibraryErrorDismiss, sidebarRefresh, search, manageOpened, remoteFolder, remoteVideo, libraryFolder, libraryVideo
+    case sidebarToggle, viewMode, sort, libraryReferenceMove, bluRayBrowseFiles
+    case sourceConnection(SourceConnectionKind, FilesScreenSourceConnectionInteraction)
     case multiSelection(FilesScreenMultiSelectionInteraction)
     case fileBrowserError(FilesScreenFileBrowserErrorInteraction)
-    case mediaLibraryErrorDismiss
     case sidebarSelect(String)
     case sidebarAddSource(SourceConnectionKind)
-    case sidebarRefresh
     case sourceSidebar(String)
     case navigate(FilesScreenNavigationDirection)
-    case search
     case breadcrumb(FilesScreenBreadcrumbKind)
-    case manageOpened
     case manage(FilesScreenManageAction)
-    case remoteFolder
-    case remoteVideo
-    case libraryFolder
-    case libraryVideo
-    case sidebarToggle
-    case viewMode
-    case sort
-    case libraryReferenceMove
     case bluRayTitle(String)
     case bluRayGroup(String)
-    case bluRayBrowseFiles
     case bluRayDisc(String)
 
     public var probeName: String {
         switch self {
-        case .newFolderNameChanged:
-            "newFolder.name"
-        case .renameFolderNameChanged:
-            "renameFolder.name"
-        case .sourceConnection(let kind, let interaction):
-            "sourceConnection.\(kind.rawValue).\(interaction.rawValue)"
-        case .newFolderCreate:
-            "newFolder.create"
-        case .newFolderCancel:
-            "newFolder.cancel"
-        case .renameFolderConfirm:
-            "renameFolder.confirm"
-        case .renameFolderCancel:
-            "renameFolder.cancel"
-        case .multiSelection(let interaction):
-            "multiSelect.\(interaction.rawValue)"
-        case .fileBrowserError(let interaction):
-            "fileBrowserError.\(interaction.rawValue)"
-        case .mediaLibraryErrorDismiss:
-            "mediaLibraryError.dismiss"
-        case .sidebarSelect(let id):
-            "sidebar.select.\(id)"
-        case .sidebarAddSource(let kind):
-            "sidebar.add.\(kind.rawValue)"
-        case .sidebarRefresh:
-            "sidebar.refresh"
-        case .sourceSidebar(let action):
-            "sourceSidebar.\(action)"
-        case .navigate(let direction):
-            "files.nav.\(direction.rawValue)"
-        case .search:
-            "files.search"
-        case .breadcrumb(let kind):
-            "breadcrumb.\(kind.rawValue)"
-        case .manageOpened:
-            "manage.open"
-        case .manage(let action):
-            "manage.\(action.rawValue)"
-        case .remoteFolder:
-            "remote.folder"
-        case .remoteVideo:
-            "remote.video"
-        case .libraryFolder:
-            "library.folder"
-        case .libraryVideo:
-            "library.video"
-        case .sidebarToggle:
-            "files.sidebarToggle"
-        case .viewMode:
-            "files.viewMode"
-        case .sort:
-            "files.sort"
-        case .libraryReferenceMove:
-            "libraryReference.move"
-        case .bluRayTitle(let titleID):
-            "bluRay.title.\(titleID)"
-        case .bluRayGroup(let kind):
-            "bluRay.group.\(kind)"
-        case .bluRayBrowseFiles:
-            "bluRay.browseFiles"
-        case .bluRayDisc(let name):
-            "bluRay.disc.\(name)"
+        case .newFolderNameChanged: "newFolder.name"
+        case .renameFolderNameChanged: "renameFolder.name"
+        case .sourceConnection(let kind, let interaction): "sourceConnection.\(kind.rawValue).\(interaction.rawValue)"
+        case .newFolderCreate: "newFolder.create"
+        case .newFolderCancel: "newFolder.cancel"
+        case .renameFolderConfirm: "renameFolder.confirm"
+        case .renameFolderCancel: "renameFolder.cancel"
+        case .multiSelection(let interaction): "multiSelect.\(interaction.rawValue)"
+        case .fileBrowserError(let interaction): "fileBrowserError.\(interaction.rawValue)"
+        case .mediaLibraryErrorDismiss: "mediaLibraryError.dismiss"
+        case .sidebarSelect(let id): "sidebar.select.\(id)"
+        case .sidebarAddSource(let kind): "sidebar.add.\(kind.rawValue)"
+        case .sidebarRefresh: "sidebar.refresh"
+        case .sourceSidebar(let action): "sourceSidebar.\(action)"
+        case .navigate(let direction): "files.nav.\(direction.rawValue)"
+        case .search: "files.search"
+        case .breadcrumb(let kind): "breadcrumb.\(kind.rawValue)"
+        case .manageOpened: "manage.open"
+        case .manage(let action): "manage.\(action.rawValue)"
+        case .remoteFolder: "remote.folder"
+        case .remoteVideo: "remote.video"
+        case .libraryFolder: "library.folder"
+        case .libraryVideo: "library.video"
+        case .sidebarToggle: "files.sidebarToggle"
+        case .viewMode: "files.viewMode"
+        case .sort: "files.sort"
+        case .libraryReferenceMove: "libraryReference.move"
+        case .bluRayTitle(let titleID): "bluRay.title.\(titleID)"
+        case .bluRayGroup(let kind): "bluRay.group.\(kind)"
+        case .bluRayBrowseFiles: "bluRay.browseFiles"
+        case .bluRayDisc(let name): "bluRay.disc.\(name)"
         }
     }
 }
@@ -243,16 +143,10 @@ public final class FilesScreenViewState {
     var selectedMediaReferenceIDs: Set<UUID> = []
     var isBatchRemoveConfirmationPresented = false
 
-#if DEBUG
-#endif
-
     public init() {}
 
-#if DEBUG
-    public func applyDebugAlertField(
-        _ field: FilesScreenAlertField,
-        value: String
-    ) -> Bool {
+    #if DEBUG
+    public func applyDebugAlertField(_ field: FilesScreenAlertField, value: String) -> Bool {
         switch field {
         case .newFolderName:
             guard isCreatingFolder else { return false }
@@ -263,6 +157,5 @@ public final class FilesScreenViewState {
         }
         return true
     }
-
-#endif
+    #endif
 }

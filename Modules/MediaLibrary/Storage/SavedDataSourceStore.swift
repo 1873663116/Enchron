@@ -9,19 +9,11 @@ nonisolated final class SavedDataSourceStore: SavedDataSourceRecordStoring, @unc
     private let defaults: UserDefaults
     private let key: String
 
-    public init(
-        defaults: UserDefaults = .standard,
-        key: String = "enchron.savedDataSources"
-    ) {
+    public init(defaults: UserDefaults = .standard, key: String = "enchron.savedDataSources") {
         self.defaults = defaults
         self.key = key
     }
 
-    public func loadSavedDataSourceRecords() -> Data? {
-        defaults.data(forKey: key)
-    }
-
-    public func saveSavedDataSourceRecords(_ data: Data?) {
-        defaults.set(data, forKey: key)
-    }
+    public func loadSavedDataSourceRecords() -> Data? { defaults.data(forKey: key) }
+    public func saveSavedDataSourceRecords(_ data: Data?) { defaults.set(data, forKey: key) }
 }

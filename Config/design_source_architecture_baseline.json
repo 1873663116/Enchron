@@ -76,12 +76,6 @@
     },
     {
       "rule": "production-hardcoded-visual",
-      "path": "Modules/MediaLibrary/Views/SourceSidebar.swift",
-      "signature": ".frame(width: geometry.size.width * 0.3)",
-      "count": 1
-    },
-    {
-      "rule": "production-hardcoded-visual",
       "path": "Modules/Playback/Scenes/ImmersivePlaybackControlsAttachmentView.swift",
       "signature": ".opacity(0.001)",
       "count": 1
