@@ -6,170 +6,60 @@ import Testing
 
 @MainActor
 struct PlaybackActiveFailureTests {
-    @Test("Undiagnosed terminal lifecycle publishes a generic playback failure")
-    func undiagnosedTerminalLifecyclePublishesPlaybackFailure() async throws {
-        let controller = PlaybackCoreController()
-        let runtime = PlaybackRuntime(controller: controller)
-        let request = PlaybackLaunchRequest(
-            source: try PlaybackAddress(
-                localFileURL: URL(fileURLWithPath: "/tests/undiagnosed-failure.mkv")
-            ),
-            displayName: "undiagnosed-failure.mkv"
-        )
-        runtime.prepareForPlayback(request)
-
-        controller.onStatusChange?(.failed("No structured failure context"))
-
-        #expect(runtime.productLifecycle == .failed)
-        #expect(runtime.userVisibleIssue == .playbackFailed)
-        await runtime.leavePlaybackAndWait(reason: .backButton)
-    }
-
-    @Test("A terminal lifecycle always emits the failed lifecycle observation")
-    func terminalFailureEmitsLifecycleObservation() async throws {
-        let controller = PlaybackCoreController()
-        let runtime = PlaybackRuntime(controller: controller)
-        let request = PlaybackLaunchRequest(
-            source: try PlaybackAddress(
-                localFileURL: URL(fileURLWithPath: "/tests/lifecycle-observation.mp4")
-            ),
-            displayName: "lifecycle-observation.mp4"
-        )
-        runtime.prepareForPlayback(request)
+    @Test("terminal lifecycle publishes failure, emits observation, retains active diagnosis, and delegates resume healing")
+    func terminalLifecycleFailureAndRecovery() async throws {
+        let c1 = PlaybackCoreController()
+        let r1 = PlaybackRuntime(controller: c1)
+        let req1 = try Self.localRequest("undiagnosed-failure.mkv")
+        r1.prepareForPlayback(req1)
         var events: [PlaybackRuntimeObservation.Event] = []
-        runtime.onPlaybackObservation = { events.append($0.event) }
-
-        controller.onStatusChange?(.playing)
-        controller.onStatusChange?(.failed("renderer lost during suspension"))
-
-        #expect(events.contains(.lifecycle(.playing)))
-        #expect(events.contains(.lifecycle(.failed)))
-        await runtime.leavePlaybackAndWait(reason: .backButton)
-    }
-
-    @Test("A repeated terminal failure retains a specific active diagnosis")
-    func repeatedTerminalFailureRetainsSpecificDiagnosis() async throws {
-        let controller = PlaybackCoreController()
-        let runtime = PlaybackRuntime(controller: controller)
-        let request = PlaybackLaunchRequest(
-            source: try PlaybackAddress(
-                localFileURL: URL(fileURLWithPath: "/tests/specific-failure.mkv")
-            ),
-            displayName: "specific-failure.mkv"
-        )
-        runtime.prepareForPlayback(request)
-        let failure = PlaybackActiveFailure(
-            cause: .connectionInterrupted,
-            causalPosition: .init(seconds: 19, duration: 120),
-            runtimeGeneration: runtime.observationGeneration,
-            requestID: request.id,
-            mediaSessionID: "specific-session"
-        )
-        runtime.setUserVisibleIssue(.activePlaybackFailure(failure))
-
-        controller.onStatusChange?(.failed("Duplicate terminal callback"))
-
-        #expect(runtime.userVisibleIssue == .activePlaybackFailure(failure))
-        await runtime.leavePlaybackAndWait(reason: .backButton)
-    }
-
-    @Test("Play on a terminal session delegates to recovery")
-    func playOnTerminalSessionDelegatesToRecovery() async throws {
-        let controller = PlaybackCoreController()
-        let runtime = PlaybackRuntime(controller: controller)
-        let request = PlaybackLaunchRequest(
-            source: try PlaybackAddress(
-                localFileURL: URL(fileURLWithPath: "/tests/terminal-resume.mkv")
-            ),
-            displayName: "terminal-resume.mkv"
-        )
-        runtime.prepareForPlayback(request)
-        controller.onStatusChange?(.failed("renderer died while suspended"))
+        r1.onPlaybackObservation = { events.append($0.event) }
+        c1.onStatusChange?(.playing)
+        c1.onStatusChange?(.failed("No structured failure context"))
+        #expect(r1.productLifecycle == .failed && r1.userVisibleIssue == .playbackFailed)
+        #expect(events.contains(.lifecycle(.playing)) && events.contains(.lifecycle(.failed)))
         var recoveryRequests = 0
-        runtime.onResumeHealingRequired = {
-            recoveryRequests += 1
-            return true
-        }
-
-        runtime.resume()
+        r1.onResumeHealingRequired = { recoveryRequests += 1; return true }
+        r1.resume()
         await Task.yield()
+        #expect(recoveryRequests == 1 && r1.userVisibleIssue == .playbackFailed)
+        await r1.leavePlaybackAndWait(reason: .backButton)
 
-        #expect(recoveryRequests == 1)
-        #expect(runtime.userVisibleIssue == .playbackFailed)
-        await runtime.leavePlaybackAndWait(reason: .backButton)
+        let c2 = PlaybackCoreController()
+        let r2 = PlaybackRuntime(controller: c2)
+        let req2 = try Self.localRequest("specific-failure.mkv")
+        r2.prepareForPlayback(req2)
+        let failure = PlaybackActiveFailure(
+            cause: .connectionInterrupted, causalPosition: .init(seconds: 19, duration: 120),
+            runtimeGeneration: r2.observationGeneration, requestID: req2.id, mediaSessionID: "specific-session"
+        )
+        r2.setUserVisibleIssue(.activePlaybackFailure(failure))
+        c2.onStatusChange?(.failed("Duplicate terminal callback"))
+        #expect(r2.userVisibleIssue == .activePlaybackFailure(failure))
+        await r2.leavePlaybackAndWait(reason: .backButton)
     }
 
-    @Test("connection interruption maps from URL HTTP and POSIX boundaries")
-    func connectionInterruptionMapsFromExternalBoundaries() {
-        #expect(
-            MediaSourceReadFailure(classifying: URLError(.networkConnectionLost))
-                == .transportInterrupted
-        )
+    @Test("external URL, HTTP, Cocoa, and POSIX boundaries map to MediaSourceReadFailure")
+    func externalBoundariesMapToReadFailure() {
+        #expect(MediaSourceReadFailure(classifying: URLError(.networkConnectionLost)) == .transportInterrupted)
         #expect(MediaSourceReadFailure(httpStatusCode: 503) == .transportInterrupted)
-        #expect(
-            MediaSourceReadFailure(classifying: POSIXError(.ECONNRESET))
-                == .transportInterrupted
-        )
-    }
+        #expect(MediaSourceReadFailure(classifying: POSIXError(.ECONNRESET)) == .transportInterrupted)
 
-    @Test("source missing maps from URL HTTP Cocoa and nested POSIX boundaries")
-    func sourceMissingMapsFromExternalBoundaries() {
-        #expect(
-            MediaSourceReadFailure(classifying: URLError(.fileDoesNotExist))
-                == .resourceMissing
-        )
+        #expect(MediaSourceReadFailure(classifying: URLError(.fileDoesNotExist)) == .resourceMissing)
         #expect(MediaSourceReadFailure(httpStatusCode: 404) == .resourceMissing)
-        #expect(
-            MediaSourceReadFailure(classifying: CocoaError(.fileReadNoSuchFile))
-                == .resourceMissing
-        )
-        #expect(
-            MediaSourceReadFailure(
-                classifying: NSError(
-                    domain: "test.wrapper",
-                    code: 1,
-                    userInfo: [NSUnderlyingErrorKey: POSIXError(.ENOENT)]
-                )
-            ) == .resourceMissing
-        )
-    }
+        #expect(MediaSourceReadFailure(classifying: CocoaError(.fileReadNoSuchFile)) == .resourceMissing)
+        #expect(MediaSourceReadFailure(classifying: NSError(domain: "test.wrapper", code: 1, userInfo: [NSUnderlyingErrorKey: POSIXError(.ENOENT)])) == .resourceMissing)
 
-    @Test("source access denied maps from URL HTTP Cocoa and POSIX boundaries")
-    func sourceAccessDeniedMapsFromExternalBoundaries() {
-        #expect(
-            MediaSourceReadFailure(classifying: URLError(.noPermissionsToReadFile))
-                == .accessDenied
-        )
+        #expect(MediaSourceReadFailure(classifying: URLError(.noPermissionsToReadFile)) == .accessDenied)
         #expect(MediaSourceReadFailure(httpStatusCode: 403) == .accessDenied)
-        #expect(
-            MediaSourceReadFailure(classifying: CocoaError(.fileReadNoPermission))
-                == .accessDenied
-        )
-        #expect(
-            MediaSourceReadFailure(classifying: POSIXError(.EACCES))
-                == .accessDenied
-        )
-    }
+        #expect(MediaSourceReadFailure(classifying: CocoaError(.fileReadNoPermission)) == .accessDenied)
+        #expect(MediaSourceReadFailure(classifying: POSIXError(.EACCES)) == .accessDenied)
 
-    @Test("corrupt media maps from URL HTTP Cocoa and POSIX boundaries")
-    func corruptMediaMapsFromExternalBoundaries() {
-        #expect(
-            MediaSourceReadFailure(classifying: URLError(.cannotDecodeContentData))
-                == .invalidData
-        )
+        #expect(MediaSourceReadFailure(classifying: URLError(.cannotDecodeContentData)) == .invalidData)
         #expect(MediaSourceReadFailure(httpStatusCode: 416) == .invalidData)
-        #expect(
-            MediaSourceReadFailure(classifying: CocoaError(.fileReadCorruptFile))
-                == .invalidData
-        )
-        #expect(
-            MediaSourceReadFailure(classifying: POSIXError(.EBADMSG))
-                == .invalidData
-        )
-    }
+        #expect(MediaSourceReadFailure(classifying: CocoaError(.fileReadCorruptFile)) == .invalidData)
+        #expect(MediaSourceReadFailure(classifying: POSIXError(.EBADMSG)) == .invalidData)
 
-    @Test("unclassified failures do not become a public active category")
-    func unclassifiedFailuresRemainDiagnosticOnly() {
         #expect(MediaSourceReadFailure(classifying: URLError(.cancelled)) == nil)
         #expect(MediaSourceReadFailure(httpStatusCode: 418) == nil)
         #expect(MediaSourceReadFailure(classifying: POSIXError(.EIO)) == nil)
@@ -177,807 +67,181 @@ struct PlaybackActiveFailureTests {
 
     @Test("Runtime maps only causal source and Core failure facts")
     func runtimeMapsOnlyCausalSourceAndCoreFacts() {
-        #expect(
-            PlaybackRuntime.activeFailureCause(
-                sourceFailure: .transportInterrupted,
-                coreContext: .sourceRead(nil)
-            ) == .connectionInterrupted
-        )
-        #expect(
-            PlaybackRuntime.activeFailureCause(
-                sourceFailure: .resourceMissing,
-                coreContext: .sourceRead(nil)
-            ) == .sourceFileMissing
-        )
-        #expect(
-            PlaybackRuntime.activeFailureCause(
-                sourceFailure: .accessDenied,
-                coreContext: .sourceRead(nil)
-            ) == .sourceAccessDenied
-        )
-        #expect(
-            PlaybackRuntime.activeFailureCause(
-                sourceFailure: .invalidData,
-                coreContext: .sourceRead(nil)
-            ) == .mediaDataCorrupt
-        )
-        #expect(
-            PlaybackRuntime.activeFailureCause(
-                sourceFailure: nil,
-                coreContext: .sourceRead(.connectionInterrupted)
-            ) == .connectionInterrupted
-        )
-        #expect(
-            PlaybackRuntime.activeFailureCause(
-                sourceFailure: nil,
-                coreContext: .sourceRead(.sourceFileMissing)
-            ) == .sourceFileMissing
-        )
-        #expect(
-            PlaybackRuntime.activeFailureCause(
-                sourceFailure: nil,
-                coreContext: .sourceRead(.sourceAccessDenied)
-            ) == .sourceAccessDenied
-        )
-        #expect(
-            PlaybackRuntime.activeFailureCause(
-                sourceFailure: nil,
-                coreContext: .decoder(.mediaDataCorrupt)
-            ) == .mediaDataCorrupt
-        )
-        #expect(
-            PlaybackRuntime.activeFailureCause(
-                sourceFailure: nil,
-                coreContext: .decoder(.rendererRequiresFlush)
-            ) == .rendererRequiresFlush
-        )
-        #expect(
-            PlaybackRuntime.activeFailureCause(
-                sourceFailure: nil,
-                coreContext: .decoder(.mediaServicesReset)
-            ) == .mediaServicesReset
-        )
-        #expect(
-            PlaybackRuntime.activeFailureCause(
-                sourceFailure: nil,
-                coreContext: .decoder(.rendererFailed)
-            ) == .rendererFailed
-        )
-        #expect(
-            PlaybackRuntime.activeFailureCause(
-                sourceFailure: nil,
-                coreContext: nil
-            ) == nil
-        )
-        #expect(
-            PlaybackRuntime.activeFailureCause(
-                sourceFailure: .transportInterrupted,
-                coreContext: nil
-            ) == nil
-        )
+        let cases: [(MediaSourceReadFailure?, PlaybackCoreActiveFailureContext?, PlaybackActiveFailure.Cause?)] = [
+            (.transportInterrupted, .sourceRead(nil), .connectionInterrupted),
+            (.resourceMissing, .sourceRead(nil), .sourceFileMissing),
+            (.accessDenied, .sourceRead(nil), .sourceAccessDenied),
+            (.invalidData, .sourceRead(nil), .mediaDataCorrupt),
+            (nil, .sourceRead(.connectionInterrupted), .connectionInterrupted),
+            (nil, .sourceRead(.sourceFileMissing), .sourceFileMissing),
+            (nil, .sourceRead(.sourceAccessDenied), .sourceAccessDenied),
+            (nil, .decoder(.mediaDataCorrupt), .mediaDataCorrupt),
+            (nil, .decoder(.rendererRequiresFlush), .rendererRequiresFlush),
+            (nil, .decoder(.mediaServicesReset), .mediaServicesReset),
+            (nil, .decoder(.rendererFailed), .rendererFailed),
+            (nil, nil, nil),
+            (.transportInterrupted, nil, nil)
+        ]
+        for (source, core, expected) in cases {
+            #expect(PlaybackRuntime.activeFailureCause(sourceFailure: source, coreContext: core) == expected)
+        }
     }
 
-    @Test("Retry uses the causal position and current playback choices")
-    func retryUsesCausalPositionAndCurrentPlaybackChoices() async throws {
-        let suiteName = "app.enchron.tests.active-failure-retry.\(UUID().uuidString)"
-        defer { UserDefaults.standard.removePersistentDomain(forName: suiteName) }
-        let runtime = ActiveFailureRuntime()
-        let coordinator = PlaybackLaunchCoordinator(
-            playbackRuntime: runtime,
-            mediaStateSuiteName: suiteName,
-            preferencesProvider: ActiveFailurePreferences()
-        )
+    @Test("Retry uses causal position and choices, retains failure until usable, rejects stale, and clears on close")
+    func activeFailureRetryLifecycle() async throws {
+        let (r1, c1, s1) = Self.harness("retry")
+        defer { UserDefaults.standard.removePersistentDomain(forName: s1) }
         var enteredModes: [PersistedPlaybackMode] = []
-        coordinator.onPlaybackModeEntryStarted = { mode, _ in
-            enteredModes.append(mode)
-            return mode
-        }
-        let request = Self.request(named: "movie-a")
+        c1.onPlaybackModeEntryStarted = { mode, _ in enteredModes.append(mode); return mode }
+        let reqA = Self.request(named: "movie-a")
+        c1.beginPlayback(reqA)
+        try await r1.waitUntilOpenCount(1)
+        let format = MediaFormat(projection: .equirectangular180, stereoLayout: .sideBySide)
+        try await c1.applyFormat(projection: .equirectangular180, stereo: .sideBySide)
+        c1.savePlaybackMode(.panorama)
+        try await c1.selectAudioTrack(r1.availableAudioTracks[1])
+        try await c1.selectSubtitleTrack(r1.availableSubtitleTracks[1])
+        let f1 = r1.emitActiveFailure(cause: .connectionInterrupted, positionSeconds: 137.25)
+        r1.suspendOpen(number: 2)
+        c1.retryPlayback()
+        try await r1.waitUntilOpenIsSuspended()
+        #expect(r1.userVisibleIssue == .activePlaybackFailure(f1) && c1.pendingResumeDecision == nil)
+        r1.resumeSuspendedOpen()
+        try await r1.waitUntilOpenCount(2, issueIsCleared: true)
+        let retry = try #require(r1.openCalls.last)
+        #expect(retry.request == reqA && retry.startTimeSeconds == 137.25 && retry.initialFormat == format)
+        #expect(enteredModes.last == .panorama && r1.currentAudioTrackID == r1.availableAudioTracks[1].id && r1.currentSubtitleTrackID == r1.availableSubtitleTracks[1].id)
+        #expect(c1.resumePromptPresentationCount == 0)
 
-        coordinator.beginPlayback(request)
-        try await runtime.waitUntilOpenCount(1)
-        let format = MediaFormat(
-            projection: .equirectangular180,
-            stereoLayout: .sideBySide
-        )
-        try await coordinator.applyFormat(
-            projection: .equirectangular180,
-            stereo: .sideBySide
-        )
-        coordinator.savePlaybackMode(.panorama)
-        try await coordinator.selectAudioTrack(runtime.availableAudioTracks[1])
-        try await coordinator.selectSubtitleTrack(runtime.availableSubtitleTracks[1])
-        let failure = runtime.emitActiveFailure(
-            cause: .connectionInterrupted,
-            positionSeconds: 137.25
-        )
-        runtime.suspendOpen(number: 2)
+        let (r2, c2, s2) = Self.harness("replacement")
+        defer { UserDefaults.standard.removePersistentDomain(forName: s2) }
+        c2.beginPlayback(reqA)
+        try await r2.waitUntilOpenCount(1)
+        let f2 = r2.emitActiveFailure(cause: .sourceFileMissing, positionSeconds: 61)
+        r2.failOpen(number: 2)
+        c2.retryPlayback()
+        try await r2.waitUntilFailedOpenCount(1)
+        #expect(r2.userVisibleIssue == .activePlaybackFailure(f2))
+        r2.allowOpen(number: 2)
+        c2.retryPlayback()
+        try await r2.waitUntilOpenCount(3, issueIsCleared: true)
+        #expect(r2.openCalls.last?.startTimeSeconds == 61)
 
-        coordinator.retryPlayback()
-        try await runtime.waitUntilOpenIsSuspended()
-        #expect(runtime.userVisibleIssue == .activePlaybackFailure(failure))
-        #expect(coordinator.pendingResumeDecision == nil)
+        let (r3, c3, s3) = Self.harness("usable")
+        defer { UserDefaults.standard.removePersistentDomain(forName: s3) }
+        c3.beginPlayback(reqA)
+        try await r3.waitUntilOpenCount(1)
+        let f3 = r3.emitActiveFailure(cause: .connectionInterrupted, positionSeconds: 73)
+        r3.keepOpenLoading(number: 2)
+        c3.retryPlayback()
+        try await r3.waitUntilOpenReturnCount(2)
+        #expect(r3.userVisibleIssue == .activePlaybackFailure(f3))
+        r3.makeCurrentSessionReady()
+        try await r3.waitUntilIssueIsCleared()
+        #expect(r3.currentLaunchRequest?.displayName == "movie-a.mkv")
 
-        runtime.resumeSuspendedOpen()
-        try await runtime.waitUntilOpenCount(2, issueIsCleared: true)
-
-        let retry = try #require(runtime.openCalls.last)
-        #expect(retry.request == request)
-        #expect(retry.startTimeSeconds == 137.25)
-        #expect(retry.initialFormat == format)
-        #expect(enteredModes.last == .panorama)
-        #expect(runtime.currentAudioTrackID == runtime.availableAudioTracks[1].id)
-        #expect(runtime.currentSubtitleTrackID == runtime.availableSubtitleTracks[1].id)
-        #expect(coordinator.resumePromptPresentationCount == 0)
-    }
-
-    @Test("Failed replacement retains the original active failure")
-    func failedReplacementRetainsOriginalFailure() async throws {
-        let suiteName = "app.enchron.tests.active-failure-replacement.\(UUID().uuidString)"
-        defer { UserDefaults.standard.removePersistentDomain(forName: suiteName) }
-        let runtime = ActiveFailureRuntime()
-        let coordinator = PlaybackLaunchCoordinator(
-            playbackRuntime: runtime,
-            mediaStateSuiteName: suiteName,
-            preferencesProvider: ActiveFailurePreferences()
-        )
-        coordinator.beginPlayback(Self.request(named: "movie-a"))
-        try await runtime.waitUntilOpenCount(1)
-        let failure = runtime.emitActiveFailure(
-            cause: .sourceFileMissing,
-            positionSeconds: 61
-        )
-        runtime.failOpen(number: 2)
-
-        coordinator.retryPlayback()
-        try await runtime.waitUntilFailedOpenCount(1)
-
-        #expect(runtime.userVisibleIssue == .activePlaybackFailure(failure))
-        runtime.allowOpen(number: 2)
-        coordinator.retryPlayback()
-        try await runtime.waitUntilOpenCount(3, issueIsCleared: true)
-        #expect(runtime.openCalls.last?.startTimeSeconds == 61)
-    }
-
-    @Test("Retry clears the failure only after the replacement becomes usable")
-    func retryClearsFailureOnlyAfterReplacementBecomesUsable() async throws {
-        let suiteName = "app.enchron.tests.active-failure-usable.\(UUID().uuidString)"
-        defer { UserDefaults.standard.removePersistentDomain(forName: suiteName) }
-        let runtime = ActiveFailureRuntime()
-        let coordinator = PlaybackLaunchCoordinator(
-            playbackRuntime: runtime,
-            mediaStateSuiteName: suiteName,
-            preferencesProvider: ActiveFailurePreferences()
-        )
-        coordinator.beginPlayback(Self.request(named: "movie-a"))
-        try await runtime.waitUntilOpenCount(1)
-        let failure = runtime.emitActiveFailure(
-            cause: .connectionInterrupted,
-            positionSeconds: 73
-        )
-        runtime.keepOpenLoading(number: 2)
-
-        coordinator.retryPlayback()
-        try await runtime.waitUntilOpenReturnCount(2)
-        #expect(runtime.userVisibleIssue == .activePlaybackFailure(failure))
-
-        runtime.makeCurrentSessionReady()
-        try await runtime.waitUntilIssueIsCleared()
-        #expect(runtime.currentLaunchRequest?.displayName == "movie-a.mkv")
-    }
-
-    @Test("Stale failure and stale retry completion cannot replace a newer launch")
-    func staleFailureAndRetryCompletionCannotReplaceNewerLaunch() async throws {
-        let suiteName = "app.enchron.tests.active-failure-stale.\(UUID().uuidString)"
-        defer { UserDefaults.standard.removePersistentDomain(forName: suiteName) }
-        let runtime = ActiveFailureRuntime()
-        let coordinator = PlaybackLaunchCoordinator(
-            playbackRuntime: runtime,
-            mediaStateSuiteName: suiteName,
-            preferencesProvider: ActiveFailurePreferences()
-        )
-        let first = Self.request(named: "movie-a")
-        let second = Self.request(named: "movie-b")
-        coordinator.beginPlayback(first)
-        try await runtime.waitUntilOpenCount(1)
-        runtime.emitActiveFailure(
-            cause: .mediaDataCorrupt,
-            positionSeconds: 88
-        )
-        runtime.suspendOpen(number: 2)
-        coordinator.retryPlayback()
-        try await runtime.waitUntilOpenIsSuspended()
-
-        coordinator.beginPlayback(second)
-        try await runtime.waitUntilOpenCount(3, issueIsCleared: true)
-        runtime.resumeSuspendedOpen()
-        try await runtime.waitUntilSuspendedOpenFinished()
-
-        #expect(runtime.currentLaunchRequest == second)
-        #expect(runtime.userVisibleIssue == nil)
-        let openCount = runtime.openCalls.count
-        let staleFailure = PlaybackActiveFailure(
-            cause: .sourceAccessDenied,
-            causalPosition: .init(seconds: 12, duration: 600),
-            runtimeGeneration: 1,
-            requestID: first.id,
-            mediaSessionID: "session-1"
-        )
-        runtime.userVisibleIssue = .activePlaybackFailure(staleFailure)
-        runtime.emit(staleFailure, observationGeneration: 1)
-        coordinator.retryPlayback()
+        let (r4, c4, s4) = Self.harness("stale")
+        defer { UserDefaults.standard.removePersistentDomain(forName: s4) }
+        let reqB = Self.request(named: "movie-b")
+        c4.beginPlayback(reqA)
+        try await r4.waitUntilOpenCount(1)
+        r4.emitActiveFailure(cause: .mediaDataCorrupt, positionSeconds: 88)
+        r4.suspendOpen(number: 2)
+        c4.retryPlayback()
+        try await r4.waitUntilOpenIsSuspended()
+        c4.beginPlayback(reqB)
+        try await r4.waitUntilOpenCount(3, issueIsCleared: true)
+        r4.resumeSuspendedOpen()
+        try await r4.waitUntilSuspendedOpenFinished()
+        #expect(r4.currentLaunchRequest == reqB && r4.userVisibleIssue == nil)
+        let openCount = r4.openCalls.count
+        let staleFailure = PlaybackActiveFailure(cause: .sourceAccessDenied, causalPosition: .init(seconds: 12, duration: 600), runtimeGeneration: 1, requestID: reqA.id, mediaSessionID: "session-1")
+        r4.userVisibleIssue = .activePlaybackFailure(staleFailure)
+        r4.emit(staleFailure, observationGeneration: 1)
+        c4.retryPlayback()
         await Task.yield()
-        #expect(runtime.openCalls.count == openCount)
-        #expect(runtime.currentLaunchRequest == second)
-    }
+        #expect(r4.openCalls.count == openCount && r4.currentLaunchRequest == reqB)
 
-    @Test("Close clears active recovery and stops playback")
-    func closeClearsActiveRecoveryAndStopsPlayback() async throws {
-        let suiteName = "app.enchron.tests.active-failure-close.\(UUID().uuidString)"
-        defer { UserDefaults.standard.removePersistentDomain(forName: suiteName) }
-        let runtime = ActiveFailureRuntime()
-        let coordinator = PlaybackLaunchCoordinator(
-            playbackRuntime: runtime,
-            mediaStateSuiteName: suiteName,
-            preferencesProvider: ActiveFailurePreferences()
-        )
-        coordinator.beginPlayback(Self.request(named: "movie-a"))
-        try await runtime.waitUntilOpenCount(1)
-        runtime.emitActiveFailure(
-            cause: .sourceAccessDenied,
-            positionSeconds: 24
-        )
-
-        coordinator.stopPlayback(reason: .backButton)
-        coordinator.retryPlayback()
+        let (r5, c5, s5) = Self.harness("close")
+        defer { UserDefaults.standard.removePersistentDomain(forName: s5) }
+        c5.beginPlayback(reqA)
+        try await r5.waitUntilOpenCount(1)
+        r5.emitActiveFailure(cause: .sourceAccessDenied, positionSeconds: 24)
+        c5.stopPlayback(reason: .backButton)
+        c5.retryPlayback()
         await Task.yield()
-
-        #expect(runtime.userVisibleIssue == nil)
-        #expect(runtime.currentLaunchRequest == nil)
-        #expect(runtime.stopCount == 2)
-        #expect(runtime.openCalls.count == 1)
+        #expect(r5.userVisibleIssue == nil && r5.currentLaunchRequest == nil && r5.stopCount == 2 && r5.openCalls.count == 1)
     }
 
-    @Test("Network request resolution failure publishes a retryable connection issue")
-    func networkRequestResolutionFailurePublishesRetryableIssue() async throws {
-        let suiteName = "app.enchron.tests.request-retry.\(UUID().uuidString)"
-        defer { UserDefaults.standard.removePersistentDomain(forName: suiteName) }
-        let runtime = ActiveFailureRuntime()
-        let coordinator = PlaybackLaunchCoordinator(
-            playbackRuntime: runtime,
-            mediaStateSuiteName: suiteName,
-            preferencesProvider: ActiveFailurePreferences()
-        )
+    @Test("Request resolution errors, retries, close, timeout, and classification")
+    func requestResolutionRecoveryAndTimeout() async throws {
+        let (r1, c1, s1) = Self.harness("req-err")
+        defer { UserDefaults.standard.removePersistentDomain(forName: s1) }
+        c1.requestPlayback { throw URLError(.cannotConnectToHost) }
+        try await r1.waitUntilIssue(.connectionFailed)
+        #expect(r1.userVisibleIssue?.allowedActions == [.retry, .close] && r1.openCalls.isEmpty)
 
-        coordinator.requestPlayback {
-            throw URLError(.cannotConnectToHost)
-        }
-        try await runtime.waitUntilIssue(.connectionFailed)
+        let (r2, c2, s2) = Self.harness("req-retry")
+        defer { UserDefaults.standard.removePersistentDomain(forName: s2) }
+        let req = Self.request(named: "movie-a")
+        var attempts2 = 0
+        c2.requestPlayback { attempts2 += 1; if attempts2 == 1 { throw URLError(.notConnectedToInternet) }; return req }
+        try await r2.waitUntilIssue(.connectionFailed)
+        c2.retryPlayback()
+        try await r2.waitUntilOpenCount(1, issueIsCleared: true)
+        #expect(attempts2 == 2 && r2.openCalls.last?.request == req)
 
-        #expect(runtime.userVisibleIssue?.allowedActions == [.retry, .close])
-        #expect(runtime.openCalls.isEmpty)
-    }
-
-    @Test("Retry after request resolution failure reruns the resolution")
-    func retryAfterRequestResolutionFailureRerunsResolution() async throws {
-        let suiteName = "app.enchron.tests.request-retry-loop.\(UUID().uuidString)"
-        defer { UserDefaults.standard.removePersistentDomain(forName: suiteName) }
-        let runtime = ActiveFailureRuntime()
-        let coordinator = PlaybackLaunchCoordinator(
-            playbackRuntime: runtime,
-            mediaStateSuiteName: suiteName,
-            preferencesProvider: ActiveFailurePreferences()
-        )
-        let request = Self.request(named: "movie-a")
-        var attempts = 0
-
-        coordinator.requestPlayback {
-            attempts += 1
-            if attempts == 1 { throw URLError(.notConnectedToInternet) }
-            return request
-        }
-        try await runtime.waitUntilIssue(.connectionFailed)
-
-        coordinator.retryPlayback()
-        try await runtime.waitUntilOpenCount(1, issueIsCleared: true)
-
-        #expect(attempts == 2)
-        #expect(runtime.openCalls.last?.request == request)
-    }
-
-    @Test("Close after request resolution failure discards the pending resolution")
-    func closeAfterRequestResolutionFailureDiscardsResolution() async throws {
-        let suiteName = "app.enchron.tests.request-retry-close.\(UUID().uuidString)"
-        defer { UserDefaults.standard.removePersistentDomain(forName: suiteName) }
-        let runtime = ActiveFailureRuntime()
-        let coordinator = PlaybackLaunchCoordinator(
-            playbackRuntime: runtime,
-            mediaStateSuiteName: suiteName,
-            preferencesProvider: ActiveFailurePreferences()
-        )
-        var attempts = 0
-        coordinator.requestPlayback {
-            attempts += 1
-            throw URLError(.timedOut)
-        }
-        try await runtime.waitUntilIssue(.connectionFailed)
-
-        coordinator.stopPlayback(reason: .backButton)
-        coordinator.retryPlayback()
+        let (r3, c3, s3) = Self.harness("req-close")
+        defer { UserDefaults.standard.removePersistentDomain(forName: s3) }
+        var attempts3 = 0
+        c3.requestPlayback { attempts3 += 1; throw URLError(.timedOut) }
+        try await r3.waitUntilIssue(.connectionFailed)
+        c3.stopPlayback(reason: .backButton)
+        c3.retryPlayback()
         await Task.yield()
+        #expect(attempts3 == 1 && r3.userVisibleIssue == nil && r3.openCalls.isEmpty)
 
-        #expect(attempts == 1)
-        #expect(runtime.userVisibleIssue == nil)
-        #expect(runtime.openCalls.isEmpty)
+        let (r4, c4, s4) = Self.harness("req-timeout", timeout: .milliseconds(200))
+        defer { UserDefaults.standard.removePersistentDomain(forName: s4) }
+        c4.requestPlayback { try await Task.sleep(for: .seconds(60)); return req }
+        #expect(c4.isResolvingPlaybackRequest)
+        try await r4.waitUntilIssue(.connectionFailed)
+        #expect(await waitUntil { !c4.isResolvingPlaybackRequest } && r4.openCalls.isEmpty)
+
+        let (r5, c5, s5) = Self.harness("req-timeout-retry", timeout: .milliseconds(200))
+        defer { UserDefaults.standard.removePersistentDomain(forName: s5) }
+        var attempts5 = 0
+        c5.requestPlayback { attempts5 += 1; if attempts5 == 1 { try await Task.sleep(for: .seconds(60)) }; return req }
+        try await r5.waitUntilIssue(.connectionFailed)
+        c5.retryPlayback()
+        try await r5.waitUntilOpenCount(1, issueIsCleared: true)
+        #expect(attempts5 == 2 && r5.openCalls.last?.request == req)
+
+        #expect(PlaybackLaunchCoordinator.requestResolutionIssue(for: URLError(.networkConnectionLost)) == .connectionFailed)
+        #expect(PlaybackLaunchCoordinator.requestResolutionIssue(for: NSError(domain: NSURLErrorDomain, code: -1009)) == .connectionFailed)
+        #expect(PlaybackLaunchCoordinator.requestResolutionIssue(for: CocoaError(.coderInvalidValue)) == .mediaRequestFailed)
     }
 
-    @Test("A hung request resolution times out into a retryable connection issue")
-    func hungRequestResolutionTimesOutIntoRetryableIssue() async throws {
-        let suiteName = "app.enchron.tests.request-timeout.\(UUID().uuidString)"
-        defer { UserDefaults.standard.removePersistentDomain(forName: suiteName) }
-        let runtime = ActiveFailureRuntime()
+    private static func harness(_ tag: String, timeout: Duration = .seconds(15)) -> (StubPlaybackRuntime, PlaybackLaunchCoordinator, String) {
+        let suite = "app.enchron.tests.active-failure-\(tag).\(UUID().uuidString)"
+        let runtime = StubPlaybackRuntime(
+            audioTracks: [.init(id: "1", languageCode: "en", displayName: "English", isDefault: true), .init(id: "2", languageCode: "ja", displayName: "Japanese")],
+            subtitleTracks: [.init(id: "subtitle-default", languageCode: "en", displayName: "English", isDefault: true), .init(id: "subtitle-selected", languageCode: "ja", displayName: "Japanese")],
+            emitStoppedOnStop: false, resetTracksOnOpen: true
+        )
         let coordinator = PlaybackLaunchCoordinator(
-            playbackRuntime: runtime,
-            mediaStateSuiteName: suiteName,
-            preferencesProvider: ActiveFailurePreferences(),
-            requestResolutionTimeout: .milliseconds(200)
+            playbackRuntime: runtime, mediaStateSuiteName: suite,
+            preferencesProvider: StubPlaybackPreferences(resumePolicy: .askEveryTime),
+            requestResolutionTimeout: timeout
         )
-
-        coordinator.requestPlayback {
-            try await Task.sleep(for: .seconds(60))
-            return Self.request(named: "movie-a")
-        }
-        #expect(coordinator.isResolvingPlaybackRequest)
-
-        try await runtime.waitUntilIssue(.connectionFailed)
-        try await waitUntilResolutionFlagClears(on: coordinator)
-        #expect(runtime.openCalls.isEmpty)
-    }
-
-    @Test("Retry after a resolution timeout reruns the resolution")
-    func retryAfterResolutionTimeoutRerunsResolution() async throws {
-        let suiteName = "app.enchron.tests.request-timeout-retry.\(UUID().uuidString)"
-        defer { UserDefaults.standard.removePersistentDomain(forName: suiteName) }
-        let runtime = ActiveFailureRuntime()
-        let coordinator = PlaybackLaunchCoordinator(
-            playbackRuntime: runtime,
-            mediaStateSuiteName: suiteName,
-            preferencesProvider: ActiveFailurePreferences(),
-            requestResolutionTimeout: .milliseconds(200)
-        )
-        let request = Self.request(named: "movie-a")
-        var attempts = 0
-
-        coordinator.requestPlayback {
-            attempts += 1
-            if attempts == 1 {
-                try await Task.sleep(for: .seconds(60))
-            }
-            return request
-        }
-        try await runtime.waitUntilIssue(.connectionFailed)
-
-        coordinator.retryPlayback()
-        try await runtime.waitUntilOpenCount(1, issueIsCleared: true)
-
-        #expect(attempts == 2)
-        #expect(runtime.openCalls.last?.request == request)
-    }
-
-    private func waitUntilResolutionFlagClears(
-        on coordinator: PlaybackLaunchCoordinator
-    ) async throws {
-        let deadline = ContinuousClock.now + .seconds(10)
-        while coordinator.isResolvingPlaybackRequest,
-              ContinuousClock.now < deadline {
-            try await Task.sleep(for: .milliseconds(10))
-        }
-        #expect(coordinator.isResolvingPlaybackRequest == false)
-    }
-
-    @Test("Request resolution errors classify network failures separately")
-    func requestResolutionClassification() {
-        #expect(
-            PlaybackLaunchCoordinator.requestResolutionIssue(
-                for: URLError(.networkConnectionLost)
-            ) == .connectionFailed
-        )
-        #expect(
-            PlaybackLaunchCoordinator.requestResolutionIssue(
-                for: NSError(domain: NSURLErrorDomain, code: -1009)
-            ) == .connectionFailed
-        )
-        #expect(
-            PlaybackLaunchCoordinator.requestResolutionIssue(
-                for: CocoaError(.coderInvalidValue)
-            ) == .mediaRequestFailed
-        )
+        return (runtime, coordinator, suite)
     }
 
     private static func request(named name: String) -> PlaybackLaunchRequest {
-        PlaybackLaunchRequest(
-            url: URL(fileURLWithPath: "/tests/\(name).mkv"),
-            displayName: "\(name).mkv"
-        )
-    }
-}
-
-private struct ActiveFailurePreferences: PlaybackPreferencesProviding {
-    func loadPlaybackPreferences() -> PlaybackPreferences {
-        PlaybackPreferences(resumePolicy: .askEveryTime)
-    }
-}
-
-@MainActor
-private final class ActiveFailureRuntime: PlaybackRuntimeControlling {
-    struct OpenCall: Equatable {
-        let request: PlaybackLaunchRequest
-        let startTimeSeconds: Double
-        let initialFormat: MediaFormat?
+        PlaybackLaunchRequest(url: URL(fileURLWithPath: "/tests/\(name).mkv"), displayName: "\(name).mkv")
     }
 
-    enum TestError: Error {
-        case replacementFailed
-    }
-
-    var productLifecycle: ProductPlaybackLifecycle = .idle
-    var playbackPosition = PlaybackModel.PlaybackPosition(seconds: 0, duration: 600)
-    var currentLaunchRequest: PlaybackLaunchRequest?
-    var externalVideoSessionID: String? { nil }
-    var prefetchedMetadata: PlaybackMediaMetadata?
-    var displayMediaProfile: PlaybackModel.MediaProfile?
-    var displayFileSizeInBytes: Int64?
-    var effectiveMediaFormatInterpretation: EffectiveMediaFormatInterpretation {
-        MediaFormatInterpretationResolver.resolve(
-            source: SourceMediaFormatFact(
-                contentKind: .rectilinear,
-                projection: .flat,
-                stereoLayout: .mono
-            ),
-            override: selectedFormat
-        )
-    }
-    var mediaKind: PlaybackMediaKind = .video
-    var activeSessionID: String?
-    var actualPlaybackSeconds: Double = 0
-    var didEndNaturally = false
-    let availableAudioTracks = [
-        PlaybackModel.AudioTrack(
-            id: "1",
-            languageCode: "en",
-            displayName: "English",
-            isDefault: true
-        ),
-        PlaybackModel.AudioTrack(
-            id: "2",
-            languageCode: "ja",
-            displayName: "Japanese"
-        )
-    ]
-    var currentAudioTrackID: String?
-    let availableSubtitleTracks = [
-        PlaybackModel.SubtitleTrack(
-            id: "subtitle-default",
-            languageCode: "en",
-            displayName: "English",
-            isDefault: true
-        ),
-        PlaybackModel.SubtitleTrack(
-            id: "subtitle-selected",
-            languageCode: "ja",
-            displayName: "Japanese"
-        )
-    ]
-    var currentSubtitleTrackID: String?
-    var userVisibleIssue: PlaybackUserVisibleIssue?
-    private(set) var observationGeneration: UInt64 = 0
-    var onMediaProfileResolved: ((PlaybackLaunchRequest, PlaybackModel.MediaProfile) -> Void)?
-    var onPlaybackObservation: ((PlaybackRuntimeObservation) -> Void)?
-    private(set) var openCalls: [OpenCall] = []
-    private(set) var stopCount = 0
-    private(set) var failedOpenCount = 0
-    private(set) var openReturnCount = 0
-    private var selectedFormat: MediaFormat?
-    private var suspendedOpenNumber: Int?
-    private var suspendedOpenContinuation: CheckedContinuation<Void, Never>?
-    private var suspendedOpenFinishedCount = 0
-    private var failedOpenNumbers: Set<Int> = []
-    private var loadingOpenNumbers: Set<Int> = []
-
-    init() {
-        currentAudioTrackID = availableAudioTracks[0].id
-        currentSubtitleTrackID = availableSubtitleTracks[0].id
-    }
-
-    func endExternalVideoSession() {}
-
-    func prepareForPlayback(_ request: PlaybackLaunchRequest) {
-        if currentLaunchRequest == nil || currentLaunchRequest != request {
-            observationGeneration &+= 1
-        }
-        currentLaunchRequest = request
-        productLifecycle = .loading
-    }
-
-    func applyPrefetchedMetadata(_ metadata: PlaybackMediaMetadata) {
-        prefetchedMetadata = metadata
-    }
-
-    func open(
-        _ request: PlaybackLaunchRequest,
-        startTimeSeconds: Double,
-        initialSpeed: PlaybackModel.PlaybackSpeed,
-        initialFormat: MediaFormat?
-    ) async throws {
-        try await openLike(
-            request,
-            startTimeSeconds: startTimeSeconds,
-            initialFormat: initialFormat,
-            startsPaused: false
-        )
-    }
-
-    func preparePaused(
-        _ request: PlaybackLaunchRequest,
-        startTimeSeconds: Double,
-        initialFormat: MediaFormat?
-    ) async throws {
-        try await openLike(
-            request,
-            startTimeSeconds: startTimeSeconds,
-            initialFormat: initialFormat,
-            startsPaused: true
-        )
-    }
-
-    private func openLike(
-        _ request: PlaybackLaunchRequest,
-        startTimeSeconds: Double,
-        initialFormat: MediaFormat?,
-        startsPaused: Bool
-    ) async throws {
-        let openNumber = openCalls.count + 1
-        openCalls.append(
-            OpenCall(
-                request: request,
-                startTimeSeconds: startTimeSeconds,
-                initialFormat: initialFormat
-            )
-        )
-        if suspendedOpenNumber == openNumber {
-            await withCheckedContinuation { continuation in
-                suspendedOpenContinuation = continuation
-            }
-            suspendedOpenFinishedCount += 1
-            try Task.checkCancellation()
-        }
-        if failedOpenNumbers.contains(openNumber) {
-            failedOpenCount += 1
-            throw TestError.replacementFailed
-        }
-        currentLaunchRequest = request
-        activeSessionID = "session-\(openNumber)"
-        productLifecycle = if startsPaused {
-            .paused
-        } else if loadingOpenNumbers.contains(openNumber) {
-            .loading
-        } else {
-            .ready
-        }
-        selectedFormat = initialFormat
-        currentAudioTrackID = availableAudioTracks[0].id
-        if let selection = request.initialAudioSelection {
-            switch selection {
-            case .streamIndex(let index):
-                if let track = availableAudioTracks.first(where: { $0.id == String(index) }) {
-                    currentAudioTrackID = track.id
-                }
-            case .preference(let preference):
-                if let track = availableAudioTracks.first(where: {
-                    $0.languageCode == preference.languageCode
-                }) {
-                    currentAudioTrackID = track.id
-                }
-            }
-        }
-        currentSubtitleTrackID = availableSubtitleTracks[0].id
-        openReturnCount += 1
-    }
-
-    func setFormat(
-        projection: PlaybackModel.ProjectionType,
-        horizontalFieldOfViewDegrees: Int?,
-        stereo: PlaybackModel.StereoLayout,
-        usesDolbyVisionFallback: Bool
-    ) async throws {
-        selectedFormat = MediaFormat(
-            projection: Self.projection(from: projection),
-            horizontalFieldOfViewDegrees: horizontalFieldOfViewDegrees,
-            stereoLayout: Self.stereo(from: stereo),
-            usesDolbyVisionFallback: usesDolbyVisionFallback
-        )
-    }
-
-    func useSourceFormat() async throws {
-        selectedFormat = nil
-    }
-
-    func selectAudioTrack(_ track: PlaybackModel.AudioTrack) async throws {
-        currentAudioTrackID = track.id
-    }
-
-    func selectSubtitleTrack(_ track: PlaybackModel.SubtitleTrack?) async throws {
-        currentSubtitleTrackID = track?.id
-    }
-
-    func replay() {}
-
-    func leavePlayback(reason: PlaybackLeaveReason) {
-        stopCount += 1
-        currentLaunchRequest = nil
-        activeSessionID = nil
-        productLifecycle = .idle
-    }
-
-    func leavePlaybackAndWait(reason: PlaybackLeaveReason) async {
-        leavePlayback(reason: reason)
-    }
-
-    func stopForNextRequest(releasingSourceAccess: Bool) {
-        stopCount += 1
-        currentLaunchRequest = nil
-        activeSessionID = nil
-        productLifecycle = .idle
-    }
-
-    func setUserVisibleIssue(_ issue: PlaybackUserVisibleIssue?) {
-        userVisibleIssue = issue
-    }
-
-    func suspendOpen(number: Int) {
-        suspendedOpenNumber = number
-    }
-
-    func resumeSuspendedOpen() {
-        suspendedOpenContinuation?.resume()
-        suspendedOpenContinuation = nil
-        suspendedOpenNumber = nil
-    }
-
-    func failOpen(number: Int) {
-        failedOpenNumbers.insert(number)
-    }
-
-    func allowOpen(number: Int) {
-        failedOpenNumbers.remove(number)
-    }
-
-    func keepOpenLoading(number: Int) {
-        loadingOpenNumbers.insert(number)
-    }
-
-    func makeCurrentSessionReady() {
-        productLifecycle = .ready
-        onPlaybackObservation?(
-            PlaybackRuntimeObservation(
-                generation: observationGeneration,
-                event: .lifecycle(.ready)
-            )
-        )
-    }
-
-    @discardableResult
-    func emitActiveFailure(
-        cause: PlaybackActiveFailure.Cause,
-        positionSeconds: Double
-    ) -> PlaybackActiveFailure {
-        playbackPosition = .init(seconds: positionSeconds, duration: playbackPosition.duration)
-        productLifecycle = .failed
-        let failure = PlaybackActiveFailure(
-            cause: cause,
-            causalPosition: playbackPosition,
-            runtimeGeneration: observationGeneration,
-            requestID: currentLaunchRequest?.id ?? URL(fileURLWithPath: "/missing"),
-            mediaSessionID: activeSessionID ?? "missing"
-        )
-        userVisibleIssue = .activePlaybackFailure(failure)
-        emit(failure, observationGeneration: observationGeneration)
-        return failure
-    }
-
-    func emit(
-        _ failure: PlaybackActiveFailure,
-        observationGeneration: UInt64
-    ) {
-        onPlaybackObservation?(
-            PlaybackRuntimeObservation(
-                generation: observationGeneration,
-                event: .activeFailure(failure)
-            )
-        )
-    }
-
-    func waitUntilOpenCount(
-        _ count: Int,
-        issueIsCleared: Bool = false
-    ) async throws {
-        let deadline = ContinuousClock.now + .seconds(10)
-        while ContinuousClock.now < deadline {
-            if openCalls.count >= count,
-               issueIsCleared == false || userVisibleIssue == nil {
-                return
-            }
-            try await Task.sleep(for: .milliseconds(10))
-        }
-        Issue.record("Runtime did not complete \(count) opens")
-    }
-
-    func waitUntilOpenIsSuspended() async throws {
-        let deadline = ContinuousClock.now + .seconds(10)
-        while suspendedOpenContinuation == nil, ContinuousClock.now < deadline {
-            try await Task.sleep(for: .milliseconds(10))
-        }
-        #expect(suspendedOpenContinuation != nil)
-    }
-
-    func waitUntilSuspendedOpenFinished() async throws {
-        let deadline = ContinuousClock.now + .seconds(10)
-        while suspendedOpenFinishedCount == 0, ContinuousClock.now < deadline {
-            try await Task.sleep(for: .milliseconds(10))
-        }
-        #expect(suspendedOpenFinishedCount == 1)
-    }
-
-    func waitUntilFailedOpenCount(_ count: Int) async throws {
-        let deadline = ContinuousClock.now + .seconds(10)
-        while failedOpenCount < count, ContinuousClock.now < deadline {
-            try await Task.sleep(for: .milliseconds(10))
-        }
-        #expect(failedOpenCount == count)
-    }
-
-    func waitUntilOpenReturnCount(_ count: Int) async throws {
-        let deadline = ContinuousClock.now + .seconds(10)
-        while openReturnCount < count, ContinuousClock.now < deadline {
-            try await Task.sleep(for: .milliseconds(10))
-        }
-        #expect(openReturnCount == count)
-    }
-
-    func waitUntilIssue(_ issue: PlaybackUserVisibleIssue) async throws {
-        let deadline = ContinuousClock.now + .seconds(10)
-        while userVisibleIssue != issue, ContinuousClock.now < deadline {
-            try await Task.sleep(for: .milliseconds(10))
-        }
-        #expect(userVisibleIssue == issue)
-    }
-
-    func waitUntilIssueIsCleared() async throws {
-        let deadline = ContinuousClock.now + .seconds(10)
-        while userVisibleIssue != nil, ContinuousClock.now < deadline {
-            try await Task.sleep(for: .milliseconds(10))
-        }
-        #expect(userVisibleIssue == nil)
-    }
-
-    private static func projection(
-        from projection: PlaybackModel.ProjectionType
-    ) -> MediaProjection {
-        switch projection {
-        case .flat: .flat
-        case .equirectangular180: .equirectangular180
-        case .equirectangular360: .equirectangular360
-        case .customAngle: .customAngle
-        }
-    }
-
-    private static func stereo(
-        from stereo: PlaybackModel.StereoLayout
-    ) -> MediaStereoLayout {
-        switch stereo {
-        case .mono, .multiview: .mono
-        case .sideBySide: .sideBySide
-        case .topBottom: .topBottom
-        }
+    private static func localRequest(_ name: String) throws -> PlaybackLaunchRequest {
+        PlaybackLaunchRequest(source: try PlaybackAddress(localFileURL: URL(fileURLWithPath: "/tests/\(name)")), displayName: name)
     }
 }

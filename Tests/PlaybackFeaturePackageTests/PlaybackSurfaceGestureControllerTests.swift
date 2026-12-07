@@ -5,244 +5,145 @@ import Testing
 
 @MainActor
 struct PlaybackSurfaceGestureControllerTests {
-    @Test("surface hosts share one controller and an old host cannot cancel the latest preview")
-    func hostsShareControllerAndOwnCancellation() {
-        let core = PlaybackCoreController()
-        let runtime = PlaybackRuntime(controller: core)
-        let session = PlaybackSessionModel()
-        let controller = runtime.surfaceGestureController(session: session)
-        #expect(runtime.surfaceGestureController(session: session) === controller)
-        var diagnostics = PlaybackDiagnostics()
-        diagnostics.currentSeconds = 100
-        diagnostics.durationSeconds = 1_000
-        core.onDiagnosticsChange?(diagnostics)
-        let oldOwner = UUID()
-        let newOwner = UUID()
-        #expect(controller.begin(owner: oldOwner))
-        controller.end(owner: oldOwner)
-        #expect(controller.phase == .waitingForSecondTap)
-        #expect(controller.begin(owner: newOwner))
-        controller.update(horizontalTranslation: 300, owner: newOwner)
-        #expect(controller.preview?.targetSeconds == 121)
-        controller.update(horizontalTranslation: 600, owner: newOwner)
-        #expect(controller.phase == .seeking)
-        #expect(controller.preview?.targetSeconds == 130)
-        controller.cancel(owner: oldOwner)
-        controller.end(owner: oldOwner)
-        #expect(controller.phase == .seeking)
-        #expect(controller.preview?.targetSeconds == 130)
-        controller.cancel(owner: newOwner)
-        #expect(controller.phase == .idle)
-        #expect(controller.preview == nil)
-        #expect(session.showControls == false)
-    }
+    @Test("shared gesture controller enforces owner cancellation, control visibility, and accessibility activation")
+    func sharedControllerOwnerAndControlVisibilityContracts() async throws {
+        let (core, rt1, session, ctrl) = makeController(current: 100, duration: 1_000)
+        let old = UUID(); let new = UUID()
+        #expect(ctrl.begin(owner: old))
+        ctrl.end(owner: old)
+        #expect(ctrl.phase == .waitingForSecondTap && ctrl.begin(owner: new))
+        ctrl.update(horizontalTranslation: 300, owner: new)
+        #expect(ctrl.preview?.targetSeconds == 121)
+        ctrl.update(horizontalTranslation: 600, owner: new)
+        #expect(ctrl.phase == .seeking && ctrl.preview?.targetSeconds == 130)
+        ctrl.cancel(owner: old); ctrl.end(owner: old)
+        #expect(ctrl.phase == .seeking && ctrl.preview?.targetSeconds == 130)
+        ctrl.cancel(owner: new)
+        #expect(ctrl.phase == .idle && ctrl.preview == nil && !session.showControls)
 
-    @Test("an old host cannot cancel a new host's hold")
-    func oldHostCannotCancelHold() async throws {
-        let core = PlaybackCoreController()
-        let runtime = PlaybackRuntime(controller: core)
-        let session = PlaybackSessionModel()
-        let controller = runtime.surfaceGestureController(session: session)
-        let oldOwner = UUID()
-        let newOwner = UUID()
-        #expect(controller.begin(owner: oldOwner))
-        controller.end(owner: oldOwner)
+        #expect(ctrl.begin(owner: old)); ctrl.end(owner: old)
         core.onStatusChange?(.playing)
-        #expect(controller.begin(owner: newOwner))
-        try await waitUntil { controller.phase == .holding }
-        #expect(controller.originalPlaybackRate == 1)
-        controller.cancel(owner: oldOwner)
-        #expect(controller.phase == .holding)
-        controller.cancel(owner: newOwner)
-        #expect(controller.phase == .idle)
-    }
+        #expect(ctrl.begin(owner: new))
+        try #require(await waitUntil(poll: .milliseconds(5)) { ctrl.phase == .holding })
+        #expect(ctrl.originalPlaybackRate == 1)
+        ctrl.cancel(owner: old)
+        #expect(ctrl.phase == .holding)
+        ctrl.cancel(owner: new)
+        #expect(ctrl.phase == .idle)
 
-    @Test("an old host cannot cancel a new host's pending tap")
-    func oldHostCannotCancelPendingTap() async throws {
-        let runtime = PlaybackRuntime(controller: PlaybackCoreController())
-        let session = PlaybackSessionModel()
-        let controller = runtime.surfaceGestureController(session: session)
-        let oldOwner = UUID()
-        let newOwner = UUID()
-        #expect(controller.begin(owner: oldOwner))
-        controller.end(owner: oldOwner)
-        #expect(controller.begin(owner: newOwner))
-        controller.end(owner: newOwner)
-        controller.cancel(owner: oldOwner)
-        #expect(controller.phase == .waitingForSecondTap)
-        try await waitUntil { session.showControls }
-        #expect(session.showControls)
-        #expect(controller.phase == .idle)
-    }
+        let (_, rt2, s2, c2) = makeController()
+        #expect(c2.begin(owner: old)); c2.end(owner: old)
+        #expect(c2.begin(owner: new)); c2.end(owner: new)
+        c2.cancel(owner: old)
+        #expect(c2.phase == .waitingForSecondTap)
+        try #require(await waitUntil(poll: .milliseconds(5)) { s2.showControls })
+        #expect(s2.showControls && c2.phase == .idle)
+        _ = (rt1, rt2)
 
-    @Test("auto hidden controls stay hidden when a visible contact ends")
-    func visibleContactCannotReopenControls() {
-        let runtime = PlaybackRuntime(controller: PlaybackCoreController())
-        let session = PlaybackSessionModel()
-        session.showControls = true
-        let controller = runtime.surfaceGestureController(session: session)
-        let owner = UUID()
-        #expect(controller.begin(owner: owner))
-        session.showControls = false
-        controller.end(owner: owner)
-        #expect(session.showControls == false)
-        #expect(controller.phase == .waitingForSecondTap)
-        controller.cancel()
-    }
+        let (_, rt3, s3, c3) = makeController()
+        s3.showControls = true
+        #expect(c3.begin(owner: old))
+        s3.showControls = false
+        c3.end(owner: old)
+        #expect(!s3.showControls && c3.phase == .waitingForSecondTap)
+        c3.cancel()
 
-    @Test("controls appearing during a preview discard the gesture")
-    func visibleControlsCancelPreview() {
-        let core = PlaybackCoreController()
-        let runtime = PlaybackRuntime(controller: core)
-        let session = PlaybackSessionModel()
-        let controller = runtime.surfaceGestureController(session: session)
-        var diagnostics = PlaybackDiagnostics()
-        diagnostics.currentSeconds = 100
-        diagnostics.durationSeconds = 1_000
-        core.onDiagnosticsChange?(diagnostics)
-        let owner = UUID()
-        #expect(controller.begin(owner: owner))
-        controller.update(horizontalTranslation: 600, owner: owner)
-        #expect(controller.preview?.targetSeconds == 130)
-        session.showControls = true
-        controller.synchronize()
-        #expect(controller.preview == nil)
-        #expect(controller.phase == .idle)
-        controller.end(owner: owner)
-        #expect(session.showControls)
-    }
+        let (_, rt4, s4, c4) = makeController(current: 100, duration: 1_000)
+        #expect(c4.begin(owner: old))
+        c4.update(horizontalTranslation: 600, owner: old)
+        #expect(c4.preview?.targetSeconds == 130)
+        s4.showControls = true
+        c4.synchronize()
+        #expect(c4.preview == nil && c4.phase == .idle)
+        c4.end(owner: old)
+        #expect(s4.showControls)
 
-    @Test("accessibility activation uses immediate control visibility")
-    func accessibilityActivationDoesNotJoinTapSequence() {
-        let runtime = PlaybackRuntime(controller: PlaybackCoreController())
-        let session = PlaybackSessionModel()
-        let controller = runtime.surfaceGestureController(session: session)
-        let owner = UUID()
-        #expect(controller.begin(owner: owner))
-        controller.end(owner: owner)
-        #expect(controller.phase == .waitingForSecondTap)
-        controller.tap()
-        #expect(session.showControls)
-        #expect(controller.phase == .idle)
+        let (_, rt5, s5, c5) = makeController()
+        #expect(c5.begin(owner: old)); c5.end(owner: old)
+        #expect(c5.phase == .waitingForSecondTap)
+        c5.tap()
+        #expect(s5.showControls && c5.phase == .idle)
+        _ = (rt3, rt4, rt5)
     }
 
     @Test("slow seek ignores old completion and applies the latest double tap intent")
     func slowSeekPreservesLatestIntent() async throws {
         let runtime = PlaybackRuntime(controller: PlaybackCoreController())
-        let request = PlaybackLaunchRequest(source: try PlaybackAddress(localFileURL: audioFixture()), displayName: "gesture-seek")
+        let request = PlaybackLaunchRequest(source: try PlaybackAddress(localFileURL: try fixtureURL()), displayName: "gesture-seek")
         runtime.prepareForPlayback(request)
         try await runtime.open(request, startTimeSeconds: 0, initialSpeed: .default, initialFormat: nil)
         let gate = GestureSeekGate()
-        defer {
-            gate.releaseAll()
-            Task { await runtime.leavePlaybackAndWait(reason: .backButton) }
-        }
+        defer { gate.releaseAll(); Task { await runtime.leavePlaybackAndWait(reason: .backButton) } }
         runtime.resume()
-        try await waitUntil { runtime.productLifecycle == .playing }
+        try #require(await waitUntil(poll: .milliseconds(5)) { runtime.productLifecycle == .playing })
         runtime.debugSetSeekGate { await gate.wait() }
-        var completedTargets: [Double] = []
-        runtime.onPlaybackObservation = { observation in
-            if case .seekCompleted(let target) = observation.event { completedTargets.append(target) }
-        }
+        var completed: [Double] = []
+        runtime.onPlaybackObservation = { if case .seekCompleted(let t) = $0.event { completed.append(t) } }
         runtime.seekFromSurfaceGesture(to: 0.1, wasPlaying: true)
-        try await waitUntil { gate.count == 1 }
+        try #require(await waitUntil(poll: .milliseconds(5)) { gate.count == 1 })
         runtime.togglePlaybackFromSurfaceGesture()
         runtime.seekFromSurfaceGesture(to: 0.2, wasPlaying: true)
-        try await waitUntil { gate.count == 2 }
+        try #require(await waitUntil(poll: .milliseconds(5)) { gate.count == 2 })
         gate.release(at: 0)
         try await Task.sleep(for: .milliseconds(30))
-        #expect(runtime.seekIsInProgress)
-        #expect(runtime.playbackPosition.seconds == 0.2)
-        #expect(completedTargets.isEmpty)
+        #expect(runtime.seekIsInProgress && runtime.playbackPosition.seconds == 0.2 && completed.isEmpty)
         gate.release(at: 1)
-        try await waitUntil { !runtime.seekIsInProgress && runtime.productLifecycle == .paused }
-        #expect(completedTargets == [0.2])
-        #expect(runtime.userVisibleIssue == nil)
+        try #require(await waitUntil(poll: .milliseconds(5)) { !runtime.seekIsInProgress && runtime.productLifecycle == .paused })
+        #expect(completed == [0.2] && runtime.userVisibleIssue == nil)
         runtime.togglePlaybackFromSurfaceGesture()
-        try await waitUntil { runtime.productLifecycle == .playing }
+        try #require(await waitUntil(poll: .milliseconds(5)) { runtime.productLifecycle == .playing })
         #expect(runtime.productLifecycle == .playing)
     }
 
-    @Test("cancelled preview delivers the natural end action once")
-    func cancellingPreviewRestoresNaturalEnd() async throws {
-        let (runtime, core) = try await nearEndRuntime()
-        defer { Task { await runtime.leavePlaybackAndWait(reason: .backButton) } }
-        let session = PlaybackSessionModel()
-        let controller = runtime.surfaceGestureController(session: session)
-        var endedActions = 0
-        runtime.onPlaybackEnded = { endedActions += 1 }
-        let owner = UUID()
-        #expect(controller.begin(owner: owner))
-        controller.update(horizontalTranslation: -100, owner: owner)
-        #expect(controller.phase == .seeking)
-        try await deliverNaturalEnd(to: runtime, through: core)
-        #expect(endedActions == 0)
-        controller.cancel(owner: owner)
-        #expect(endedActions == 1)
-        controller.cancel(owner: owner)
-        #expect(endedActions == 1)
-    }
-
-    @Test("leaving during a preview discards the old natural end action")
-    func leavingDiscardsDeferredNaturalEnd() async throws {
-        let (runtime, core) = try await nearEndRuntime()
-        let session = PlaybackSessionModel()
-        let controller = runtime.surfaceGestureController(session: session)
-        var endedActions = 0
-        runtime.onPlaybackEnded = { endedActions += 1 }
-        let owner = UUID()
-        #expect(controller.begin(owner: owner))
-        controller.update(horizontalTranslation: -100, owner: owner)
-        #expect(controller.phase == .seeking)
-        try await deliverNaturalEnd(to: runtime, through: core)
-        #expect(endedActions == 0)
-        await runtime.leavePlaybackAndWait(reason: .backButton)
-        #expect(endedActions == 0)
-        #expect(controller.phase == .idle)
-    }
-
-    private func nearEndRuntime() async throws -> (PlaybackRuntime, PlaybackCoreController) {
+    @Test("preview defers natural end, delivers once on cancel, and discards on leave", arguments: [true, false])
+    func previewDeferredNaturalEnd(cancelsPreview: Bool) async throws {
         let core = PlaybackCoreController()
         let runtime = PlaybackRuntime(controller: core)
-        let request = PlaybackLaunchRequest(source: try PlaybackAddress(localFileURL: audioFixture()), displayName: "gesture-end")
+        let request = PlaybackLaunchRequest(source: try PlaybackAddress(localFileURL: try fixtureURL()), displayName: "gesture-end")
         runtime.prepareForPlayback(request)
         try await runtime.open(request, startTimeSeconds: 0, initialSpeed: .default, initialFormat: nil)
-        try await waitUntil { runtime.playbackPosition.duration > 1 }
+        defer { if cancelsPreview { Task { await runtime.leavePlaybackAndWait(reason: .backButton) } } }
+        try #require(await waitUntil(poll: .milliseconds(5)) { runtime.playbackPosition.duration > 1 })
         runtime.seek(to: runtime.playbackPosition.duration - 1)
-        try await waitUntil { !runtime.seekIsInProgress }
-        return (runtime, core)
-    }
+        try #require(await waitUntil(poll: .milliseconds(5)) { !runtime.seekIsInProgress })
 
-    private func deliverNaturalEnd(
-        to runtime: PlaybackRuntime,
-        through core: PlaybackCoreController
-    ) async throws {
+        let controller = runtime.surfaceGestureController(session: PlaybackSessionModel())
+        var endedActions = 0
+        runtime.onPlaybackEnded = { endedActions += 1 }
+        let owner = UUID()
+        #expect(controller.begin(owner: owner))
+        controller.update(horizontalTranslation: -100, owner: owner)
+        #expect(controller.phase == .seeking)
         let duration = runtime.playbackPosition.duration
-        let receipt = try #require(PlaybackEndReceipt.completion(
-            reason: .naturalCompletion,
-            deliveredEndSeconds: duration,
-            declaredDurationSeconds: duration
-        ))
+        let receipt = try #require(PlaybackEndReceipt.completion(reason: .naturalCompletion, deliveredEndSeconds: duration, declaredDurationSeconds: duration))
         core.onStatusChange?(.ended(receipt))
-        try await waitUntil { runtime.productLifecycle == .ended }
-    }
+        try #require(await waitUntil(poll: .milliseconds(5)) { runtime.productLifecycle == .ended })
+        #expect(endedActions == 0)
 
-    private func waitUntil(_ condition: () -> Bool) async throws {
-        let deadline = ContinuousClock.now + .seconds(10)
-        while !condition(), ContinuousClock.now < deadline {
-            try await Task.sleep(for: .milliseconds(5))
+        if cancelsPreview {
+            controller.cancel(owner: owner); #expect(endedActions == 1)
+            controller.cancel(owner: owner); #expect(endedActions == 1)
+        } else {
+            await runtime.leavePlaybackAndWait(reason: .backButton)
+            #expect(endedActions == 0 && controller.phase == .idle)
         }
-        try #require(condition())
     }
 
-    private func audioFixture() throws -> URL {
-        var workspace = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-        if workspace.lastPathComponent == ".worktrees" { workspace.deleteLastPathComponent() }
-        let url = workspace.appending(path: "TestMedia/TestVectors/Enchron/CodecContainer/Audio/he-aac-v1-apple-audio-toolbox.m4a")
+    private func makeController(current: Double? = nil, duration: Double? = nil) -> (PlaybackCoreController, PlaybackRuntime, PlaybackSessionModel, PlaybackSurfaceGestureController) {
+        let core = PlaybackCoreController()
+        let runtime = PlaybackRuntime(controller: core)
+        let session = PlaybackSessionModel()
+        let controller = runtime.surfaceGestureController(session: session)
+        #expect(runtime.surfaceGestureController(session: session) === controller)
+        if let current, let duration {
+            var d = PlaybackDiagnostics(); d.currentSeconds = current; d.durationSeconds = duration
+            core.onDiagnosticsChange?(d)
+        }
+        return (core, runtime, session, controller)
+    }
+
+    private func fixtureURL() throws -> URL {
+        let url = playbackTestAudioFixtureURL()
         try #require(FileManager.default.fileExists(atPath: url.path))
         return url
     }
@@ -252,17 +153,7 @@ struct PlaybackSurfaceGestureControllerTests {
 private final class GestureSeekGate {
     private var continuations: [CheckedContinuation<Void, Never>?] = []
     var count: Int { continuations.count }
-
-    func wait() async {
-        await withCheckedContinuation { continuations.append($0) }
-    }
-
-    func release(at index: Int) {
-        continuations[index]?.resume()
-        continuations[index] = nil
-    }
-
-    func releaseAll() {
-        for index in continuations.indices { release(at: index) }
-    }
+    func wait() async { await withCheckedContinuation { continuations.append($0) } }
+    func release(at index: Int) { continuations[index]?.resume(); continuations[index] = nil }
+    func releaseAll() { continuations.indices.forEach { release(at: $0) } }
 }
