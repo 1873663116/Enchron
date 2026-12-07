@@ -1550,6 +1550,20 @@ static bool fill_aac_parameters_from_adts(AVStream *stream, const AVPacket *pack
         av_channel_layout_default(&stream->codecpar->ch_layout, channelCount);
         stream->codecpar->profile = (header[2] >> 6) & 0x03;
         stream->codecpar->frame_size = 1024;
+        /** The AAC parser used by TS/PS demuxers hands the decoder raw frames rather
+            than ADTS-framed ones, so the matching AudioSpecificConfig is required. */
+        int objectType = ((header[2] >> 6) & 0x03) + 1;
+        uint8_t audioSpecificConfig[2] = {
+            (uint8_t)((objectType << 3) | (sampleRateIndex >> 1)),
+            (uint8_t)(((sampleRateIndex & 0x01) << 7) | ((channelCount & 0x0f) << 3)),
+        };
+        uint8_t *extradata = av_mallocz(sizeof(audioSpecificConfig) + AV_INPUT_BUFFER_PADDING_SIZE);
+        if (extradata) {
+            memcpy(extradata, audioSpecificConfig, sizeof(audioSpecificConfig));
+            av_freep(&stream->codecpar->extradata);
+            stream->codecpar->extradata = extradata;
+            stream->codecpar->extradata_size = (int)sizeof(audioSpecificConfig);
+        }
         return true;
     }
     return false;
@@ -1925,25 +1939,8 @@ static int open_media_source_for_audio(
         return 0;
     }
 
-    close_media_source(&context, sourceReadContext);
-    context = allocate_format_context(cancelled, sourceReadContext);
-    if (context == NULL) {
-        set_error(errorBuffer, errorBufferSize, "Unable to allocate extended audio probe context");
-        return AVERROR(ENOMEM);
-    }
-    apply_extended_audio_probe_limits(context);
-    result = open_media_source(&context, path, sourceReadContext);
-    if (result < 0) {
-        set_av_error(errorBuffer, errorBufferSize, "Reopen audio media source", result);
-        close_media_source(&context, sourceReadContext);
-        return result;
-    }
-    result = read_stream_information(context, sourceReadContext, NULL);
-    if (result < 0) {
-        set_av_error(errorBuffer, errorBufferSize, "Read extended audio stream information", result);
-        close_media_source(&context, sourceReadContext);
-        return result;
-    }
+    /** The stream table is already open and analysed: scan the packets of this
+        context instead of reopening the source with 100 MB / 30 s probe limits. */
     probe_delayed_audio_parameters(context, sourceReadContext->monitor);
     publish_source_bytes(sourceReadContext);
     if (cancellation_requested(cancelled)) {
