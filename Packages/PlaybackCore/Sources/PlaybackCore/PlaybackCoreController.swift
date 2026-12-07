@@ -3,17 +3,14 @@ import CoreMedia
 import Foundation
 
 enum PlaybackDebugRecorderMode: Equatable, Sendable {
-    static let verificationDisableEnvironmentKey =
-        "ENCHRON_VERIFICATION_DISABLE_PLAYBACK_DEBUG_RECORDER"
+    static let verificationDisableEnvironmentKey = "ENCHRON_VERIFICATION_DISABLE_PLAYBACK_DEBUG_RECORDER"
 
     case enabled
     case disabled
 
 #if DEBUG
     init(environment: [String: String]) {
-        self = environment[Self.verificationDisableEnvironmentKey] == "1"
-            ? .disabled
-            : .enabled
+        self = environment[Self.verificationDisableEnvironmentKey] == "1" ? .disabled : .enabled
     }
 #endif
 }
@@ -38,45 +35,30 @@ public final class PlaybackCoreController {
 
     public var onStatusChange: ((PlaybackStatus) -> Void)?
     public var onDiagnosticsChange: ((PlaybackDiagnostics) -> Void)?
-    public var onDeliveryContinuityChange: ((
-        PlaybackDeliveryContinuityObservation
-    ) -> Void)?
+    public var onDeliveryContinuityChange: ((PlaybackDeliveryContinuityObservation) -> Void)?
     public var onAcceptedVideoFormatRevisionChange: ((UInt64) -> Void)?
     public var onSessionChange: ((SampleBufferPlaybackSession?) -> Void)?
     public var onSubtitleCuesChange: (([PlaybackSubtitleCue]) -> Void)?
     public var onSubtitleFrameChange: ((PlaybackSubtitleFrame?) -> Void)?
     public var onAudioSpectrumFrameChange: ((AudioSpectrumFrame) -> Void)?
-    public var onAudioTrackSwitchRebuild: ((
-        PlaybackAudioTrackSwitchRebuildPhase
-    ) -> Void)?
+    public var onAudioTrackSwitchRebuild: ((PlaybackAudioTrackSwitchRebuildPhase) -> Void)?
 
 #if DEBUG
-    public var debugDirectoryURL: URL? {
-        debugRecorder?.directoryURL
-    }
+    public var debugDirectoryURL: URL? { debugRecorder?.directoryURL }
 #endif
 
-    public var staleUpdateCount: Int {
-        mediaSlot.staleUpdateCount
-    }
-
+    public var staleUpdateCount: Int { mediaSlot.staleUpdateCount }
     public private(set) var pendingCleanupAbandonmentCount = 0
 
     public var endedContinuity: PlaybackEndedContinuity? {
         guard case .ended(let receipt) = status,
               let activeSession,
-              let finalVideoPresentationTime =
-                activeSession.finalDisplayableVideoPresentationTime,
+              let finalVideoPresentationTime = activeSession.finalDisplayableVideoPresentationTime,
               diagnostics.durationSeconds.isFinite,
-              diagnostics.durationSeconds >= 0 else {
-            return nil
-        }
+              diagnostics.durationSeconds >= 0 else { return nil }
         return PlaybackEndedContinuity(
             reason: receipt.reason,
-            logicalPosition: CMTime(
-                seconds: diagnostics.durationSeconds,
-                preferredTimescale: 60_000
-            ),
+            logicalPosition: CMTime(seconds: diagnostics.durationSeconds, preferredTimescale: 60_000),
             finalVideoPresentationTime: finalVideoPresentationTime
         )
     }
@@ -102,14 +84,10 @@ public final class PlaybackCoreController {
     private var selectedSourceTransport = PlaybackSourceTransport.localFile
 
     public init() {
-        sessionFactory = { sessionID in
-            SampleBufferPlaybackSession(traceID: sessionID)
-        }
+        sessionFactory = { SampleBufferPlaybackSession(traceID: $0) }
         pendingCleanupDeadline = Self.defaultPendingCleanupDeadline
         #if DEBUG
-        debugRecorderMode = PlaybackDebugRecorderMode(
-            environment: ProcessInfo.processInfo.environment
-        )
+        debugRecorderMode = PlaybackDebugRecorderMode(environment: ProcessInfo.processInfo.environment)
         #else
         debugRecorderMode = .disabled
         #endif
@@ -118,8 +96,7 @@ public final class PlaybackCoreController {
     init(
         sessionFactory: @escaping (String) -> SampleBufferPlaybackSession,
         debugRecorderMode: PlaybackDebugRecorderMode = .enabled,
-        pendingCleanupDeadline: Duration =
-            PlaybackCoreController.defaultPendingCleanupDeadline
+        pendingCleanupDeadline: Duration = PlaybackCoreController.defaultPendingCleanupDeadline
     ) {
         self.sessionFactory = sessionFactory
         self.debugRecorderMode = debugRecorderMode
@@ -151,25 +128,16 @@ public final class PlaybackCoreController {
             accessRequirement: accessRequirement
         )
         let sessionID = UUID().uuidString
-        switch mediaSlot.admitOpen(
+        if case .rejected(let rejection) = mediaSlot.admitOpen(
             source: source,
             initialTimeSeconds: startTime.seconds,
             startsPaused: startsPaused,
             initialRate: initialRate,
             mediaSessionID: sessionID
         ) {
-        case .rejected(let rejection):
             activeSession?.debugStore.recordOpenRejection(rejection)
-            activeSession?.debugStore.emit(
-                mediaSessionID: activeSession?.traceID,
-                node: .mediaSessionBinding,
-                kind: "open.rejected",
-                outcome: .failed,
-                details: ["reason": rejection.reason]
-            )
+            activeSession?.emit(.mediaSessionBinding, "open.rejected", outcome: .failed, ["reason": rejection.reason])
             throw PlaybackControlError.openRejected(rejection)
-        case .accepted:
-            break
         }
 
         selectedURL = url
@@ -180,8 +148,7 @@ public final class PlaybackCoreController {
         setStatus(.loading)
         let session = sessionFactory(sessionID)
         session.discStreamLanguages = discStreamLanguages
-        if initialStereoLayout != nil || initialProjectionOverride != nil
-            || initialDynamicRangeOverride != nil {
+        if initialStereoLayout != nil || initialProjectionOverride != nil || initialDynamicRangeOverride != nil {
             _ = try await session.setFormatOverrides(
                 stereoLayout: initialStereoLayout,
                 projection: initialProjectionOverride,
@@ -192,29 +159,12 @@ public final class PlaybackCoreController {
         if debugRecorderMode == .enabled {
             debugRecorder = PlaybackDebugRecorder(session: session, platform: platformName)
         }
-        session.debugStore.recordPlatform(
-            platformName,
-            hardwareDisplayFacts: hardwareDisplayFactAvailability
-        )
+        session.debugStore.recordPlatform(platformName, hardwareDisplayFacts: hardwareDisplayFactAvailability)
         bindCallbacks(to: session)
         onSessionChange?(session)
 
-        session.debugStore.emit(
-            mediaSessionID: sessionID,
-            node: .sourceAcquisition,
-            kind: "source.acquired",
-            outcome: .succeeded,
-            details: [
-                "source": source.privacySafeSummary,
-                "provenance": provenance
-            ]
-        )
-        session.debugStore.emit(
-            mediaSessionID: sessionID,
-            node: .mediaSessionBinding,
-            kind: "open.admitted",
-            outcome: .succeeded
-        )
+        session.emit(.sourceAcquisition, "source.acquired", ["source": source.privacySafeSummary, "provenance": provenance])
+        session.emit(.mediaSessionBinding, "open.admitted")
         do {
             try await session.prepare(
                 url: url,
@@ -228,9 +178,7 @@ public final class PlaybackCoreController {
                 provenance: provenance,
                 accessRequirement: accessRequirement
             )
-            guard activeSession === session else {
-                throw PlaybackControlError.openTerminatedByCleanup
-            }
+            guard activeSession === session else { throw PlaybackControlError.openTerminatedByCleanup }
             selectedStereoLayout = initialStereoLayout
             selectedProjectionOverride = initialProjectionOverride
             selectedDynamicRangeOverride = initialDynamicRangeOverride
@@ -250,93 +198,43 @@ public final class PlaybackCoreController {
         }
     }
 
-    public func start() throws {
+    private func requireSessionNotSeeking() throws -> SampleBufferPlaybackSession {
         guard let activeSession else { throw PlaybackControlError.noActiveMediaSession }
         try rejectIfSeekIsInProgress()
-        try activeSession.start()
+        return activeSession
     }
+
+    public func start() throws { try requireSessionNotSeeking().start() }
+    public func play() throws { try requireSessionNotSeeking().play() }
+    public func playWithExternallyManagedFirstVideoFrameDeadline() throws { try requireSessionNotSeeking().play(armingFirstVideoFrameDeadline: false) }
+    public func pause() throws { try requireSessionNotSeeking().pause() }
+    public func setRate(_ rate: Float) throws { try requireSessionNotSeeking().setRate(rate) }
+    public func setVolume(_ volume: Float) throws { try requireSessionNotSeeking().setVolume(volume) }
+    public func setMuted(_ muted: Bool) throws { try requireSessionNotSeeking().setMuted(muted) }
+    public func hush() { activeSession?.hush() }
 
     public func presentationDidAttach(session: SampleBufferPlaybackSession) throws {
-        guard activeSession === session else {
-            throw PlaybackControlError.openTerminatedByCleanup
-        }
+        guard activeSession === session else { throw PlaybackControlError.openTerminatedByCleanup }
         let snapshot = session.debugSnapshot()
-        guard snapshot.realityKitBinding?.active == true,
-              snapshot.presentationBinding?.entityAttached == true else {
+        guard snapshot.realityKitBinding?.active == true, snapshot.presentationBinding?.entityAttached == true else {
             throw PlaybackControlError.presentationNotAttached
         }
-        if status == .loading {
-            setStatus(.ready)
-        }
+        if status == .loading { setStatus(.ready) }
     }
 
-    public func audioOnlyPresentationDidBecomeReady(
-        session: SampleBufferPlaybackSession
-    ) throws {
-        guard activeSession === session else {
-            throw PlaybackControlError.openTerminatedByCleanup
-        }
-        guard session.mediaKind == .audioOnly else {
-            throw PlaybackControlError.presentationNotAttached
-        }
-        if status == .loading {
-            setStatus(.ready)
-        }
-    }
-
-    public func play() throws {
-        guard let activeSession else { throw PlaybackControlError.noActiveMediaSession }
-        try rejectIfSeekIsInProgress()
-        try activeSession.play()
-    }
-
-    public func playWithExternallyManagedFirstVideoFrameDeadline() throws {
-        guard let activeSession else { throw PlaybackControlError.noActiveMediaSession }
-        try rejectIfSeekIsInProgress()
-        try activeSession.play(armingFirstVideoFrameDeadline: false)
+    public func audioOnlyPresentationDidBecomeReady(session: SampleBufferPlaybackSession) throws {
+        guard activeSession === session else { throw PlaybackControlError.openTerminatedByCleanup }
+        guard session.mediaKind == .audioOnly else { throw PlaybackControlError.presentationNotAttached }
+        if status == .loading { setStatus(.ready) }
     }
 
     public func waitUntilTimelineReadyForControl() async throws {
-        guard let expectedSession = activeSession else {
-            throw PlaybackControlError.noActiveMediaSession
-        }
+        guard let expectedSession = activeSession else { throw PlaybackControlError.noActiveMediaSession }
         while expectedSession.debugSnapshot().rendererState?.timelineConfigured != true {
-            guard activeSession === expectedSession else {
-                throw PlaybackControlError.openTerminatedByCleanup
-            }
-            if case .failed = status {
-                throw PlaybackControlError.timelineNotReady
-            }
+            guard activeSession === expectedSession else { throw PlaybackControlError.openTerminatedByCleanup }
+            if case .failed = status { throw PlaybackControlError.timelineNotReady }
             try await Task.sleep(for: .milliseconds(25))
         }
-    }
-
-    public func pause() throws {
-        guard let activeSession else { throw PlaybackControlError.noActiveMediaSession }
-        try rejectIfSeekIsInProgress()
-        try activeSession.pause()
-    }
-
-    public func setRate(_ rate: Float) throws {
-        guard let activeSession else { throw PlaybackControlError.noActiveMediaSession }
-        try rejectIfSeekIsInProgress()
-        try activeSession.setRate(rate)
-    }
-
-    public func setVolume(_ volume: Float) throws {
-        guard let activeSession else { throw PlaybackControlError.noActiveMediaSession }
-        try rejectIfSeekIsInProgress()
-        try activeSession.setVolume(volume)
-    }
-
-    public func setMuted(_ muted: Bool) throws {
-        guard let activeSession else { throw PlaybackControlError.noActiveMediaSession }
-        try rejectIfSeekIsInProgress()
-        activeSession.setMuted(muted)
-    }
-
-    public func hush() {
-        activeSession?.hush()
     }
 
     public func clearDisplayedVideoImage(forMediaSessionID mediaSessionID: String) async {
@@ -347,9 +245,7 @@ public final class PlaybackCoreController {
     public func suspendVideoSampleDelivery(flushingRenderer: Bool = false) async throws {
         guard let activeSession else { throw PlaybackControlError.noActiveMediaSession }
         await activeSession.suspendVideoSampleDelivery(flushingRenderer: flushingRenderer)
-        guard self.activeSession === activeSession else {
-            throw PlaybackControlError.openTerminatedByCleanup
-        }
+        guard self.activeSession === activeSession else { throw PlaybackControlError.openTerminatedByCleanup }
     }
 
     public func resumeVideoSampleDelivery() throws {
@@ -360,9 +256,7 @@ public final class PlaybackCoreController {
     public func replaceVideoRendererGraph() async throws -> AVSampleBufferVideoRenderer {
         guard let activeSession else { throw PlaybackControlError.noActiveMediaSession }
         let replacement = try await activeSession.replaceVideoRendererGraph()
-        guard self.activeSession === activeSession else {
-            throw PlaybackControlError.openTerminatedByCleanup
-        }
+        guard self.activeSession === activeSession else { throw PlaybackControlError.openTerminatedByCleanup }
         return replacement
     }
 
@@ -379,46 +273,28 @@ public final class PlaybackCoreController {
         do {
             try await seek(to: time, after: behavior)
         } catch {
-            if self.activeSession === activeSession {
-                activeSession.startVideoDelivery()
-            }
+            if self.activeSession === activeSession { activeSession.startVideoDelivery() }
             throw error
         }
     }
 
-    public func restartVideoSampleDelivery(
-        preserving continuity: PlaybackEndedContinuity
-    ) async throws {
+    public func restartVideoSampleDelivery(preserving continuity: PlaybackEndedContinuity) async throws {
         guard let activeSession else { throw PlaybackControlError.noActiveMediaSession }
         activeSession.allowVideoSampleDeliveryRestart()
         do {
-            try await seek(
-                to: continuity.finalVideoPresentationTime,
-                after: .pause,
-                removingDisplayedImage: false,
-                requiresAudioTarget: false
-            )
-            guard self.activeSession === activeSession else {
-                throw PlaybackControlError.openTerminatedByCleanup
-            }
+            try await seek(to: continuity.finalVideoPresentationTime, after: .pause, removingDisplayedImage: false, requiresAudioTarget: false)
+            guard self.activeSession === activeSession else { throw PlaybackControlError.openTerminatedByCleanup }
             activeSession.restoreEndedPresentation(continuity)
-            _ = mediaSlot.updateLifecycle(
-                .ended,
-                mediaSessionID: activeSession.traceID
-            )
+            _ = mediaSlot.updateLifecycle(.ended, mediaSessionID: activeSession.traceID)
             diagnostics.currentSeconds = continuity.logicalPosition.seconds
             setStatus(.ended(PlaybackEndReceipt(restoring: continuity)))
         } catch {
-            if self.activeSession === activeSession {
-                activeSession.startVideoDelivery()
-            }
+            if self.activeSession === activeSession { activeSession.startVideoDelivery() }
             throw error
         }
     }
 
-    public func playAndVerifyRendererGraphContinuity(
-        timeout: Duration = .seconds(3)
-    ) async throws -> RendererGraphPlaybackContinuity {
+    public func playAndVerifyRendererGraphContinuity(timeout: Duration = .seconds(3)) async throws -> RendererGraphPlaybackContinuity {
         guard let activeSession else { throw PlaybackControlError.noActiveMediaSession }
         var recoveredRenderer = false
         if activeSession.needsVideoRendererRecovery {
@@ -427,19 +303,13 @@ public final class PlaybackCoreController {
         }
         var baseline = activeSession.rendererGraphPlaybackObservation()
         try play()
-        if recoveredRenderer {
-            activeSession.emitRendererRecoveryState("afterPlay")
-        }
-        guard self.activeSession === activeSession else {
-            throw PlaybackControlError.openTerminatedByCleanup
-        }
+        if recoveredRenderer { activeSession.emitRendererRecoveryState("afterPlay") }
+        guard self.activeSession === activeSession else { throw PlaybackControlError.openTerminatedByCleanup }
 
         let clock = ContinuousClock()
         let deadline = clock.now.advanced(by: timeout)
         while clock.now < deadline {
-            guard self.activeSession === activeSession else {
-                throw PlaybackControlError.openTerminatedByCleanup
-            }
+            guard self.activeSession === activeSession else { throw PlaybackControlError.openTerminatedByCleanup }
             if activeSession.needsVideoRendererRecovery {
                 guard !recoveredRenderer else { throw PlaybackControlError.timelineNotReady }
                 try await recoverVideoRendererForResume(activeSession)
@@ -466,44 +336,18 @@ public final class PlaybackCoreController {
 
     private func recoverVideoRendererForResume(_ session: SampleBufferPlaybackSession) async throws {
         let position = session.currentTime()
-        session.debugStore.emit(
-            mediaSessionID: session.traceID,
-            kind: "videoRenderer.resumeRecovery.started",
-            outcome: .succeeded,
-            details: ["positionSeconds": String(position.seconds)]
-        )
+        session.emit("videoRenderer.resumeRecovery.started", ["positionSeconds": String(position.seconds)])
         try await session.prepareForRendererRecovery()
-        try await seek(
-            to: position, after: .pause,
-            removingDisplayedImage: false, requiresAudioTarget: true
-        )
-        guard activeSession === session else {
-            throw PlaybackControlError.openTerminatedByCleanup
-        }
-        guard !session.needsVideoRendererRecovery else {
-            throw PlaybackControlError.timelineNotReady
-        }
-        session.debugStore.emit(
-            mediaSessionID: session.traceID,
-            kind: "videoRenderer.resumeRecovery.completed",
-            outcome: .succeeded,
-            details: ["positionSeconds": String(position.seconds)]
-        )
+        try await seek(to: position, after: .pause, removingDisplayedImage: false, requiresAudioTarget: true)
+        guard activeSession === session else { throw PlaybackControlError.openTerminatedByCleanup }
+        guard !session.needsVideoRendererRecovery else { throw PlaybackControlError.timelineNotReady }
+        session.emit("videoRenderer.resumeRecovery.completed", ["positionSeconds": String(position.seconds)])
     }
 
-    /// Best effort, run while the app is back in the foreground and nothing is
-    /// playing yet, so a later tap on play does not pay for stopping the reader.
-    /// The reopen itself is left to the play path, which can tell the user when
-    /// the source has died.
     public func prepareVideoRendererForResume() async {
         guard let activeSession, activeSession.needsVideoRendererRecovery else { return }
         try? await activeSession.prepareForRendererRecovery()
-        activeSession.debugStore.emit(
-            mediaSessionID: activeSession.traceID,
-            kind: "videoRenderer.foregroundStop",
-            outcome: .succeeded,
-            details: ["positionSeconds": String(activeSession.currentTime().seconds)]
-        )
+        activeSession.emit("videoRenderer.foregroundStop", ["positionSeconds": String(activeSession.currentTime().seconds)])
     }
 
     @discardableResult
@@ -532,173 +376,81 @@ public final class PlaybackCoreController {
         projection: VideoProjectionOverride?,
         dynamicRange: VideoDynamicRangeOverride? = nil
     ) async throws -> UInt64 {
-        guard let session = activeSession else {
-            throw PlaybackControlError.noActiveMediaSession
-        }
-        try rejectIfSeekIsInProgress()
-        if activeFormatOverrideTask != nil {
-            throw PlaybackControlError.operationInProgress(.setFormatOverrides)
-        }
-        formatOverrideGeneration &+= 1
-        let generation = formatOverrideGeneration
-        let task = Task {
-            try await session.setFormatOverrides(
-                stereoLayout: stereoLayout,
-                projection: projection,
-                dynamicRange: dynamicRange
-            )
-        }
-        activeFormatOverrideTask = task
-        do {
-            let revision = try await task.value
-            guard formatOverrideGeneration == generation else {
-                throw PlaybackControlError.openTerminatedByCleanup
+        try await runFormatOverride(
+            operation: .setFormatOverrides,
+            apply: { try await $0.setFormatOverrides(stereoLayout: stereoLayout, projection: projection, dynamicRange: dynamicRange) },
+            commit: {
+                self.selectedStereoLayout = stereoLayout
+                self.selectedProjectionOverride = projection
+                self.selectedDynamicRangeOverride = dynamicRange
             }
-            activeFormatOverrideTask = nil
-            guard activeSession === session else {
-                throw PlaybackControlError.openTerminatedByCleanup
-            }
-            selectedStereoLayout = stereoLayout
-            selectedProjectionOverride = projection
-            selectedDynamicRangeOverride = dynamicRange
-            return revision
-        } catch {
-            if formatOverrideGeneration == generation {
-                activeFormatOverrideTask = nil
-            }
-            throw error
-        }
+        )
     }
 
-    private func updateProjectionOverride(
-        _ projection: VideoProjectionOverride?
+    private func updateProjectionOverride(_ projection: VideoProjectionOverride?) async throws -> UInt64 {
+        try await runFormatOverride(
+            operation: .setProjection,
+            apply: { session in
+                if let projection { return try await session.setProjectionOverride(projection) }
+                return try await session.clearProjectionOverride()
+            },
+            commit: { self.selectedProjectionOverride = projection }
+        )
+    }
+
+    private func updateStereoLayout(_ layout: VideoStereoLayout?) async throws -> UInt64 {
+        try await runFormatOverride(
+            operation: .setStereoLayout,
+            apply: { session in
+                if let layout { return try await session.setStereoLayout(layout) }
+                return try await session.clearStereoLayoutOverride()
+            },
+            commit: { self.selectedStereoLayout = layout }
+        )
+    }
+
+    private func runFormatOverride(
+        operation: PlaybackOperationKind,
+        apply: @escaping @Sendable (SampleBufferPlaybackSession) async throws -> UInt64,
+        commit: () -> Void
     ) async throws -> UInt64 {
-        guard let session = activeSession else {
-            throw PlaybackControlError.noActiveMediaSession
-        }
-        try rejectIfSeekIsInProgress()
-        if activeFormatOverrideTask != nil {
-            throw PlaybackControlError.operationInProgress(.setProjection)
-        }
+        guard let session = activeSession else { throw PlaybackControlError.noActiveMediaSession }
+        if activeSeekTask != nil { throw PlaybackControlError.operationInProgress(.seek) }
+        if activeFormatOverrideTask != nil { throw PlaybackControlError.operationInProgress(operation) }
         formatOverrideGeneration &+= 1
         let generation = formatOverrideGeneration
-        let task = Task {
-            if let projection {
-                return try await session.setProjectionOverride(projection)
-            }
-            return try await session.clearProjectionOverride()
-        }
+        let task = Task { try await apply(session) }
         activeFormatOverrideTask = task
         do {
             let revision = try await task.value
-            guard formatOverrideGeneration == generation else {
-                throw PlaybackControlError.openTerminatedByCleanup
-            }
+            guard formatOverrideGeneration == generation else { throw PlaybackControlError.openTerminatedByCleanup }
             activeFormatOverrideTask = nil
-            guard activeSession === session else {
-                throw PlaybackControlError.openTerminatedByCleanup
-            }
-            selectedProjectionOverride = projection
+            guard activeSession === session else { throw PlaybackControlError.openTerminatedByCleanup }
+            commit()
             return revision
         } catch {
-            if formatOverrideGeneration == generation {
-                activeFormatOverrideTask = nil
-            }
+            if formatOverrideGeneration == generation { activeFormatOverrideTask = nil }
             throw error
         }
     }
 
-    private func updateStereoLayout(
-        _ layout: VideoStereoLayout?
-    ) async throws -> UInt64 {
-        guard let session = activeSession else {
-            throw PlaybackControlError.noActiveMediaSession
-        }
-        try rejectIfSeekIsInProgress()
-        if activeFormatOverrideTask != nil {
-            throw PlaybackControlError.operationInProgress(.setStereoLayout)
-        }
-        formatOverrideGeneration &+= 1
-        let generation = formatOverrideGeneration
-        let task = Task {
-            if let layout {
-                return try await session.setStereoLayout(layout)
-            }
-            return try await session.clearStereoLayoutOverride()
-        }
-        activeFormatOverrideTask = task
-        do {
-            let revision = try await task.value
-            guard formatOverrideGeneration == generation else {
-                throw PlaybackControlError.openTerminatedByCleanup
-            }
-            activeFormatOverrideTask = nil
-            guard activeSession === session else {
-                throw PlaybackControlError.openTerminatedByCleanup
-            }
-            selectedStereoLayout = layout
-            return revision
-        } catch {
-            if formatOverrideGeneration == generation {
-                activeFormatOverrideTask = nil
-            }
-            throw error
-        }
-    }
+    public var availableAudioTracks: [PlaybackAudioTrack] { activeSession?.availableAudioTracks ?? [] }
+    public func selectAudioTrack(streamIndex: Int) async throws { try await requireSessionNotSeeking().selectAudioTrack(streamIndex: streamIndex) }
+    public var availableSubtitleTracks: [PlaybackSubtitleTrack] { activeSession?.availableSubtitleTracks ?? [] }
+    public var selectedSubtitleTrackID: PlaybackSubtitleTrack.ID? { activeSession?.selectedSubtitleTrackID }
+    public var liveTechnicalSessionCount: Int { (activeSession == nil ? 0 : 1) + replacementRetirementTasks.count }
+    public var retiringTechnicalSessionCount: Int { replacementRetirementTasks.count }
+    public var activeSubtitleCues: [PlaybackSubtitleCue] { activeSession?.activeSubtitleCues ?? [] }
+    public var activeSubtitleFrame: PlaybackSubtitleFrame? { activeSession?.activeSubtitleFrame }
 
-    public var availableAudioTracks: [PlaybackAudioTrack] {
-        activeSession?.availableAudioTracks ?? []
-    }
-
-    public func selectAudioTrack(streamIndex: Int) async throws {
-        guard let activeSession else { throw PlaybackControlError.noActiveMediaSession }
-        try rejectIfSeekIsInProgress()
-        try await activeSession.selectAudioTrack(streamIndex: streamIndex)
-    }
-
-    public var availableSubtitleTracks: [PlaybackSubtitleTrack] {
-        activeSession?.availableSubtitleTracks ?? []
-    }
-
-    public var selectedSubtitleTrackID: PlaybackSubtitleTrack.ID? {
-        activeSession?.selectedSubtitleTrackID
-    }
-
-    public var liveTechnicalSessionCount: Int {
-        (activeSession == nil ? 0 : 1) + replacementRetirementTasks.count
-    }
-
-    public var retiringTechnicalSessionCount: Int {
-        replacementRetirementTasks.count
-    }
-
-    public var activeSubtitleCues: [PlaybackSubtitleCue] {
-        activeSession?.activeSubtitleCues ?? []
-    }
-
-    public var activeSubtitleFrame: PlaybackSubtitleFrame? {
-        activeSession?.activeSubtitleFrame
-    }
-
-    public func addExternalSubtitleSource(
-        _ source: PlaybackExternalSubtitleSource
-    ) async throws -> [PlaybackSubtitleTrack] {
-        guard let session = activeSession else {
-            throw PlaybackControlError.noActiveMediaSession
-        }
-        try rejectIfSeekIsInProgress()
+    public func addExternalSubtitleSource(_ source: PlaybackExternalSubtitleSource) async throws -> [PlaybackSubtitleTrack] {
+        let session = try requireSessionNotSeeking()
         let tracks = try await session.addExternalSubtitleSource(source)
-        guard activeSession === session else {
-            throw PlaybackControlError.openTerminatedByCleanup
-        }
+        guard activeSession === session else { throw PlaybackControlError.openTerminatedByCleanup }
         return tracks
     }
 
-    public func removeExternalSubtitleSource(id sourceID: String) async throws {
-        guard let session = activeSession else {
-            throw PlaybackControlError.noActiveMediaSession
-        }
-        try rejectIfSeekIsInProgress()
+    private func cancelSubtitleSelectionTaskAndValidate(_ session: SampleBufferPlaybackSession) async throws -> UInt64 {
         subtitleSelectionGeneration &+= 1
         let generation = subtitleSelectionGeneration
         if let activeSubtitleSelectionTask {
@@ -706,55 +458,34 @@ public final class PlaybackCoreController {
             _ = try? await activeSubtitleSelectionTask.value
             self.activeSubtitleSelectionTask = nil
         }
-        guard subtitleSelectionGeneration == generation,
-              activeSession === session else {
+        guard subtitleSelectionGeneration == generation, activeSession === session else {
             throw PlaybackControlError.openTerminatedByCleanup
         }
+        return generation
+    }
+
+    public func removeExternalSubtitleSource(id sourceID: String) async throws {
+        let session = try requireSessionNotSeeking()
+        _ = try await cancelSubtitleSelectionTaskAndValidate(session)
         try session.removeExternalSubtitleSource(id: sourceID)
     }
 
     public func selectSubtitleTrack(id: PlaybackSubtitleTrack.ID?) async throws {
-        guard let session = activeSession else {
-            throw PlaybackControlError.noActiveMediaSession
-        }
-        try rejectIfSeekIsInProgress()
-        subtitleSelectionGeneration &+= 1
-        let generation = subtitleSelectionGeneration
-        if let activeSubtitleSelectionTask {
-            activeSubtitleSelectionTask.cancel()
-            _ = try? await activeSubtitleSelectionTask.value
-        }
-        guard subtitleSelectionGeneration == generation,
-              activeSession === session else {
-            throw PlaybackControlError.openTerminatedByCleanup
-        }
-        let task = Task {
-            try await session.selectSubtitleTrack(id: id)
-        }
+        let session = try requireSessionNotSeeking()
+        let generation = try await cancelSubtitleSelectionTaskAndValidate(session)
+        let task = Task { try await session.selectSubtitleTrack(id: id) }
         activeSubtitleSelectionTask = task
         do {
             try await task.value
-            if subtitleSelectionGeneration == generation {
-                activeSubtitleSelectionTask = nil
-            }
+            if subtitleSelectionGeneration == generation { activeSubtitleSelectionTask = nil }
         } catch {
-            if subtitleSelectionGeneration == generation {
-                activeSubtitleSelectionTask = nil
-            }
+            if subtitleSelectionGeneration == generation { activeSubtitleSelectionTask = nil }
             throw error
         }
     }
 
-    public func seek(
-        to time: CMTime,
-        after behavior: PlaybackAfterSeekBehavior = .preserveCurrentPauseState
-    ) async throws {
-        try await seek(
-            to: time,
-            after: behavior,
-            removingDisplayedImage: true,
-            requiresAudioTarget: true
-        )
+    public func seek(to time: CMTime, after behavior: PlaybackAfterSeekBehavior = .preserveCurrentPauseState) async throws {
+        try await seek(to: time, after: behavior, removingDisplayedImage: true, requiresAudioTarget: true)
     }
 
     private func seek(
@@ -763,12 +494,8 @@ public final class PlaybackCoreController {
         removingDisplayedImage: Bool,
         requiresAudioTarget: Bool
     ) async throws {
-        guard let session = activeSession else {
-            throw PlaybackControlError.noActiveMediaSession
-        }
-        if activeFormatOverrideTask != nil {
-            throw PlaybackControlError.operationInProgress(.setFormatOverrides)
-        }
+        guard let session = activeSession else { throw PlaybackControlError.noActiveMediaSession }
+        if activeFormatOverrideTask != nil { throw PlaybackControlError.operationInProgress(.setFormatOverrides) }
         subtitleSelectionGeneration &+= 1
         if let activeSubtitleSelectionTask {
             activeSubtitleSelectionTask.cancel()
@@ -784,12 +511,9 @@ public final class PlaybackCoreController {
             _ = try? await activeSeekTask.value
         }
         guard seekGeneration == generation else {
-            let target = time.seconds.isFinite ? time.seconds : 0
-            throw PlaybackControlError.seekSuperseded(target)
+            throw PlaybackControlError.seekSuperseded(time.seconds.isFinite ? time.seconds : 0)
         }
-        guard activeSession === session else {
-            throw PlaybackControlError.noActiveMediaSession
-        }
+        guard activeSession === session else { throw PlaybackControlError.noActiveMediaSession }
         let paused = behavior.resolvesStartsPaused(for: status)
         let task = Task {
             try await session.seek(
@@ -824,37 +548,20 @@ public final class PlaybackCoreController {
         }
     }
 
-    public func seek(
-        by offset: CMTime,
-        after behavior: PlaybackAfterSeekBehavior = .preserveCurrentPauseState
-    ) async throws {
-        guard let session = activeSession else {
-            throw PlaybackControlError.noActiveMediaSession
-        }
+    public func seek(by offset: CMTime, after behavior: PlaybackAfterSeekBehavior = .preserveCurrentPauseState) async throws {
+        guard let session = activeSession else { throw PlaybackControlError.noActiveMediaSession }
         let base = latestRequestedSeekTime ?? session.currentTime()
-        let target = CMTime(
-            seconds: base.seconds + offset.seconds,
-            preferredTimescale: max(base.timescale, 600)
-        )
-        try await seek(to: target, after: behavior)
+        try await seek(to: CMTime(seconds: base.seconds + offset.seconds, preferredTimescale: max(base.timescale, 600)), after: behavior)
     }
 
     @discardableResult
     public func stepFrames(by delta: Int) async throws -> CMTime {
-        guard let session = activeSession else {
-            throw PlaybackControlError.noActiveMediaSession
-        }
-        if activeFormatOverrideTask != nil {
-            throw PlaybackControlError.operationInProgress(.setFormatOverrides)
-        }
+        guard let session = activeSession else { throw PlaybackControlError.noActiveMediaSession }
+        if activeFormatOverrideTask != nil { throw PlaybackControlError.operationInProgress(.setFormatOverrides) }
         let base = latestRequestedSeekTime ?? session.currentTime()
         guard delta != 0 else { return base }
         let rate = session.diagnostics.nominalFrameRate
-        let frameSeconds = rate > 0 ? 1 / rate : 1.0 / 30
-        let target = CMTime(
-            seconds: base.seconds + Double(delta) * frameSeconds,
-            preferredTimescale: 60_000
-        )
+        let target = CMTime(seconds: base.seconds + Double(delta) * (rate > 0 ? 1 / rate : 1.0 / 30), preferredTimescale: 60_000)
         try await seek(to: target, after: .pause)
         return target
     }
@@ -866,34 +573,21 @@ public final class PlaybackCoreController {
 
     @available(*, deprecated, message: "Use seek(to:after:) with PlaybackAfterSeekBehavior.")
     public func seek(to time: CMTime, startsPaused: Bool?) async throws {
-        try await seek(to: time, after: Self.afterSeekBehavior(startsPaused: startsPaused))
+        try await seek(to: time, after: startsPaused == nil ? .preserveCurrentPauseState : (startsPaused == true ? .pause : .play))
     }
 
     @available(*, deprecated, message: "Use seek(by:after:) with PlaybackAfterSeekBehavior.")
     public func seek(by offset: CMTime, startsPaused: Bool?) async throws {
-        try await seek(by: offset, after: Self.afterSeekBehavior(startsPaused: startsPaused))
-    }
-
-    private static func afterSeekBehavior(
-        startsPaused: Bool?
-    ) -> PlaybackAfterSeekBehavior {
-        switch startsPaused {
-        case nil: .preserveCurrentPauseState
-        case false: .play
-        case true: .pause
-        }
+        try await seek(by: offset, after: startsPaused == nil ? .preserveCurrentPauseState : (startsPaused == true ? .pause : .play))
     }
 
     @discardableResult
     public func reopen() async throws -> SampleBufferPlaybackSession {
-        guard let url = selectedURL else {
-            throw PlaybackControlError.noActiveMediaSession
-        }
+        guard let url = selectedURL else { throw PlaybackControlError.noActiveMediaSession }
         let stereoLayout = selectedStereoLayout
         let projectionOverride = selectedProjectionOverride
         let dynamicRangeOverride = selectedDynamicRangeOverride
-        let accessRequirement = mediaSlot.current?.source.accessRequirement
-            ?? "appAdapterManaged"
+        let accessRequirement = mediaSlot.current?.source.accessRequirement ?? "appAdapterManaged"
         await closeAndWait(clearSource: false)
         return try await open(
             url,
@@ -907,14 +601,9 @@ public final class PlaybackCoreController {
         )
     }
 
-    public func close(clearSource: Bool = true) {
+    private func cancelInFlightTasks() {
         failedCleanupTask?.cancel()
         failedCleanupTask = nil
-        if clearSource {
-            selectedURL = nil
-            selectedAsset = nil
-            selectedSourceTransport = .localFile
-        }
         formatOverrideGeneration &+= 1
         activeFormatOverrideTask?.cancel()
         activeFormatOverrideTask = nil
@@ -924,6 +613,23 @@ public final class PlaybackCoreController {
         activeSubtitleSelectionTask?.cancel()
         activeSubtitleSelectionTask = nil
         latestRequestedSeekTime = nil
+    }
+
+    private func clearSelectedSource() {
+        selectedURL = nil
+        selectedAsset = nil
+        selectedSourceTransport = .localFile
+    }
+
+    private func resumePendingCleanupWaiters() {
+        let waiters = pendingCleanupWaiters
+        pendingCleanupWaiters.removeAll()
+        waiters.forEach { $0.resume() }
+    }
+
+    public func close(clearSource: Bool = true) {
+        if clearSource { clearSelectedSource() }
+        cancelInFlightTasks()
         guard let session = activeSession else {
             activeFailureContext = nil
             deliveryContinuity = nil
@@ -941,11 +647,7 @@ public final class PlaybackCoreController {
     public func closeAndWait(clearSource: Bool = true) async {
         failedCleanupTask?.cancel()
         failedCleanupTask = nil
-        if clearSource {
-            selectedURL = nil
-            selectedAsset = nil
-            selectedSourceTransport = .localFile
-        }
+        if clearSource { clearSelectedSource() }
         formatOverrideGeneration &+= 1
         subtitleSelectionGeneration &+= 1
         let closingFormatOverrideGeneration = formatOverrideGeneration
@@ -957,12 +659,7 @@ public final class PlaybackCoreController {
                 + " subtitleTask=\(activeSubtitleSelectionTask != nil)"
         )
         guard let session = activeSession else {
-            activeSeekTask?.cancel()
-            activeSeekTask = nil
-            activeFormatOverrideTask?.cancel()
-            activeFormatOverrideTask = nil
-            activeSubtitleSelectionTask?.cancel()
-            activeSubtitleSelectionTask = nil
+            cancelInFlightTasks()
             activeFailureContext = nil
             deliveryContinuity = nil
             setStatus(.idle)
@@ -981,9 +678,7 @@ public final class PlaybackCoreController {
         if let activeFormatOverrideTask {
             activeFormatOverrideTask.cancel()
             _ = try? await activeFormatOverrideTask.value
-            if formatOverrideGeneration == closingFormatOverrideGeneration {
-                self.activeFormatOverrideTask = nil
-            }
+            if formatOverrideGeneration == closingFormatOverrideGeneration { self.activeFormatOverrideTask = nil }
         }
         PlaybackTrace.event("controller.close.formatTaskSettled")
         if let activeSubtitleSelectionTask {
@@ -992,9 +687,7 @@ public final class PlaybackCoreController {
             self.activeSubtitleSelectionTask = nil
         }
         PlaybackTrace.event("controller.close.subtitleTaskSettled")
-        if activeSession === session {
-            beginPendingCleanup(for: session)
-        }
+        if activeSession === session { beginPendingCleanup(for: session) }
         await waitForPendingCleanup()
         PlaybackTrace.event("controller.close.cleanupSettled")
         await waitForReplacementRetirements()
@@ -1002,22 +695,9 @@ public final class PlaybackCoreController {
     }
 
     public func abandonActiveSession() {
-        failedCleanupTask?.cancel()
-        failedCleanupTask = nil
-        activeSeekTask?.cancel()
-        activeSeekTask = nil
-        formatOverrideGeneration &+= 1
-        activeFormatOverrideTask?.cancel()
-        activeFormatOverrideTask = nil
-        subtitleSelectionGeneration &+= 1
-        activeSubtitleSelectionTask?.cancel()
-        activeSubtitleSelectionTask = nil
-        latestRequestedSeekTime = nil
-        for retirement in replacementRetirementTasks.values {
-            retirement.cancel()
-        }
+        cancelInFlightTasks()
+        replacementRetirementTasks.values.forEach { $0.cancel() }
         replacementRetirementTasks.removeAll()
-
         let abandonedSession = activeSession
         abandonedSession?.interruptSourceReadsForClose()
         let recorder = debugRecorder
@@ -1029,11 +709,8 @@ public final class PlaybackCoreController {
             onDiagnosticsChange?(diagnostics)
             abandonedSession.close()
         }
-        let abandonedMediaSessionID = abandonedSession?.traceID
-            ?? pendingCleanupMediaSessionID
-        if let abandonedMediaSessionID {
-            _ = mediaSlot.release(mediaSessionID: abandonedMediaSessionID)
-        }
+        let abandonedMediaSessionID = abandonedSession?.traceID ?? pendingCleanupMediaSessionID
+        if let abandonedMediaSessionID { _ = mediaSlot.release(mediaSessionID: abandonedMediaSessionID) }
         cancelPendingCleanupDeadline()
         pendingCleanupRecorder = nil
         pendingCleanupMediaSessionID = nil
@@ -1041,37 +718,21 @@ public final class PlaybackCoreController {
         deliveryContinuity = nil
         setStatus(.idle)
         recorder?.stop()
-        let waiters = pendingCleanupWaiters
-        pendingCleanupWaiters.removeAll()
-        waiters.forEach { $0.resume() }
-        PlaybackTrace.event(
-            "controller.close.abandoned session=\(abandonedMediaSessionID ?? "none")"
-        )
+        resumePendingCleanupWaiters()
+        PlaybackTrace.event("controller.close.abandoned session=\(abandonedMediaSessionID ?? "none")")
     }
 
     @discardableResult
     public func retireActiveSessionForReplacement() -> Task<Void, Never>? {
-        failedCleanupTask?.cancel()
-        failedCleanupTask = nil
-        formatOverrideGeneration &+= 1
-        activeFormatOverrideTask?.cancel()
-        activeFormatOverrideTask = nil
-        activeSeekTask?.cancel()
-        activeSeekTask = nil
-        subtitleSelectionGeneration &+= 1
-        activeSubtitleSelectionTask?.cancel()
-        activeSubtitleSelectionTask = nil
-        latestRequestedSeekTime = nil
-
+        cancelInFlightTasks()
         guard let session = activeSession else { return nil }
-        let mediaSessionID = session.traceID
         let recorder = debugRecorder
         debugRecorder = nil
         activeSession = nil
         onSessionChange?(nil)
         diagnostics = PlaybackDiagnostics()
         onDiagnosticsChange?(diagnostics)
-        _ = mediaSlot.release(mediaSessionID: mediaSessionID)
+        _ = mediaSlot.release(mediaSessionID: session.traceID)
         activeFailureContext = nil
         deliveryContinuity = nil
         setStatus(.idle)
@@ -1090,31 +751,35 @@ public final class PlaybackCoreController {
     }
 
     #if DEBUG
-    public func debugEvidenceJSON() -> String? {
-        debugRecorder?.diagnosticEvidenceJSON()
-    }
+    public func debugEvidenceJSON() -> String? { debugRecorder?.diagnosticEvidenceJSON() }
     #endif
+
+    private func forwardFromSession<Value: Sendable>(
+        _ session: SampleBufferPlaybackSession,
+        staleKind: String?,
+        _ action: @escaping @MainActor (PlaybackCoreController, Value) -> Void
+    ) -> @Sendable (Value) -> Void {
+        { [weak self, weak session] value in
+            Task { @MainActor in
+                guard let self, let session else { return }
+                guard self.activeSession === session else {
+                    if let staleKind { self.recordStaleCallback(from: session, kind: staleKind) }
+                    return
+                }
+                action(self, value)
+            }
+        }
+    }
 
     private func bindCallbacks(to session: SampleBufferPlaybackSession) {
         session.onStatusChange = { [weak self, weak session] status in
             Task { @MainActor in
                 guard let self, let session else { return }
                 let lifecycle = Self.lifecycle(for: status)
+                if let lifecycle { _ = self.mediaSlot.updateLifecycle(lifecycle, mediaSessionID: session.traceID) }
                 guard self.activeSession === session else {
-                    if let lifecycle {
-                        _ = self.mediaSlot.updateLifecycle(
-                            lifecycle,
-                            mediaSessionID: session.traceID
-                        )
-                    }
                     self.recordStaleCallback(from: session, kind: "status")
                     return
-                }
-                if let lifecycle {
-                    _ = self.mediaSlot.updateLifecycle(
-                        lifecycle,
-                        mediaSessionID: session.traceID
-                    )
                 }
                 if case .failed = status {
                     self.activeFailureContext = session.activeFailureContext
@@ -1131,74 +796,21 @@ public final class PlaybackCoreController {
                 }
             }
         }
-        session.onDiagnosticsChange = { [weak self, weak session] diagnostics in
-            Task { @MainActor in
-                guard let self, let session else { return }
-                guard self.activeSession === session else {
-                    self.recordStaleCallback(from: session, kind: "diagnostics")
-                    return
-                }
-                self.diagnostics = diagnostics
-                self.onDiagnosticsChange?(diagnostics)
-            }
+        session.onDiagnosticsChange = forwardFromSession(session, staleKind: "diagnostics") {
+            $0.diagnostics = $1
+            $0.onDiagnosticsChange?($1)
         }
-        session.onDeliveryContinuityChange = { [weak self, weak session] observation in
-            Task { @MainActor in
-                guard let self, let session else { return }
-                guard self.activeSession === session else {
-                    self.recordStaleCallback(from: session, kind: "deliveryContinuity")
-                    return
-                }
-                self.deliveryContinuity = observation
-                self.onDeliveryContinuityChange?(observation)
-            }
+        session.onDeliveryContinuityChange = forwardFromSession(session, staleKind: "deliveryContinuity") {
+            $0.deliveryContinuity = $1
+            $0.onDeliveryContinuityChange?($1)
         }
-        session.onAcceptedVideoFormatRevisionChange = { [weak self, weak session] revision in
-            Task { @MainActor in
-                guard let self, let session else { return }
-                guard self.activeSession === session else {
-                    self.recordStaleCallback(from: session, kind: "videoFormatRevision")
-                    return
-                }
-                self.onAcceptedVideoFormatRevisionChange?(revision)
-            }
+        session.onAcceptedVideoFormatRevisionChange = forwardFromSession(session, staleKind: "videoFormatRevision") {
+            $0.onAcceptedVideoFormatRevisionChange?($1)
         }
-        session.onSubtitleCuesChange = { [weak self, weak session] cues in
-            Task { @MainActor in
-                guard let self, let session else { return }
-                guard self.activeSession === session else {
-                    self.recordStaleCallback(from: session, kind: "subtitleCues")
-                    return
-                }
-                self.onSubtitleCuesChange?(cues)
-            }
-        }
-        session.onSubtitleFrameChange = { [weak self, weak session] frame in
-            Task { @MainActor in
-                guard let self, let session else { return }
-                guard self.activeSession === session else {
-                    self.recordStaleCallback(from: session, kind: "subtitleFrame")
-                    return
-                }
-                self.onSubtitleFrameChange?(frame)
-            }
-        }
-        session.onAudioTrackSwitchRebuild = { [weak self, weak session] phase in
-            Task { @MainActor in
-                guard let self, let session else { return }
-                guard self.activeSession === session else {
-                    self.recordStaleCallback(from: session, kind: "audioTrackSwitchRebuild")
-                    return
-                }
-                self.onAudioTrackSwitchRebuild?(phase)
-            }
-        }
-        session.onAudioSpectrumFrameChange = { [weak self, weak session] frame in
-            Task { @MainActor in
-                guard let self, let session, self.activeSession === session else { return }
-                self.onAudioSpectrumFrameChange?(frame)
-            }
-        }
+        session.onSubtitleCuesChange = forwardFromSession(session, staleKind: "subtitleCues") { $0.onSubtitleCuesChange?($1) }
+        session.onSubtitleFrameChange = forwardFromSession(session, staleKind: "subtitleFrame") { $0.onSubtitleFrameChange?($1) }
+        session.onAudioTrackSwitchRebuild = forwardFromSession(session, staleKind: "audioTrackSwitchRebuild") { $0.onAudioTrackSwitchRebuild?($1) }
+        session.onAudioSpectrumFrameChange = forwardFromSession(session, staleKind: nil) { $0.onAudioSpectrumFrameChange?($1) }
     }
 
     private func setStatus(_ status: PlaybackStatus) {
@@ -1207,18 +819,11 @@ public final class PlaybackCoreController {
     }
 
     private func rejectIfSeekIsInProgress() throws {
-        if activeSeekTask != nil {
-            throw PlaybackControlError.operationInProgress(.seek)
-        }
-        if activeFormatOverrideTask != nil {
-            throw PlaybackControlError.operationInProgress(.setFormatOverrides)
-        }
+        if activeSeekTask != nil { throw PlaybackControlError.operationInProgress(.seek) }
+        if activeFormatOverrideTask != nil { throw PlaybackControlError.operationInProgress(.setFormatOverrides) }
     }
 
-    private func beginPendingCleanup(
-        for session: SampleBufferPlaybackSession,
-        statusWhileClosing: PlaybackStatus = .idle
-    ) {
+    private func beginPendingCleanup(for session: SampleBufferPlaybackSession, statusWhileClosing: PlaybackStatus = .idle) {
         let mediaSessionID = session.traceID
         let recorder = debugRecorder
         pendingCleanupMediaSessionID = mediaSessionID
@@ -1231,15 +836,11 @@ public final class PlaybackCoreController {
         if case .failed = statusWhileClosing {
             diagnostics.currentSeconds = lastPosition
             diagnostics.durationSeconds = lastDuration
+        } else {
+            activeFailureContext = nil
         }
         onDiagnosticsChange?(diagnostics)
         deliveryContinuity = nil
-        switch statusWhileClosing {
-        case .failed:
-            break
-        default:
-            activeFailureContext = nil
-        }
         setStatus(statusWhileClosing)
         pendingCleanupRecorder = recorder
         armPendingCleanupDeadline(mediaSessionID: mediaSessionID)
@@ -1249,10 +850,7 @@ public final class PlaybackCoreController {
                     recorder?.stop()
                     return
                 }
-                self.finishPendingCleanup(
-                    mediaSessionID: mediaSessionID,
-                    recorder: recorder
-                )
+                self.finishPendingCleanup(mediaSessionID: mediaSessionID, recorder: recorder)
             }
         }
     }
@@ -1283,19 +881,11 @@ public final class PlaybackCoreController {
         _ = mediaSlot.release(mediaSessionID: mediaSessionID)
         pendingCleanupAbandonmentCount += 1
         recorder?.stop()
-        let waiters = pendingCleanupWaiters
-        pendingCleanupWaiters.removeAll()
-        waiters.forEach { $0.resume() }
-        PlaybackTrace.event(
-            "controller.cleanup.abandonedAfterDeadline session=\(mediaSessionID)"
-                + " deadline=\(pendingCleanupDeadline)"
-        )
+        resumePendingCleanupWaiters()
+        PlaybackTrace.event("controller.cleanup.abandonedAfterDeadline session=\(mediaSessionID) deadline=\(pendingCleanupDeadline)")
     }
 
-    private func finishPendingCleanup(
-        mediaSessionID: String,
-        recorder: PlaybackDebugRecorder?
-    ) {
+    private func finishPendingCleanup(mediaSessionID: String, recorder: PlaybackDebugRecorder?) {
         guard pendingCleanupMediaSessionID == mediaSessionID else {
             recorder?.stop()
             return
@@ -1305,29 +895,19 @@ public final class PlaybackCoreController {
         _ = mediaSlot.release(mediaSessionID: mediaSessionID)
         pendingCleanupMediaSessionID = nil
         recorder?.stop()
-        let waiters = pendingCleanupWaiters
-        pendingCleanupWaiters.removeAll()
-        waiters.forEach { $0.resume() }
+        resumePendingCleanupWaiters()
     }
 
     private func waitForPendingCleanup() async {
         guard pendingCleanupMediaSessionID != nil else { return }
-        await withCheckedContinuation { continuation in
-            pendingCleanupWaiters.append(continuation)
-        }
+        await withCheckedContinuation { pendingCleanupWaiters.append($0) }
     }
 
     private func waitForReplacementRetirements() async {
-        let retirements = Array(replacementRetirementTasks.values)
-        for retirement in retirements {
-            await retirement.value
-        }
+        for retirement in Array(replacementRetirementTasks.values) { await retirement.value }
     }
 
-    private func releaseFailedSession(
-        _ session: SampleBufferPlaybackSession,
-        message: String
-    ) async {
+    private func releaseFailedSession(_ session: SampleBufferPlaybackSession, message: String) async {
         if let activeSeekTask {
             activeSeekTask.cancel()
             _ = try? await activeSeekTask.value
@@ -1338,34 +918,21 @@ public final class PlaybackCoreController {
         if let activeFormatOverrideTask {
             activeFormatOverrideTask.cancel()
             _ = try? await activeFormatOverrideTask.value
-            if formatOverrideGeneration == closingFormatOverrideGeneration {
-                self.activeFormatOverrideTask = nil
-            }
+            if formatOverrideGeneration == closingFormatOverrideGeneration { self.activeFormatOverrideTask = nil }
         }
         guard activeSession === session else { return }
         failedCleanupTask = nil
-        beginPendingCleanup(
-            for: session,
-            statusWhileClosing: .failed(message)
-        )
+        beginPendingCleanup(for: session, statusWhileClosing: .failed(message))
         await waitForPendingCleanup()
     }
 
-    private func recordStaleCallback(
-        from session: SampleBufferPlaybackSession,
-        kind: String
-    ) {
+    private func recordStaleCallback(from session: SampleBufferPlaybackSession, kind: String) {
         guard let activeSession else { return }
         activeSession.debugStore.recordStaleRejection()
-        activeSession.debugStore.emit(
-            mediaSessionID: activeSession.traceID,
-            kind: "callback.rejectedAsStale",
-            outcome: .terminatedByCleanup,
-            details: [
-                "callbackKind": kind,
-                "staleMediaSessionID": session.traceID
-            ]
-        )
+        activeSession.emit("callback.rejectedAsStale", outcome: .terminatedByCleanup, [
+            "callbackKind": kind,
+            "staleMediaSessionID": session.traceID
+        ])
     }
 
     private static func lifecycle(for status: PlaybackStatus) -> PlaybackLifecycle? {
@@ -1416,36 +983,21 @@ public enum PlaybackControlError: LocalizedError, Sendable {
 
     public var errorDescription: String? {
         switch self {
-        case .noActiveMediaSession:
-            "There is no active media session."
-        case .openRejected(let rejection):
-            "Open was rejected: \(rejection.reason)."
-        case .openTerminatedByCleanup:
-            "Open was terminated by cleanup."
-        case .presentationNotAttached:
-            "The renderer graph is not attached to the active presentation."
-        case .seekSuperseded(let seconds):
-            "Seek to \(seconds) seconds was superseded by a newer request."
-        case .invalidSeekTime(let seconds):
-            "The requested seek time \(seconds) is not finite."
-        case .timelineNotReady:
-            "The renderer timeline is not ready for this control request."
-        case .invalidRate(let rate):
-            "The requested playback rate \(rate) is invalid."
-        case .invalidVolume(let volume):
-            "The requested audio volume \(volume) is outside 0...1."
-        case .invalidAudioTrack(let streamIndex):
-            "Audio stream \(streamIndex) is not available in this source."
-        case .invalidSubtitleTrack(let trackID):
-            "Subtitle track \(trackID) is not available in this source."
-        case .externalSubtitleHasNoSupportedTracks(let displayName):
-            "\(displayName) does not contain a supported subtitle track."
-        case .unsupportedVideoCodec(let codecName):
-            "The video codec \(codecName) is unsupported."
-        case .operationInProgress(let kind):
-            "The \(kind.rawValue) operation is still in progress."
-        case .mediaSessionClosed:
-            "The media session is already closed."
+        case .noActiveMediaSession: "There is no active media session."
+        case .openRejected(let rejection): "Open was rejected: \(rejection.reason)."
+        case .openTerminatedByCleanup: "Open was terminated by cleanup."
+        case .presentationNotAttached: "The renderer graph is not attached to the active presentation."
+        case .seekSuperseded(let seconds): "Seek to \(seconds) seconds was superseded by a newer request."
+        case .invalidSeekTime(let seconds): "The requested seek time \(seconds) is not finite."
+        case .timelineNotReady: "The renderer timeline is not ready for this control request."
+        case .invalidRate(let rate): "The requested playback rate \(rate) is invalid."
+        case .invalidVolume(let volume): "The requested audio volume \(volume) is outside 0...1."
+        case .invalidAudioTrack(let streamIndex): "Audio stream \(streamIndex) is not available in this source."
+        case .invalidSubtitleTrack(let trackID): "Subtitle track \(trackID) is not available in this source."
+        case .externalSubtitleHasNoSupportedTracks(let displayName): "\(displayName) does not contain a supported subtitle track."
+        case .unsupportedVideoCodec(let codecName): "The video codec \(codecName) is unsupported."
+        case .operationInProgress(let kind): "The \(kind.rawValue) operation is still in progress."
+        case .mediaSessionClosed: "The media session is already closed."
         }
     }
 }

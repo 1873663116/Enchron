@@ -115,15 +115,7 @@ extension SampleBufferPlaybackSession {
         if clearedSelectedTrack {
             publishSubtitleCues(at: synchronizer.currentTime())
         }
-        debugStore.emit(
-            mediaSessionID: traceID,
-            kind: "subtitle.externalSource.added",
-            outcome: .succeeded,
-            details: [
-                "sourceID": source.id,
-                "trackCount": String(externalTracks.count)
-            ]
-        )
+        emit("subtitle.externalSource.added", ["sourceID": source.id, "trackCount": String(externalTracks.count)])
         return externalTracks
     }
 
@@ -170,15 +162,7 @@ extension SampleBufferPlaybackSession {
         if removal.1 {
             publishSubtitleCues(at: synchronizer.currentTime())
         }
-        debugStore.emit(
-            mediaSessionID: traceID,
-            kind: "subtitle.externalSource.removed",
-            outcome: .succeeded,
-            details: [
-                "sourceID": sourceID,
-                "trackCount": String(removal.0)
-            ]
-        )
+        emit("subtitle.externalSource.removed", ["sourceID": sourceID, "trackCount": String(removal.0)])
     }
 
     func selectSubtitleTrack(id: PlaybackSubtitleTrack.ID?) async throws {
@@ -200,15 +184,7 @@ extension SampleBufferPlaybackSession {
             }
             recordSubtitleState(at: synchronizer.currentTime())
             publishSubtitleCues(at: synchronizer.currentTime())
-            debugStore.emit(
-                mediaSessionID: traceID,
-                kind: "subtitle.selection.off",
-                outcome: .succeeded,
-                details: [
-                    "generation": String(state.0),
-                    "subtitleEpoch": String(state.1)
-                ]
-            )
+            emit("subtitle.selection.off", ["generation": String(state.0), "subtitleEpoch": String(state.1)])
             return
         }
         guard let trackID = id else { return }
@@ -237,16 +213,7 @@ extension SampleBufferPlaybackSession {
         }
         recordSubtitleState(at: synchronizer.currentTime())
         publishSubtitleCues(at: synchronizer.currentTime())
-        debugStore.emit(
-            mediaSessionID: traceID,
-            kind: "subtitle.selection.started",
-            outcome: .succeeded,
-            details: [
-                "trackID": selection.0.id,
-                "generation": String(selection.2),
-                "subtitleEpoch": String(selection.3)
-            ]
-        )
+        emit("subtitle.selection.started", ["trackID": selection.0.id, "generation": String(selection.2), "subtitleEpoch": String(selection.3)])
         do {
             let cues: [PlaybackSubtitleCue]
             let frameRenderer: SubtitleFrameRendering?
@@ -293,17 +260,7 @@ extension SampleBufferPlaybackSession {
             )
             recordSubtitleState(at: synchronizer.currentTime())
             publishSubtitleCues(at: synchronizer.currentTime())
-            debugStore.emit(
-                mediaSessionID: traceID,
-                kind: "subtitle.selection.completed",
-                outcome: .succeeded,
-                details: [
-                    "trackID": selection.0.id,
-                    "cueCount": String(cues.count),
-                    "generation": String(selection.2),
-                    "subtitleEpoch": String(selection.3)
-                ]
-            )
+            emit("subtitle.selection.completed", ["trackID": selection.0.id, "cueCount": String(cues.count), "generation": String(selection.2), "subtitleEpoch": String(selection.3)])
         } catch {
             let message = String(describing: error)
             logger.info("subtitle.select.failed error=\(message, privacy: .public)")
@@ -334,15 +291,7 @@ extension SampleBufferPlaybackSession {
         }
         recordSubtitleState(at: synchronizer.currentTime())
         publishSubtitleCues(at: synchronizer.currentTime())
-        debugStore.emit(
-            mediaSessionID: traceID,
-            kind: "subtitle.cues.clearedForSeek",
-            outcome: .succeeded,
-            details: [
-                "generation": String(state.0),
-                "subtitleEpoch": String(state.1)
-            ]
-        )
+        emit("subtitle.cues.clearedForSeek", ["generation": String(state.0), "subtitleEpoch": String(state.1)])
         return state.1
     }
 
@@ -512,12 +461,7 @@ extension SampleBufferPlaybackSession {
             arrived = try renderer.ingestPendingCues(for: track)
         } catch {
             discardFailedExternalSubtitleTrack(generation: generation)
-            debugStore.emit(
-                mediaSessionID: traceID,
-                kind: "subtitle.cues.ingestFailed",
-                outcome: .failed,
-                details: ["trackID": track.id, "error": error.localizedDescription]
-            )
+            emit("subtitle.cues.ingestFailed", outcome: .failed, ["trackID": track.id, "error": error.localizedDescription])
             return
         }
         guard !arrived.isEmpty else { return }
@@ -531,16 +475,7 @@ extension SampleBufferPlaybackSession {
             return subtitleState.cues.count
         }
         guard let total else { return }
-        debugStore.emit(
-            mediaSessionID: traceID,
-            kind: "subtitle.cues.ingested",
-            outcome: .succeeded,
-            details: [
-                "trackID": track.id,
-                "arrived": String(arrived.count),
-                "total": String(total)
-            ]
-        )
+        emit("subtitle.cues.ingested", ["trackID": track.id, "arrived": String(arrived.count), "total": String(total)])
     }
 
     func startSubtitlePublicationBeat() {
@@ -621,12 +556,7 @@ extension SampleBufferPlaybackSession {
             }
         } catch {
             discardFailedExternalSubtitleTrack(generation: snapshot.1)
-            debugStore.emit(
-                mediaSessionID: traceID,
-                kind: "subtitle.frame.failed",
-                outcome: .failed,
-                details: ["error": error.localizedDescription]
-            )
+            emit("subtitle.frame.failed", outcome: .failed, ["error": error.localizedDescription])
             frame = nil
         }
         if let frame {
@@ -659,12 +589,7 @@ extension SampleBufferPlaybackSession {
                     logger.info(
                         "subtitle.frame.empty at=\(second, privacy: .public) renderer=\(description, privacy: .public)"
                     )
-                    debugStore.emit(
-                        mediaSessionID: traceID,
-                        kind: "subtitle.frame.empty",
-                        outcome: .succeeded,
-                        details: ["atSeconds": String(second), "renderer": description]
-                    )
+                    emit("subtitle.frame.empty", ["atSeconds": String(second), "renderer": description])
                 }
             }
         }

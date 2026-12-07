@@ -721,21 +721,9 @@ public final class SampleBufferPlaybackSession: @unchecked Sendable {
                 in: availableAudioTracks
             ) {
                 selectedAudioStreamIndex = initialIndex
-                debugStore.emit(
-                    mediaSessionID: traceID,
-                    node: .videoTrackModel,
-                    kind: "audioTrack.initialSelection",
-                    outcome: .succeeded,
-                    details: ["streamIndex": String(initialIndex)]
-                )
+                emit(.videoTrackModel, "audioTrack.initialSelection", ["streamIndex": String(initialIndex)])
             } else {
-                debugStore.emit(
-                    mediaSessionID: traceID,
-                    node: .videoTrackModel,
-                    kind: "audioTrack.initialSelectionUnresolved",
-                    outcome: .failed,
-                    details: ["tracks": String(availableAudioTracks.count)]
-                )
+                emit(.videoTrackModel, "audioTrack.initialSelectionUnresolved", outcome: .failed, ["tracks": String(availableAudioTracks.count)])
             }
         }
         var subtitleTracks: [PlaybackSubtitleTrack] = []
@@ -778,13 +766,7 @@ public final class SampleBufferPlaybackSession: @unchecked Sendable {
         }
         recordSubtitleState(at: synchronizer.currentTime())
         publishSubtitleCues(at: synchronizer.currentTime())
-        debugStore.emit(
-            mediaSessionID: traceID,
-            node: .videoTrackModel,
-            kind: "subtitle.tracks.available",
-            outcome: .succeeded,
-            details: ["count": String(subtitleTracks.count)]
-        )
+        emit(.videoTrackModel, "subtitle.tracks.available", ["count": String(subtitleTracks.count)])
         if let subtitleTrackFailure {
             retireSubtitles(
                 after: subtitleTrackFailure,
@@ -819,13 +801,7 @@ public final class SampleBufferPlaybackSession: @unchecked Sendable {
         )
         mediaSessionRecord = sessionRecord
         debugStore.recordSession(sessionRecord)
-        debugStore.emit(
-            mediaSessionID: traceID,
-            node: .mediaSessionBinding,
-            kind: "mediaSession.bound",
-            outcome: .succeeded,
-            details: ["source": url.lastPathComponent]
-        )
+        emit(.mediaSessionBinding, "mediaSession.bound", ["source": url.lastPathComponent])
         if mediaKind == .video {
             do {
                 try await provider.prepare(
@@ -859,18 +835,12 @@ public final class SampleBufferPlaybackSession: @unchecked Sendable {
                     channelCount: info.channelCount,
                     selected: true
                 ))
-                debugStore.emit(
-                    mediaSessionID: traceID,
-                    node: .videoTrackModel,
-                    kind: "audioTrack.selected",
-                    outcome: .succeeded,
-                    details: [
-                        "streamIndex": String(info.streamIndex),
-                        "codec": info.codecName,
-                        "sampleRate": String(info.sampleRate),
-                        "channels": String(info.channelCount)
-                    ]
-                )
+                emit(.videoTrackModel, "audioTrack.selected", [
+                    "streamIndex": String(info.streamIndex),
+                    "codec": info.codecName,
+                    "sampleRate": String(info.sampleRate),
+                    "channels": String(info.channelCount)
+                ])
             }
         } catch AudioSampleProviderError.noAudioStream {
             if mediaKind == .audioOnly {
@@ -878,12 +848,7 @@ public final class SampleBufferPlaybackSession: @unchecked Sendable {
             }
             hasAudio = false
             debugStore.recordAudioTrack(nil)
-            debugStore.emit(
-                mediaSessionID: traceID,
-                node: .videoTrackModel,
-                kind: "audioTrack.none",
-                outcome: .succeeded
-            )
+            emit(.videoTrackModel, "audioTrack.none")
         } catch {
             if mediaKind == .audioOnly {
                 recordFailure(error, node: .providerOpen, kind: "audioProvider.openFailed")
@@ -949,18 +914,12 @@ public final class SampleBufferPlaybackSession: @unchecked Sendable {
             formatSignaling: provider.info.formatSignaling
         )
         debugStore.recordProviderOpen(openSnapshot)
-        debugStore.emit(
-            mediaSessionID: traceID,
-            node: .providerOpen,
-            kind: "provider.opened",
-            outcome: .succeeded,
-            details: [
-                "provider": provider.info.providerKind,
-                "codec": provider.info.codecName,
-                "codecTag": provider.info.codecTag,
-                "dimensions": provider.info.dimensions
-            ]
-        )
+        emit(.providerOpen, "provider.opened", [
+            "provider": provider.info.providerKind,
+            "codec": provider.info.codecName,
+            "codecTag": provider.info.codecTag,
+            "dimensions": provider.info.dimensions
+        ])
         let trackRecord = VideoTrackRecord(
             mediaSessionID: traceID,
             videoTrackID: videoTrackID,
@@ -975,13 +934,7 @@ public final class SampleBufferPlaybackSession: @unchecked Sendable {
             selected: true
         )
         debugStore.recordVideoTrack(trackRecord)
-        debugStore.emit(
-            mediaSessionID: traceID,
-            node: .videoTrackModel,
-            kind: "videoTrack.selected",
-            outcome: .succeeded,
-            details: ["videoTrackID": videoTrackID]
-        )
+        emit(.videoTrackModel, "videoTrack.selected", ["videoTrackID": videoTrackID])
 
         logger.info("Prepared codec=\(self.diagnostics.codecName, privacy: .public) duration=\(self.diagnostics.durationSeconds, format: .fixed(precision: 3))s")
         PlaybackTrace.event(
@@ -1255,12 +1208,7 @@ public final class SampleBufferPlaybackSession: @unchecked Sendable {
         recordAudioRateActivation(rate: preferredPlaybackRate, time: resumeTime, reason: "play")
         updateLifecycle(.playing)
         recordRendererState(at: currentTime())
-        debugStore.emit(
-            mediaSessionID: traceID,
-            node: .rendererInputCoordination,
-            kind: "control.play.completed",
-            outcome: .succeeded
-        )
+        emit(.rendererInputCoordination, "control.play.completed")
         finishActiveOperation(.completed)
         onStatusChange?(.playing)
     }
@@ -1274,12 +1222,7 @@ public final class SampleBufferPlaybackSession: @unchecked Sendable {
         cancelFirstVideoFrameDeadline()
         updateLifecycle(.paused)
         recordRendererState(at: currentTime())
-        debugStore.emit(
-            mediaSessionID: traceID,
-            node: .rendererInputCoordination,
-            kind: "control.pause.completed",
-            outcome: .succeeded
-        )
+        emit(.rendererInputCoordination, "control.pause.completed")
         finishActiveOperation(.completed)
         publishDiagnostics(at: synchronizer.currentTime(), force: true)
         onStatusChange?(.paused)
@@ -1311,13 +1254,7 @@ public final class SampleBufferPlaybackSession: @unchecked Sendable {
         let lifecycle: PlaybackLifecycle = rate == 0 ? .paused : .playing
         updateLifecycle(lifecycle)
         recordRendererState(at: currentTime())
-        debugStore.emit(
-            mediaSessionID: traceID,
-            node: .rendererInputCoordination,
-            kind: "control.setRate.completed",
-            outcome: .succeeded,
-            details: ["rate": String(rate)]
-        )
+        emit(.rendererInputCoordination, "control.setRate.completed", ["rate": String(rate)])
         finishActiveOperation(.completed)
         onStatusChange?(rate == 0 ? .paused : .playing)
     }

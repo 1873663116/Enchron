@@ -13,9 +13,7 @@ public struct PlaybackAudioTrack: Identifiable, Sendable, Equatable, Codable {
 
     public var id: Int { streamIndex }
     public var label: String {
-        let name = title
-            ?? language.flatMap(PlaybackLanguageName.display)
-            ?? "Track \(streamIndex)"
+        let name = title ?? language.flatMap(PlaybackLanguageName.display) ?? "Track \(streamIndex)"
         return "\(name) · \(codecName) · \(channelCount)ch"
     }
 }
@@ -28,28 +26,16 @@ struct AudioSampleProviderInfo: Sendable, Equatable {
     var channelCount: Int
 }
 
-struct SendableAudioSampleBuffer: @unchecked Sendable {
-    let value: CMSampleBuffer
-}
+typealias SendableAudioSampleBuffer = SendableSampleBuffer
+typealias FFmpegAudioReadOutcome = FFmpegVideoReadOutcome
 
-struct FFmpegAudioReaderHandle: @unchecked Sendable {
+struct FFmpegAudioReaderHandle: FFmpegReaderPointerHandle, @unchecked Sendable {
     let pointer: OpaquePointer
-}
-
-enum FFmpegAudioReadOutcome: @unchecked Sendable {
-    case sample(SendableAudioSampleBuffer)
-    case end
-    case cancelled
 }
 
 protocol FFmpegAudioReaderOperations: Sendable {
     func allocate() -> FFmpegAudioReaderHandle?
-    func open(
-        _ reader: FFmpegAudioReaderHandle,
-        source: String,
-        startSeconds: Double,
-        streamIndex: Int?
-    ) throws -> AudioSampleProviderInfo
+    func open(_ reader: FFmpegAudioReaderHandle, source: String, startSeconds: Double, streamIndex: Int?) throws -> AudioSampleProviderInfo
     func copyNextSample(from reader: FFmpegAudioReaderHandle) throws -> FFmpegAudioReadOutcome
     func cancel(_ reader: FFmpegAudioReaderHandle)
     func destroy(_ reader: FFmpegAudioReaderHandle)
@@ -59,10 +45,7 @@ struct SystemFFmpegAudioReaderOperations: FFmpegAudioReaderOperations {
     private let sourceReadMeter: PlaybackSourceReadMeter
     private let demuxSession: FFmpegDemuxSession?
 
-    init(
-        sourceReadMeter: PlaybackSourceReadMeter = PlaybackSourceReadMeter(),
-        demuxSession: FFmpegDemuxSession? = nil
-    ) {
+    init(sourceReadMeter: PlaybackSourceReadMeter = PlaybackSourceReadMeter(), demuxSession: FFmpegDemuxSession? = nil) {
         self.sourceReadMeter = sourceReadMeter
         self.demuxSession = demuxSession
     }
@@ -71,55 +54,28 @@ struct SystemFFmpegAudioReaderOperations: FFmpegAudioReaderOperations {
         PBFFmpegAudioReaderAllocate().map(FFmpegAudioReaderHandle.init(pointer:))
     }
 
-    func open(
-        _ reader: FFmpegAudioReaderHandle,
-        source: String,
-        startSeconds: Double,
-        streamIndex: Int?
-    ) throws -> AudioSampleProviderInfo {
-        PBFFmpegAudioReaderSetSourceReadMonitor(
-            reader.pointer,
-            sourceReadMeter.bridgeMonitor
-        )
+    func open(_ reader: FFmpegAudioReaderHandle, source: String, startSeconds: Double, streamIndex: Int?) throws -> AudioSampleProviderInfo {
+        PBFFmpegAudioReaderSetSourceReadMonitor(reader.pointer, sourceReadMeter.bridgeMonitor)
         var error = [CChar](repeating: 0, count: 512)
         let opened = if let demuxSession {
             try demuxSession.withSource(argument: source) {
-                PBFFmpegAudioReaderOpenWithDemuxSource(
-                    reader.pointer,
-                    $0,
-                    Int32(streamIndex ?? -1),
-                    startSeconds,
-                    &error,
-                    error.count
-                )
+                PBFFmpegAudioReaderOpenWithDemuxSource(reader.pointer, $0, Int32(streamIndex ?? -1), startSeconds, &error, error.count)
             }
         } else {
-            source.withCString { path in
-                PBFFmpegAudioReaderOpen(
-                    reader.pointer,
-                    path,
-                    startSeconds,
-                    Int32(streamIndex ?? -1),
-                    &error,
-                    error.count
-                )
-            }
+            source.withCString { PBFFmpegAudioReaderOpen(reader.pointer, $0, startSeconds, Int32(streamIndex ?? -1), &error, error.count) }
         }
         guard opened else {
             let message = ffmpegErrorMessage(error)
-            if message == "The selected source has no audio stream" {
-                throw AudioSampleProviderError.noAudioStream
-            }
+            if message == "The selected source has no audio stream" { throw AudioSampleProviderError.noAudioStream }
             throw AudioSampleProviderError.open(message)
         }
+        let ptr = reader.pointer
         return AudioSampleProviderInfo(
-            providerKind: PBFFmpegAudioReaderOutputsPCM(reader.pointer)
-                ? "FFmpegDecodedPCM"
-                : "FFmpegCompressedAudio",
-            streamIndex: Int(PBFFmpegAudioReaderGetStreamIndex(reader.pointer)),
-            codecName: String(cString: PBFFmpegAudioReaderGetCodecName(reader.pointer)),
-            sampleRate: Int(PBFFmpegAudioReaderGetSampleRate(reader.pointer)),
-            channelCount: Int(PBFFmpegAudioReaderGetChannelCount(reader.pointer))
+            providerKind: PBFFmpegAudioReaderOutputsPCM(ptr) ? "FFmpegDecodedPCM" : "FFmpegCompressedAudio",
+            streamIndex: Int(PBFFmpegAudioReaderGetStreamIndex(ptr)),
+            codecName: String(cString: PBFFmpegAudioReaderGetCodecName(ptr)),
+            sampleRate: Int(PBFFmpegAudioReaderGetSampleRate(ptr)),
+            channelCount: Int(PBFFmpegAudioReaderGetChannelCount(ptr))
         )
     }
 
@@ -127,60 +83,31 @@ struct SystemFFmpegAudioReaderOperations: FFmpegAudioReaderOperations {
         var sample: Unmanaged<CMSampleBuffer>?
         var metadata = PBFFmpegAudioSampleMetadata()
         var error = [CChar](repeating: 0, count: 512)
-        let result = PBFFmpegAudioReaderCopyNextSample(
-            reader.pointer,
-            &sample,
-            &metadata,
-            &error,
-            error.count
-        )
-        switch result {
+        switch PBFFmpegAudioReaderCopyNextSample(reader.pointer, &sample, &metadata, &error, error.count) {
         case PBFFmpegReadResultSample:
             guard let sample = sample?.takeRetainedValue() else { return .end }
             attachFFmpegAudioDiagnosticMetadata(metadata, to: sample)
             return .sample(SendableAudioSampleBuffer(value: sample))
-        case PBFFmpegReadResultEnd:
-            return .end
-        case PBFFmpegReadResultCancelled:
-            return .cancelled
+        case PBFFmpegReadResultEnd: return .end
+        case PBFFmpegReadResultCancelled: return .cancelled
         default:
             let message = ffmpegErrorMessage(error)
-            if let failure = PlaybackProviderError(
-                bridgeCause: PBFFmpegAudioReaderGetLastActiveFailureCause(
-                    reader.pointer
-                ),
-                message: message
-            ) {
+            if let failure = PlaybackProviderError(bridgeCause: PBFFmpegAudioReaderGetLastActiveFailureCause(reader.pointer), message: message) {
                 throw failure
             }
             throw AudioSampleProviderError.read(message)
         }
     }
 
-    func cancel(_ reader: FFmpegAudioReaderHandle) {
-        PBFFmpegAudioReaderCancel(reader.pointer)
-    }
-
-    func destroy(_ reader: FFmpegAudioReaderHandle) {
-        PBFFmpegAudioReaderDestroy(reader.pointer)
-    }
+    func cancel(_ reader: FFmpegAudioReaderHandle) { PBFFmpegAudioReaderCancel(reader.pointer) }
+    func destroy(_ reader: FFmpegAudioReaderHandle) { PBFFmpegAudioReaderDestroy(reader.pointer) }
 }
 
 protocol AudioSampleProvider: AnyObject {
     var info: AudioSampleProviderInfo? { get }
-
     func probeTracks(in url: URL, asset: PlaybackAsset?) async throws -> [PlaybackAudioTrack]
-    func tracks(
-        in url: URL,
-        asset: PlaybackAsset?,
-        description: PlaybackSourceDescription?
-    ) async throws -> [PlaybackAudioTrack]
-    func prepare(
-        url: URL,
-        asset: PlaybackAsset?,
-        startTime: CMTime,
-        streamIndex: Int?
-    ) async throws
+    func tracks(in url: URL, asset: PlaybackAsset?, description: PlaybackSourceDescription?) async throws -> [PlaybackAudioTrack]
+    func prepare(url: URL, asset: PlaybackAsset?, startTime: CMTime, streamIndex: Int?) async throws
     func copyNextSample() async throws -> CMSampleBuffer?
     func cancel()
     func setPlaybackStartThreshold(_ seconds: Double?)
@@ -188,81 +115,52 @@ protocol AudioSampleProvider: AnyObject {
 
 extension AudioSampleProvider {
     func setPlaybackStartThreshold(_ seconds: Double?) {}
-
-    func tracks(
-        in url: URL,
-        asset: PlaybackAsset?,
-        description: PlaybackSourceDescription?
-    ) async throws -> [PlaybackAudioTrack] {
+    func tracks(in url: URL, asset: PlaybackAsset?, description: PlaybackSourceDescription?) async throws -> [PlaybackAudioTrack] {
         try await probeTracks(in: url, asset: asset)
     }
 }
 
 final class NoAudioSampleProvider: AudioSampleProvider {
     var info: AudioSampleProviderInfo? { nil }
-
     func probeTracks(in url: URL, asset: PlaybackAsset?) async throws -> [PlaybackAudioTrack] { [] }
-
-    func prepare(
-        url: URL,
-        asset: PlaybackAsset?,
-        startTime: CMTime,
-        streamIndex: Int?
-    ) async throws {
-        throw AudioSampleProviderError.noAudioStream
-    }
-
+    func prepare(url: URL, asset: PlaybackAsset?, startTime: CMTime, streamIndex: Int?) async throws { throw AudioSampleProviderError.noAudioStream }
     func copyNextSample() async throws -> CMSampleBuffer? { nil }
     func cancel() {}
     func setPlaybackStartThreshold(_ seconds: Double?) {}
 }
 
 final class FFmpegAudioSampleProvider: AudioSampleProvider, @unchecked Sendable {
-    private let logger = Logger(
-        subsystem: "com.xiongzhipeng.PlaybackCore",
-        category: "Playback"
-    )
-    var info: AudioSampleProviderInfo? {
-        readerLock.withLock { storedInfo }
-    }
+    private let logger = Logger(subsystem: "com.xiongzhipeng.PlaybackCore", category: "Playback")
+    var info: AudioSampleProviderInfo? { managed.info }
 
-    private let readerLock = NSLock()
     private let demuxSession: FFmpegDemuxSession?
-    private let readerQueue: DispatchQueue
-    private let sourceReadMeter: PlaybackSourceReadMeter
     private let operations: any FFmpegAudioReaderOperations
     private let informationLoader: SystemMediaSourceInformationLoader
-    private var storedInfo: AudioSampleProviderInfo?
+    private let managed: FFmpegManagedReader<FFmpegAudioReaderHandle, AudioSampleProviderInfo?>
     private let stallLock = NSLock()
     private var pendingReadStart: Date?
     private var lastStallReport: Date?
     private var stallMonitor: Task<Void, Never>?
-    private var reader: FFmpegAudioReaderHandle?
-    private var boundEpoch: UInt64?
     private var playbackStartThreshold: Double?
-    private var generation: UInt64 = 0
 
     init(
         sourceReadMeter: PlaybackSourceReadMeter = PlaybackSourceReadMeter(),
         demuxSession: FFmpegDemuxSession? = nil,
         operations: (any FFmpegAudioReaderOperations)? = nil,
-        readerQueue: DispatchQueue = DispatchQueue(
-            label: "com.enchron.playbackcore.ffmpeg-audio-reader",
-            qos: .userInitiated
-        )
+        readerQueue: DispatchQueue = DispatchQueue(label: "com.enchron.playbackcore.ffmpeg-audio-reader", qos: .userInitiated)
     ) {
-        self.sourceReadMeter = sourceReadMeter
         self.demuxSession = demuxSession
-        informationLoader = SystemMediaSourceInformationLoader(
-            sourceReadMeter: sourceReadMeter,
-            demuxSession: demuxSession
+        self.informationLoader = SystemMediaSourceInformationLoader(sourceReadMeter: sourceReadMeter, demuxSession: demuxSession)
+        let resolvedOps = operations ?? SystemFFmpegAudioReaderOperations(sourceReadMeter: sourceReadMeter, demuxSession: demuxSession)
+        self.operations = resolvedOps
+        self.managed = FFmpegManagedReader(
+            initialInfo: nil,
+            emptyInfo: { nil },
+            demuxSession: demuxSession,
+            queue: readerQueue,
+            cancelHandle: { resolvedOps.cancel($0) },
+            destroyHandle: { resolvedOps.destroy($0) }
         )
-        self.operations = operations
-            ?? SystemFFmpegAudioReaderOperations(
-                sourceReadMeter: sourceReadMeter,
-                demuxSession: demuxSession
-            )
-        self.readerQueue = readerQueue
     }
 
     private func beginReadWatch() {
@@ -290,103 +188,47 @@ final class FFmpegAudioSampleProvider: AudioSampleProvider, @unchecked Sendable 
 
     private func reportReadStallIfNeeded() {
         let now = Date()
-        stallLock.lock()
-        let started = pendingReadStart
-        let lastReport = lastStallReport
-        let shouldReport = started.map { now.timeIntervalSince($0) >= 2 } == true
-            && (lastReport.map { now.timeIntervalSince($0) >= 2 } ?? true)
-        if shouldReport { lastStallReport = now }
-        stallLock.unlock()
-        guard shouldReport, let started else { return }
+        let started: Date? = stallLock.withLock {
+            guard let started = pendingReadStart,
+                  now.timeIntervalSince(started) >= 2,
+                  lastStallReport.map({ now.timeIntervalSince($0) >= 2 }) ?? true else { return nil }
+            lastStallReport = now
+            return started
+        }
+        guard let started else { return }
         let info = self.info
         let streamIndex = info?.streamIndex ?? -1
         let queued = demuxSession?.queuedPacketCount(streamIndex: streamIndex) ?? -1
-        let seconds = String(format: "%.1f", now.timeIntervalSince(started))
-        let codec = info?.codecName ?? "unknown"
-        let channels = info?.channelCount ?? 0
-        let summary = "audio.read.stall seconds=\(seconds) codec=\(codec)"
-            + " channels=\(channels) index=\(streamIndex) queued=\(queued)"
+        let elapsed = String(format: "%.1f", now.timeIntervalSince(started))
+        let summary = "audio.read.stall seconds=\(elapsed) codec=\(info?.codecName ?? "unknown") channels=\(info?.channelCount ?? 0) index=\(streamIndex) queued=\(queued)"
         logger.info("\(summary, privacy: .public)")
     }
 
-    func prepare(
-        url: URL,
-        asset: PlaybackAsset?,
-        startTime: CMTime,
-        streamIndex: Int?
-    ) async throws {
-        cancel()
-        let operationGeneration = readerLock.withLock { generation }
+    func prepare(url: URL, asset: PlaybackAsset?, startTime: CMTime, streamIndex: Int?) async throws {
         let source = FFmpegSourceLocator.argument(for: url)
-        try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation {
-                (continuation: CheckedContinuation<Void, any Error>) in
-                readerQueue.async { [self] in
-                    guard isCurrent(operationGeneration) else {
-                        continuation.resume(throwing: CancellationError())
-                        return
-                    }
-                    guard let newReader = operations.allocate() else {
-                        guard isCurrent(operationGeneration) else {
-                            continuation.resume(throwing: CancellationError())
-                            return
-                        }
-                        continuation.resume(
-                            throwing: AudioSampleProviderError.open(
-                                "Unable to allocate FFmpeg audio reader"
-                            )
-                        )
-                        return
-                    }
-                    guard install(newReader, for: operationGeneration) else {
-                        operations.destroy(newReader)
-                        continuation.resume(throwing: CancellationError())
-                        return
-                    }
-                    do {
-                        let newInfo = try operations.open(
-                            newReader,
-                            source: source,
-                            startSeconds: startTime.seconds,
-                            streamIndex: streamIndex
-                        )
-                        guard accept(newInfo, from: newReader, generation: operationGeneration) else {
-                            continuation.resume(throwing: CancellationError())
-                            return
-                        }
-                        let epoch = demuxSession?.currentEpoch()
-                        readerLock.withLock { boundEpoch = epoch }
-                        let epochLabel = epoch.map(String.init) ?? "none"
-                        logger.info("audio.reader.bind epoch=\(epochLabel, privacy: .public)")
-                        continuation.resume()
-                    } catch {
-                        guard removeIfCurrent(newReader, generation: operationGeneration) else {
-                            continuation.resume(throwing: CancellationError())
-                            return
-                        }
-                        operations.destroy(newReader)
-                        continuation.resume(throwing: error)
-                    }
-                }
+        _ = try await managed.prepare(
+            allocate: { [operations] in operations.allocate() },
+            allocationError: { AudioSampleProviderError.open("Unable to allocate FFmpeg audio reader") },
+            open: { [operations] newReader in
+                let newInfo = try operations.open(newReader, source: source, startSeconds: startTime.seconds, streamIndex: streamIndex)
+                return (newInfo, ())
+            },
+            onAccepted: { [logger] _, epoch, _ in
+                logger.info("audio.reader.bind epoch=\(epoch.map(String.init) ?? "none", privacy: .public)")
             }
-            try Task.checkCancellation()
-        } onCancel: { [weak self] in
-            self?.cancel(generation: operationGeneration)
-        }
+        )
     }
 
     func setPlaybackStartThreshold(_ seconds: Double?) {
-        readerLock.withLock { playbackStartThreshold = seconds }
-        let label = seconds.map { String(format: "%.3f", $0) } ?? "none"
-        logger.info("audio.read.threshold seconds=\(label, privacy: .public)")
+        managed.lock.withLock { playbackStartThreshold = seconds }
+        logger.info("audio.read.threshold seconds=\(seconds.map { String(format: "%.3f", $0) } ?? "none", privacy: .public)")
     }
 
     func copyNextSample() async throws -> CMSampleBuffer? {
         var dropped = 0
         while true {
             guard let sample = try await readNextSampleOnce() else { return nil }
-            let threshold = readerLock.withLock { playbackStartThreshold }
-            guard let threshold else { return sample }
+            guard let threshold = managed.lock.withLock({ playbackStartThreshold }) else { return sample }
             let start = CMSampleBufferGetPresentationTimeStamp(sample).seconds
             let duration = CMSampleBufferGetDuration(sample).seconds
             let end = duration.isFinite ? start + duration : start
@@ -394,152 +236,51 @@ final class FFmpegAudioSampleProvider: AudioSampleProvider, @unchecked Sendable 
                 dropped += 1
                 continue
             }
-            readerLock.withLock { playbackStartThreshold = nil }
-            let summary = "audio.read.thresholdCleared dropped=\(dropped)"
-                + " pts=\(String(format: "%.3f", start))"
-            logger.info("\(summary, privacy: .public)")
+            managed.lock.withLock { playbackStartThreshold = nil }
+            logger.info("audio.read.thresholdCleared dropped=\(dropped) pts=\(String(format: "%.3f", start), privacy: .public)")
             return sample
         }
     }
 
     private func readNextSampleOnce() async throws -> CMSampleBuffer? {
-        let bound = readerLock.withLock { boundEpoch }
-        if let bound, let current = demuxSession?.currentEpoch(), current != bound {
-            let message = "source epoch moved from \(bound) to \(current)"
-            logger.error("audio.read.staleEpoch \(message, privacy: .public)")
-            throw AudioSampleProviderError.read(message)
-        }
-        guard let operation = readerLock.withLock({ reader.map { ($0, generation) } }) else {
-            return nil
-        }
-        beginReadWatch()
-        let outcome: FFmpegAudioReadOutcome = try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { continuation in
-                readerQueue.async { [self] in
-                    guard isCurrent(operation.1, reader: operation.0) else {
-                        continuation.resume(throwing: CancellationError())
-                        return
-                    }
-                    defer { endReadWatch() }
-                    do {
-                        let outcome = try operations.copyNextSample(from: operation.0)
-                        guard isCurrent(operation.1, reader: operation.0) else {
-                            continuation.resume(throwing: CancellationError())
-                            return
-                        }
-                        if case .cancelled = outcome {
-                            continuation.resume(throwing: CancellationError())
-                        } else {
-                            continuation.resume(returning: outcome)
-                        }
-                    } catch {
-                        guard isCurrent(operation.1, reader: operation.0) else {
-                            continuation.resume(throwing: CancellationError())
-                            return
-                        }
-                        continuation.resume(throwing: error)
-                    }
-                }
-            }
-        } onCancel: { [weak self] in
-            self?.cancel(generation: operation.1)
-        }
+        let outcome = try await managed.read(
+            staleEpochError: { [logger] bound, current in
+                let message = "source epoch moved from \(bound) to \(current)"
+                logger.error("audio.read.staleEpoch \(message, privacy: .public)")
+                return AudioSampleProviderError.read(message)
+            },
+            isCancelledOutcome: { if case .cancelled = $0 { return true }; return false },
+            beforeRead: { [self] in beginReadWatch() },
+            afterRead: { [self] in endReadWatch() },
+            copyNext: { [operations] in try operations.copyNextSample(from: $0) }
+        )
         switch outcome {
         case .sample(let sample): return sample.value
-        case .end: return nil
+        case .end, nil: return nil
         case .cancelled: throw CancellationError()
         }
     }
 
-    func cancel() {
-        cancel(generation: nil)
-    }
-
-    deinit {
-        cancel()
-    }
+    func cancel() { managed.cancel() }
+    deinit { cancel() }
 
     func probeTracks(in url: URL, asset: PlaybackAsset?) async throws -> [PlaybackAudioTrack] {
         (try? await informationLoader.load(from: url))?.playbackAudioTracks ?? []
     }
 
-    func tracks(
-        in url: URL,
-        asset: PlaybackAsset?,
-        description: PlaybackSourceDescription?
-    ) async throws -> [PlaybackAudioTrack] {
+    func tracks(in url: URL, asset: PlaybackAsset?, description: PlaybackSourceDescription?) async throws -> [PlaybackAudioTrack] {
         if let description { return description.audioTracks }
         return try await probeTracks(in: url, asset: asset)
     }
-
-    private func cancel(generation expectedGeneration: UInt64?) {
-        let cancelledReader: FFmpegAudioReaderHandle? = readerLock.withLock {
-            if let expectedGeneration, generation != expectedGeneration { return nil }
-            generation &+= 1
-            let cancelledReader = reader
-            reader = nil
-            storedInfo = nil
-            return cancelledReader
-        }
-        guard let cancelledReader else { return }
-        operations.cancel(cancelledReader)
-        readerQueue.async { [operations] in
-            operations.destroy(cancelledReader)
-        }
-    }
-
-    private func isCurrent(
-        _ expectedGeneration: UInt64,
-        reader expectedReader: FFmpegAudioReaderHandle? = nil
-    ) -> Bool {
-        readerLock.withLock {
-            guard generation == expectedGeneration else { return false }
-            guard let expectedReader else { return true }
-            return reader?.pointer == expectedReader.pointer
-        }
-    }
-
-    private func install(
-        _ newReader: FFmpegAudioReaderHandle,
-        for expectedGeneration: UInt64
-    ) -> Bool {
-        readerLock.withLock {
-            guard generation == expectedGeneration, reader == nil else { return false }
-            reader = newReader
-            return true
-        }
-    }
-
-    private func accept(
-        _ newInfo: AudioSampleProviderInfo,
-        from openedReader: FFmpegAudioReaderHandle,
-        generation expectedGeneration: UInt64
-    ) -> Bool {
-        readerLock.withLock {
-            guard generation == expectedGeneration,
-                  reader?.pointer == openedReader.pointer else { return false }
-            storedInfo = newInfo
-            return true
-        }
-    }
-
-    private func removeIfCurrent(
-        _ failedReader: FFmpegAudioReaderHandle,
-        generation expectedGeneration: UInt64
-    ) -> Bool {
-        readerLock.withLock {
-            guard generation == expectedGeneration,
-                  reader?.pointer == failedReader.pointer else { return false }
-            reader = nil
-            return true
-        }
-    }
 }
 
-private func attachFFmpegAudioDiagnosticMetadata(
-    _ metadata: PBFFmpegAudioSampleMetadata,
-    to sample: CMSampleBuffer
-) {
+private func attachFFmpegAudioDiagnosticMetadata(_ metadata: PBFFmpegAudioSampleMetadata, to sample: CMSampleBuffer) {
+    let cookieSource = switch metadata.cookieSource {
+    case PBFFmpegAudioCookieSourceExtradata: "extradata"
+    case PBFFmpegAudioCookieSourceSynthesized: "synthesized"
+    case PBFFmpegAudioCookieSourceFilterOutput: "filterOutput"
+    default: "unavailable"
+    }
     let values: [String: Any] = [
         "packetPTS": metadata.packetPTS,
         "packetDTS": metadata.packetDTS,
@@ -547,28 +288,14 @@ private func attachFFmpegAudioDiagnosticMetadata(
         "timeBaseNumerator": metadata.timeBaseNumerator,
         "timeBaseDenominator": metadata.timeBaseDenominator,
         "payloadByteCount": metadata.payloadByteCount,
-        "cookieSource": ffmpegAudioCookieSourceLabel(metadata.cookieSource),
+        "cookieSource": cookieSource,
         "trueHDDecoderInputPacketCount": metadata.trueHDDecoderInputPacketCount,
         "trueHDDecoderBatchCount": metadata.trueHDDecoderBatchCount,
         "trueHDAggregatedDecoderBatchCount": metadata.trueHDAggregatedDecoderBatchCount,
         "trueHDOutputSampleBufferCount": metadata.trueHDOutputSampleBufferCount,
         "trueHDLastDecoderBatchInputPacketCount": metadata.trueHDLastDecoderBatchInputPacketCount
     ]
-    CMSetAttachment(
-        sample,
-        key: "com.enchron.playbackcore.ffmpegAudioMetadata" as CFString,
-        value: values as CFDictionary,
-        attachmentMode: kCMAttachmentMode_ShouldNotPropagate
-    )
-}
-
-private func ffmpegAudioCookieSourceLabel(_ source: PBFFmpegAudioCookieSource) -> String {
-    switch source {
-    case PBFFmpegAudioCookieSourceExtradata: "extradata"
-    case PBFFmpegAudioCookieSourceSynthesized: "synthesized"
-    case PBFFmpegAudioCookieSourceFilterOutput: "filterOutput"
-    default: "unavailable"
-    }
+    CMSetAttachment(sample, key: "com.enchron.playbackcore.ffmpegAudioMetadata" as CFString, value: values as CFDictionary, attachmentMode: kCMAttachmentMode_ShouldNotPropagate)
 }
 
 enum AudioSampleProviderError: LocalizedError {

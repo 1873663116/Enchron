@@ -16,18 +16,12 @@ extension SampleBufferPlaybackSession {
             ),
             departing: departing
         )
-        debugStore.emit(
-            mediaSessionID: traceID,
-            node: .rendererInputCoordination,
-            kind: "rendererGraph.replaced",
-            outcome: .succeeded,
-            details: [
-                "graphRevision": String(revision),
-                "departingRenderer": PlaybackTrace.identity(departing),
-                "renderer": PlaybackTrace.identity(replacement),
-                "currentSeconds": String(currentTime().seconds)
-            ]
-        )
+        emit(.rendererInputCoordination, "rendererGraph.replaced", [
+            "graphRevision": String(revision),
+            "departingRenderer": PlaybackTrace.identity(departing),
+            "renderer": PlaybackTrace.identity(replacement),
+            "currentSeconds": String(currentTime().seconds)
+        ])
         return replacement
     }
 
@@ -42,15 +36,6 @@ extension SampleBufferPlaybackSession {
                 )
             }
         #endif
-        debugStore.emit(
-            mediaSessionID: traceID,
-            node: .rendererInputCoordination,
-            kind: "rendererGraph.departingRetired",
-            outcome: .succeeded,
-            details: [
-                "graphRevision": String(graphRevision),
-                "departingRenderer": PlaybackTrace.identity(departing)
-            ]
-        )
+        emit(.rendererInputCoordination, "rendererGraph.departingRetired", ["graphRevision": String(graphRevision), "departingRenderer": PlaybackTrace.identity(departing)])
     }
 }

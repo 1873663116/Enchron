@@ -44,19 +44,14 @@ extension SampleBufferPlaybackSession {
     /// say the samples were taken; only these say whether it intends to render
     /// them.
     func emitRendererRecoveryState(_ stage: String) {
-        debugStore.emit(
-            mediaSessionID: traceID,
-            kind: "videoRenderer.recoveryState",
-            outcome: .succeeded,
-            details: [
-                "stage": stage,
-                "requiresFlush": String(renderer.requiresFlushToResumeDecoding),
-                "status": currentVideoRendererStatus,
-                "error": currentVideoRendererError ?? "none",
-                "hasDisplayedImage": String(renderer.displayedPixelBuffer() != nil),
-                "rate": String(synchronizer.rate),
-                "timeSeconds": String(format: "%.3f", synchronizer.currentTime().seconds)
-            ]
-        )
+        emit("videoRenderer.recoveryState", [
+            "stage": stage,
+            "requiresFlush": String(renderer.requiresFlushToResumeDecoding),
+            "status": currentVideoRendererStatus,
+            "error": currentVideoRendererError ?? "none",
+            "hasDisplayedImage": String(renderer.displayedPixelBuffer() != nil),
+            "rate": String(synchronizer.rate),
+            "timeSeconds": String(format: "%.3f", synchronizer.currentTime().seconds)
+        ])
     }
 }

@@ -110,12 +110,7 @@ extension SampleBufferPlaybackSession {
             targetRate: targetRate
         )
         debugStore.recordControlRejection(rejection)
-        debugStore.emit(
-            mediaSessionID: traceID,
-            kind: PlaybackArtifactEventName.controlRejected(kind).rawValue,
-            outcome: .failed,
-            details: ["reason": reason]
-        )
+        emit(PlaybackArtifactEventName.controlRejected(kind).rawValue, outcome: .failed, ["reason": reason])
     }
 
     func recordSupersededSeekRequest(targetSeconds: Double) {
@@ -125,15 +120,7 @@ extension SampleBufferPlaybackSession {
             targetTimeSeconds: targetSeconds
         ).finishing(as: .terminatedByCleanup)
         debugStore.recordOperation(operation)
-        debugStore.emit(
-            mediaSessionID: traceID,
-            kind: "operation.seek.superseded",
-            outcome: .terminatedByCleanup,
-            details: [
-                "operationID": operation.operationID,
-                "targetSeconds": String(targetSeconds)
-            ]
-        )
+        emit("operation.seek.superseded", outcome: .terminatedByCleanup, ["operationID": operation.operationID, "targetSeconds": String(targetSeconds)])
     }
 
     public func recordRealityKitBinding(entityIdentity: String, active: Bool) {
@@ -141,13 +128,7 @@ extension SampleBufferPlaybackSession {
         if isClosed || (active && current?.entityIdentity != nil && current?.entityIdentity != entityIdentity) ||
             (!active && current?.entityIdentity != nil && current?.entityIdentity != entityIdentity) {
             debugStore.recordStaleRejection()
-            debugStore.emit(
-                mediaSessionID: traceID,
-                node: .realityKitRendererBinding,
-                kind: "realityKit.bindingRejected",
-                outcome: .failed,
-                details: ["entity": entityIdentity]
-            )
+            emit(.realityKitRendererBinding, "realityKit.bindingRejected", outcome: .failed, ["entity": entityIdentity])
             return
         }
         if active, current?.entityIdentity == entityIdentity, current?.active == true { return }
@@ -163,13 +144,7 @@ extension SampleBufferPlaybackSession {
             active: true
         ) : nil
         debugStore.recordRealityKitBinding(record)
-        debugStore.emit(
-            mediaSessionID: traceID,
-            node: .realityKitRendererBinding,
-            kind: active ? "realityKit.bound" : "realityKit.unbound",
-            outcome: active ? .succeeded : .terminatedByCleanup,
-            details: ["entity": entityIdentity]
-        )
+        emit(.realityKitRendererBinding, active ? "realityKit.bound" : "realityKit.unbound", outcome: active ? .succeeded : .terminatedByCleanup, ["entity": entityIdentity])
     }
 
     public func recordPresentationBinding(
@@ -186,13 +161,7 @@ extension SampleBufferPlaybackSession {
             (!attached && current?.realityViewIdentity != nil &&
                 current?.realityViewIdentity != realityViewIdentity) {
             debugStore.recordStaleRejection()
-            debugStore.emit(
-                mediaSessionID: traceID,
-                node: .rendererConsumerBinding,
-                kind: "presentation.bindingRejected",
-                outcome: .failed,
-                details: ["realityView": realityViewIdentity]
-            )
+            emit(.rendererConsumerBinding, "presentation.bindingRejected", outcome: .failed, ["realityView": realityViewIdentity])
             return
         }
         if attached,
@@ -215,16 +184,10 @@ extension SampleBufferPlaybackSession {
             sceneLifecycle: .init(known: sceneLifecycle)
         ) : nil
         debugStore.recordPresentationBinding(record)
-        debugStore.emit(
-            mediaSessionID: traceID,
-            node: .rendererConsumerBinding,
-            kind: attached ? "presentation.attached" : "presentation.detached",
-            outcome: attached ? .succeeded : .terminatedByCleanup,
-            details: [
-                "realityView": realityViewIdentity,
-                "platform": platform
-            ]
-        )
+        emit(.rendererConsumerBinding, attached ? "presentation.attached" : "presentation.detached", outcome: attached ? .succeeded : .terminatedByCleanup, [
+            "realityView": realityViewIdentity,
+            "platform": platform
+        ])
         if attached, activeOperation?.kind == .open {
             finishActiveOperation(.completed)
         }
@@ -234,32 +197,21 @@ extension SampleBufferPlaybackSession {
         guard !isClosed,
               record.mediaSessionID == traceID else {
             debugStore.recordStaleRejection()
-            debugStore.emit(
-                mediaSessionID: traceID,
-                node: .rendererConsumerBinding,
-                kind: "presentation.stateRejected",
-                outcome: .failed
-            )
+            emit(.rendererConsumerBinding, "presentation.stateRejected", outcome: .failed)
             return
         }
         debugStore.recordPresentationState(record)
-        debugStore.emit(
-            mediaSessionID: traceID,
-            node: .rendererConsumerBinding,
-            kind: "presentation.stateChanged",
-            outcome: record.transitionError.availability == .known ? .failed : .succeeded,
-            details: [
-                "requestedMode": record.requestedMode,
-                "phase": record.phase,
-                "sceneContainer": eventValue(record.sceneContainer),
-                "desiredImmersiveViewingMode": eventValue(record.desiredImmersiveViewingMode),
-                "actualImmersiveViewingMode": eventValue(record.actualImmersiveViewingMode),
-                "desiredViewingMode": eventValue(record.desiredViewingMode),
-                "actualViewingMode": eventValue(record.actualViewingMode),
-                "desiredSpatialVideoMode": eventValue(record.desiredSpatialVideoMode),
-                "actualSpatialVideoMode": eventValue(record.actualSpatialVideoMode)
-            ]
-        )
+        emit(.rendererConsumerBinding, "presentation.stateChanged", outcome: record.transitionError.availability == .known ? .failed : .succeeded, [
+            "requestedMode": record.requestedMode,
+            "phase": record.phase,
+            "sceneContainer": eventValue(record.sceneContainer),
+            "desiredImmersiveViewingMode": eventValue(record.desiredImmersiveViewingMode),
+            "actualImmersiveViewingMode": eventValue(record.actualImmersiveViewingMode),
+            "desiredViewingMode": eventValue(record.desiredViewingMode),
+            "actualViewingMode": eventValue(record.actualViewingMode),
+            "desiredSpatialVideoMode": eventValue(record.desiredSpatialVideoMode),
+            "actualSpatialVideoMode": eventValue(record.actualSpatialVideoMode)
+        ])
     }
 
     func eventValue(_ fact: ObservedStringFact) -> String {

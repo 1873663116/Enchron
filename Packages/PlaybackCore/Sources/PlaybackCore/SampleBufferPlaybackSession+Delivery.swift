@@ -49,12 +49,7 @@ extension SampleBufferPlaybackSession {
             finishActiveOperation(.terminatedByCleanup)
         }
         beginOperation(.close)
-        debugStore.emit(
-            mediaSessionID: traceID,
-            node: .rendererInputCoordination,
-            kind: "session.cleanup",
-            outcome: .terminatedByCleanup
-        )
+        emit(.rendererInputCoordination, "session.cleanup", outcome: .terminatedByCleanup)
         closeEndState()
         stopVideoDelivery()
         stopAudioDelivery()
@@ -328,13 +323,7 @@ extension SampleBufferPlaybackSession {
                         sampleOrdinal: sampleOrdinal
                     )
                     if sampleOrdinal <= 8 {
-                        debugStore.emit(
-                            mediaSessionID: traceID,
-                            node: .mediaEventStream,
-                            kind: "videoProvider.read.started",
-                            outcome: .succeeded,
-                            details: ["sampleOrdinal": String(sampleOrdinal)]
-                        )
+                        emit(.mediaEventStream, "videoProvider.read.started", ["sampleOrdinal": String(sampleOrdinal)])
                     }
                     let event = try await provider.nextEvent()
                     emitPlaybackDeliveryStage(
@@ -345,16 +334,7 @@ extension SampleBufferPlaybackSession {
                         outcome: providerEventKind(event)
                     )
                     if sampleOrdinal <= 8 {
-                        debugStore.emit(
-                            mediaSessionID: traceID,
-                            node: .mediaEventStream,
-                            kind: "videoProvider.read.completed",
-                            outcome: .succeeded,
-                            details: [
-                                "eventKind": providerEventKind(event),
-                                "sampleOrdinal": String(sampleOrdinal)
-                            ]
-                        )
+                        emit(.mediaEventStream, "videoProvider.read.completed", ["eventKind": providerEventKind(event), "sampleOrdinal": String(sampleOrdinal)])
                     }
                     switch event {
                     case .sample(let sample):
@@ -501,7 +481,6 @@ extension SampleBufferPlaybackSession {
             }
             if diagnostics.enqueuedSampleCount == 0 {
                 diagnostics.timelineConfiguredBeforeFirstEnqueue = hasStartedTimeline
-                dumpVideoSampleIfRequested(formatSignaledSample)
             }
             let decodeTime = CMSampleBufferGetDecodeTimeStamp(formatSignaledSample)
             let presentationLowerBound = PBFFmpegSampleGetPresentationTimeLowerBound(sourceSample)
@@ -516,18 +495,12 @@ extension SampleBufferPlaybackSession {
                 let enqueueSample = try CMSampleBuffer(copying: renderSample)
                 let input = RendererInputSample(sampleBuffer: enqueueSample)
                 if sampleOrdinal <= 8 {
-                    debugStore.emit(
-                        mediaSessionID: traceID,
-                        node: .rendererInputCoordination,
-                        kind: "videoRenderer.enqueue.started",
-                        outcome: .succeeded,
-                        details: [
-                            "decodeTimeSeconds": String(decodeTime.seconds),
-                            "immediate": String(requiresImmediateDecoderBootstrap),
-                            "presentationTimeSeconds": String(presentationTime.seconds),
-                            "sampleOrdinal": String(sampleOrdinal)
-                        ]
-                    )
+                    emit(.rendererInputCoordination, "videoRenderer.enqueue.started", [
+                        "decodeTimeSeconds": String(decodeTime.seconds),
+                        "immediate": String(requiresImmediateDecoderBootstrap),
+                        "presentationTimeSeconds": String(presentationTime.seconds),
+                        "sampleOrdinal": String(sampleOrdinal)
+                    ])
                 }
                 emitPlaybackDeliveryStage(
                     lane: "video",
@@ -587,16 +560,7 @@ extension SampleBufferPlaybackSession {
                     outcome: String(describing: outcome)
                 )
                 if sampleOrdinal <= 8 {
-                    debugStore.emit(
-                        mediaSessionID: traceID,
-                        node: .rendererInputCoordination,
-                        kind: "videoRenderer.enqueue.completed",
-                        outcome: .succeeded,
-                        details: [
-                            "result": String(describing: outcome),
-                            "sampleOrdinal": String(sampleOrdinal)
-                        ]
-                    )
+                    emit(.rendererInputCoordination, "videoRenderer.enqueue.completed", ["result": String(describing: outcome), "sampleOrdinal": String(sampleOrdinal)])
                 }
             } catch {
                 guard isCurrentVideoDelivery(generation), !isClosed else { return }
@@ -767,16 +731,7 @@ extension SampleBufferPlaybackSession {
                 recordRendererState(at: synchronizer.currentTime())
             }
             if diagnostics.enqueuedSampleCount == 1 {
-                debugStore.emit(
-                    mediaSessionID: traceID,
-                    node: .rendererInputCoordination,
-                    kind: "renderer.firstEnqueue",
-                    outcome: .succeeded,
-                    details: [
-                        "timelineConfiguredBeforeFirstEnqueue": String(hasStartedTimeline),
-                        "sourceEventID": lastSourceEventID
-                    ]
-                )
+                emit(.rendererInputCoordination, "renderer.firstEnqueue", ["timelineConfiguredBeforeFirstEnqueue": String(hasStartedTimeline), "sourceEventID": lastSourceEventID])
                 PlaybackTrace.event(
                     "session.firstEnqueue id=\(traceID) rendererStatus=\(currentVideoRendererStatus) " +
                     "rendererError=\(currentVideoRendererError ?? "none")"
@@ -850,21 +805,13 @@ extension SampleBufferPlaybackSession {
         if let lagObservation {
             publishDeliveryContinuity(lagObservation)
         }
-        debugStore.emit(
-            mediaSessionID: traceID,
-            node: .rendererInputCoordination,
-            kind: "timeline.deliveryLagRecovery.started",
-            outcome: .succeeded,
-            details: [
-                "lagSeconds": String(timelineTime.seconds - presentationEnd.seconds),
-                "recoveryLeadSeconds": String(
-                    requirement.videoEnd.seconds - timelineTime.seconds
-                ),
-                "requiredAudioEndSeconds": String(requirement.audioEnd.seconds),
-                "requiredVideoEndSeconds": String(requirement.videoEnd.seconds),
-                "timelineSeconds": String(timelineTime.seconds)
-            ]
-        )
+        emit(.rendererInputCoordination, "timeline.deliveryLagRecovery.started", [
+            "lagSeconds": String(timelineTime.seconds - presentationEnd.seconds),
+            "recoveryLeadSeconds": String( requirement.videoEnd.seconds - timelineTime.seconds ),
+            "requiredAudioEndSeconds": String(requirement.audioEnd.seconds),
+            "requiredVideoEndSeconds": String(requirement.videoEnd.seconds),
+            "timelineSeconds": String(timelineTime.seconds)
+        ])
         publishTargetTimelineState(at: timelineTime)
         publishDiagnostics(at: timelineTime, force: true)
     }
@@ -876,30 +823,12 @@ extension SampleBufferPlaybackSession {
         let anchor = timelineClockReading().mediaTime
         guard anchor.isNumeric else { return }
         let attempt = wedgeRecoveryLock.withLock { wedgeRecoveryAttempts }
-        debugStore.emit(
-            mediaSessionID: traceID,
-            node: .rendererInputCoordination,
-            kind: "timeline.decoderStallRecovery.started",
-            outcome: .succeeded,
-            details: [
-                "attempt": String(attempt),
-                "anchorSeconds": String(anchor.seconds)
-            ]
-        )
+        emit(.rendererInputCoordination, "timeline.decoderStallRecovery.started", ["attempt": String(attempt), "anchorSeconds": String(anchor.seconds)])
         do {
             try await seek(to: anchor, startsPaused: false, removingDisplayedImage: false)
         } catch {
             guard !(error is CancellationError), !Task.isCancelled else { return }
-            debugStore.emit(
-                mediaSessionID: traceID,
-                node: .rendererInputCoordination,
-                kind: "timeline.decoderStallRecovery.seekEnded",
-                outcome: .succeeded,
-                details: [
-                    "attempt": String(attempt),
-                    "error": String(describing: error)
-                ]
-            )
+            emit(.rendererInputCoordination, "timeline.decoderStallRecovery.seekEnded", ["attempt": String(attempt), "error": String(describing: error)])
         }
     }
 
@@ -951,17 +880,11 @@ extension SampleBufferPlaybackSession {
         if let stallObservation {
             publishDeliveryContinuity(stallObservation)
         }
-        debugStore.emit(
-            mediaSessionID: traceID,
-            node: .rendererInputCoordination,
-            kind: "timeline.displayStallRecovery.started",
-            outcome: .succeeded,
-            details: [
-                "timelineSeconds": String(timelineTime.seconds),
-                "displayedFrameObservationCount": String(displayedFrameObservationCount),
-                "droppedFrames": diagnostics.rendererDroppedFrameCount.map(String.init) ?? "none"
-            ]
-        )
+        emit(.rendererInputCoordination, "timeline.displayStallRecovery.started", [
+            "timelineSeconds": String(timelineTime.seconds),
+            "displayedFrameObservationCount": String(displayedFrameObservationCount),
+            "droppedFrames": diagnostics.rendererDroppedFrameCount.map(String.init) ?? "none"
+        ])
         publishTargetTimelineState(at: timelineTime)
         publishDiagnostics(at: timelineTime, force: true)
     }
@@ -1011,13 +934,7 @@ extension SampleBufferPlaybackSession {
                     sampleOrdinal: sampleOrdinal
                 )
                 if sampleOrdinal <= 64 {
-                    debugStore.emit(
-                        mediaSessionID: traceID,
-                        node: .mediaEventStream,
-                        kind: "audioProvider.read.started",
-                        outcome: .succeeded,
-                        details: ["sampleOrdinal": String(sampleOrdinal)]
-                    )
+                    emit(.mediaEventStream, "audioProvider.read.started", ["sampleOrdinal": String(sampleOrdinal)])
                 }
                 let nextSample: CMSampleBuffer?
                 do {
@@ -1059,27 +976,14 @@ extension SampleBufferPlaybackSession {
                     outcome: nextSample == nil ? "end" : "sample"
                 )
                 if sampleOrdinal <= 64 {
-                    debugStore.emit(
-                        mediaSessionID: traceID,
-                        node: .mediaEventStream,
-                        kind: "audioProvider.read.completed",
-                        outcome: .succeeded,
-                        details: [
-                            "hasSample": String(nextSample != nil),
-                            "sampleOrdinal": String(sampleOrdinal)
-                        ]
-                    )
+                    emit(.mediaEventStream, "audioProvider.read.completed", ["hasSample": String(nextSample != nil), "sampleOrdinal": String(sampleOrdinal)])
                 }
                 guard let sourceSample = nextSample else {
                     markAudioProviderEnded()
                     audioRendererSink.observeRenderingEventsAfterFinishedEnqueuing(
                         handler: rendererInputEventHandler()
                     )
-                    debugStore.emit(
-                        mediaSessionID: traceID,
-                        kind: "audioProvider.inputEnded",
-                        outcome: .succeeded
-                    )
+                    emit("audioProvider.inputEnded")
                     return
                 }
                 let sample = normalizeAudioSampleTimeline(sourceSample)
@@ -1141,13 +1045,7 @@ extension SampleBufferPlaybackSession {
                 )
                 debugStore.recordAudioSample(record)
                 if sampleOrdinal <= 64 {
-                    debugStore.emit(
-                        mediaSessionID: traceID,
-                        node: .rendererInputCoordination,
-                        kind: "audioRenderer.enqueue.started",
-                        outcome: .succeeded,
-                        details: ["sampleOrdinal": String(sampleOrdinal)]
-                    )
+                    emit(.rendererInputCoordination, "audioRenderer.enqueue.started", ["sampleOrdinal": String(sampleOrdinal)])
                 }
                 let input = RendererInputSample(sampleBuffer: sample)
                 let outcome: RendererEnqueueOutcome
@@ -1199,16 +1097,7 @@ extension SampleBufferPlaybackSession {
                     outcome: String(describing: outcome)
                 )
                 if sampleOrdinal <= 64 {
-                    debugStore.emit(
-                        mediaSessionID: traceID,
-                        node: .rendererInputCoordination,
-                        kind: "audioRenderer.enqueue.completed",
-                        outcome: .succeeded,
-                        details: [
-                            "result": String(describing: outcome),
-                            "sampleOrdinal": String(sampleOrdinal)
-                        ]
-                    )
+                    emit(.rendererInputCoordination, "audioRenderer.enqueue.completed", ["result": String(describing: outcome), "sampleOrdinal": String(sampleOrdinal)])
                 }
                 guard handleAudioEnqueueOutcome(outcome) else { return }
                 activationObservation.recordAcceptedAudio(
@@ -1257,12 +1146,7 @@ extension SampleBufferPlaybackSession {
                         ?? "none"
                     details["rendererVolume"] = String(audioRenderer.volume)
                     details["rendererMuted"] = String(audioRenderer.isMuted)
-                    debugStore.emit(
-                        mediaSessionID: traceID,
-                        kind: "audioRenderer.firstEnqueue",
-                        outcome: .succeeded,
-                        details: details
-                    )
+                    emit("audioRenderer.firstEnqueue", details)
                 }
             } catch {
                 guard !Task.isCancelled, !isClosed else { return }
@@ -1331,13 +1215,7 @@ extension SampleBufferPlaybackSession {
             return true
         case .acceptedWithWarnings(let warnings):
             setVideoRendererState(status: "readyWithDecodeFailures", error: warnings.first)
-            debugStore.emit(
-                mediaSessionID: traceID,
-                node: .rendererInputCoordination,
-                kind: "videoRenderer.decodeFailures",
-                outcome: .failed,
-                details: ["errors": warnings.joined(separator: " | ")]
-            )
+            emit(.rendererInputCoordination, "videoRenderer.decodeFailures", outcome: .failed, ["errors": warnings.joined(separator: " | ")])
             return true
         case .cancelledByFlush:
             return false
@@ -1374,13 +1252,7 @@ extension SampleBufferPlaybackSession {
             return true
         case .acceptedWithWarnings(let warnings):
             setAudioRendererError(warnings.first)
-            debugStore.emit(
-                mediaSessionID: traceID,
-                node: .rendererInputCoordination,
-                kind: "audioRenderer.suggestedFlush",
-                outcome: .succeeded,
-                details: ["reasons": warnings.joined(separator: " | ")]
-            )
+            emit(.rendererInputCoordination, "audioRenderer.suggestedFlush", ["reasons": warnings.joined(separator: " | ")])
             return true
         case .cancelledByFlush:
             return false
@@ -1982,13 +1854,7 @@ extension SampleBufferPlaybackSession {
             "effectiveRate": "\(record.effectiveRate)",
             "flushCount": "\(record.flushCount)"
         ]
-        debugStore.emit(
-            mediaSessionID: traceID,
-            node: .rendererInputCoordination,
-            kind: "timelineProgress.\(outcome.rawValue)",
-            outcome: outcome == .notResumed ? .failed : .succeeded,
-            details: details
-        )
+        emit(.rendererInputCoordination, "timelineProgress.\(outcome.rawValue)", outcome: outcome == .notResumed ? .failed : .succeeded, details)
     }
 
     func deliveryContinuityMediaState() -> PlaybackDeliveryContinuityMediaState {
@@ -2045,26 +1911,14 @@ extension SampleBufferPlaybackSession {
     ) {
         debugStore.recordDeliveryContinuity(observation)
         let evidence = observation.evidence
-        debugStore.emit(
-            mediaSessionID: traceID,
-            node: .rendererInputCoordination,
-            kind: "deliveryContinuity.\(observation.phase.rawValue)",
-            outcome: .succeeded,
-            details: [
-                "incidentID": evidence.map { String($0.incidentID) } ?? "none",
-                "detectionSource": evidence?.detectionSource.rawValue ?? "none",
-                "requiredLanes": evidence?.requiredLanes.joined(separator: "+") ?? "none",
-                "rateApplicationGeneration": evidence.map {
-                    String($0.rateApplicationGeneration)
-                } ?? "none",
-                "frozenMediaTimeSeconds": evidence.map {
-                    String($0.frozenMediaTimeSeconds)
-                } ?? "none",
-                "recoveredMediaTimeSeconds": evidence?.recoveredMediaTimeSeconds.map {
-                    String($0)
-                } ?? "none"
-            ]
-        )
+        emit(.rendererInputCoordination, "deliveryContinuity.\(observation.phase.rawValue)", [
+            "incidentID": evidence.map { String($0.incidentID) } ?? "none",
+            "detectionSource": evidence?.detectionSource.rawValue ?? "none",
+            "requiredLanes": evidence?.requiredLanes.joined(separator: "+") ?? "none",
+            "rateApplicationGeneration": evidence.map { String($0.rateApplicationGeneration) } ?? "none",
+            "frozenMediaTimeSeconds": evidence.map { String($0.frozenMediaTimeSeconds) } ?? "none",
+            "recoveredMediaTimeSeconds": evidence?.recoveredMediaTimeSeconds.map { String($0) } ?? "none"
+        ])
         onDeliveryContinuityChange?(observation)
     }
 
@@ -2088,13 +1942,7 @@ extension SampleBufferPlaybackSession {
         if let outcome {
             details["outcome"] = outcome
         }
-        debugStore.emit(
-            mediaSessionID: traceID,
-            node: .rendererInputCoordination,
-            kind: "playbackDelivery.stage.\(lane).\(stage)",
-            outcome: .succeeded,
-            details: details
-        )
+        emit(.rendererInputCoordination, "playbackDelivery.stage.\(lane).\(stage)", details)
     }
 
     func ensureAudioDeliveryStarted() {
@@ -2143,22 +1991,14 @@ extension SampleBufferPlaybackSession {
                 let accumulatedPresentationEndSeconds = accumulatedPresentationEnd
                     .flatMap(numericSeconds)
                     .map { String($0) } ?? "none"
-                debugStore.emit(
-                    mediaSessionID: traceID,
-                    node: .rendererInputCoordination,
-                    kind: "audioRenderer.prerollCompleted",
-                    outcome: .succeeded,
-                    details: [
-                        "requiredEndSeconds": String(requiredEnd.seconds),
-                        "timelineStartSeconds": String(timelineStart.seconds),
-                        "accumulatedPresentationEndSeconds": accumulatedPresentationEndSeconds,
-                        "streamEpoch": String(audioStreamEpoch),
-                        "rendererStatus": audioRendererStatusLabel,
-                        "rendererError": audioRenderer.error?.localizedDescription
-                            ?? currentAudioRendererError
-                            ?? "none"
-                    ]
-                )
+                emit(.rendererInputCoordination, "audioRenderer.prerollCompleted", [
+                    "requiredEndSeconds": String(requiredEnd.seconds),
+                    "timelineStartSeconds": String(timelineStart.seconds),
+                    "accumulatedPresentationEndSeconds": accumulatedPresentationEndSeconds,
+                    "streamEpoch": String(audioStreamEpoch),
+                    "rendererStatus": audioRendererStatusLabel,
+                    "rendererError": audioRenderer.error?.localizedDescription ?? currentAudioRendererError ?? "none"
+                ])
                 updateReadiness(.playable, reason: "startGate")
                 return
             }
@@ -2177,13 +2017,7 @@ extension SampleBufferPlaybackSession {
         onDiagnosticsChange?(diagnostics)
         let label = state.rawValue
         logger.info("readiness.state state=\(label, privacy: .public) reason=\(reason, privacy: .public)")
-        debugStore.emit(
-            mediaSessionID: traceID,
-            node: .rendererInputCoordination,
-            kind: "session.readiness",
-            outcome: .succeeded,
-            details: ["state": label, "reason": reason]
-        )
+        emit(.rendererInputCoordination, "session.readiness", ["state": label, "reason": reason])
     }
 
     func retireAudio(
@@ -2591,45 +2425,30 @@ extension SampleBufferPlaybackSession {
             error: rendererError
         ))
         if didChange {
-            debugStore.emit(
-                mediaSessionID: traceID,
-                node: .rendererInputCoordination,
-                kind: "audioRenderer.statusChanged",
-                outcome: rendererStatus == "failed" ? .failed : .succeeded,
-                details: [
-                    "streamEpoch": String(audioStreamEpoch),
-                    "status": rendererStatus,
-                    "error": rendererError ?? "none",
-                    "volume": String(audioRenderer.volume),
-                    "muted": String(audioRenderer.isMuted)
-                ]
-            )
+            emit(.rendererInputCoordination, "audioRenderer.statusChanged", outcome: rendererStatus == "failed" ? .failed : .succeeded, [
+                "streamEpoch": String(audioStreamEpoch),
+                "status": rendererStatus,
+                "error": rendererError ?? "none",
+                "volume": String(audioRenderer.volume),
+                "muted": String(audioRenderer.isMuted)
+            ])
         }
     }
 
     func recordAudioRateActivation(rate: Float, time: CMTime, reason: String) {
         guard hasAudio else { return }
         let actualTime = synchronizer.currentTime()
-        debugStore.emit(
-            mediaSessionID: traceID,
-            node: .rendererInputCoordination,
-            kind: "audioRenderer.rateActivated",
-            outcome: .succeeded,
-            details: [
-                "streamEpoch": String(describing: audioStreamEpoch),
-                "rate": String(rate),
-                "timeSeconds": numericSeconds(time).map { String($0) } ?? "invalid",
-                "application": "setRateAtHostTime",
-                "immediateActualRate": String(CMTimebaseGetRate(synchronizer.timebase)),
-                "immediateCurrentTimeSeconds": numericSeconds(actualTime)
-                    .map { String($0) } ?? "invalid",
-                "reason": reason,
-                "rendererStatus": audioRendererStatusLabel,
-                "rendererError": audioRenderer.error?.localizedDescription
-                    ?? currentAudioRendererError
-                    ?? "none"
-            ]
-        )
+        emit(.rendererInputCoordination, "audioRenderer.rateActivated", [
+            "streamEpoch": String(describing: audioStreamEpoch),
+            "rate": String(rate),
+            "timeSeconds": numericSeconds(time).map { String($0) } ?? "invalid",
+            "application": "setRateAtHostTime",
+            "immediateActualRate": String(CMTimebaseGetRate(synchronizer.timebase)),
+            "immediateCurrentTimeSeconds": numericSeconds(actualTime) .map { String($0) } ?? "invalid",
+            "reason": reason,
+            "rendererStatus": audioRendererStatusLabel,
+            "rendererError": audioRenderer.error?.localizedDescription ?? currentAudioRendererError ?? "none"
+        ])
     }
 
     var audioRendererStatusLabel: String {
@@ -2677,12 +2496,7 @@ extension SampleBufferPlaybackSession {
             providerProvenance: provider.info.providerKind
         )
         debugStore.recordMediaEvent(event)
-        debugStore.emit(
-            mediaSessionID: traceID,
-            node: .mediaEventStream,
-            kind: "provider.inputEnded",
-            outcome: .succeeded
-        )
+        emit(.mediaEventStream, "provider.inputEnded")
     }
 
     func handleProviderControlEvent(_ kind: MediaEventKind) async {
@@ -2711,16 +2525,7 @@ extension SampleBufferPlaybackSession {
             providerProvenance: provider.info.providerKind
         )
         debugStore.recordMediaEvent(event)
-        debugStore.emit(
-            mediaSessionID: traceID,
-            node: .mediaEventStream,
-            kind: PlaybackArtifactEventName.providerControl(kind).rawValue,
-            outcome: .succeeded,
-            details: [
-                "streamEpoch": String(streamEpoch),
-                "formatRevision": String(formatRevision)
-            ]
-        )
+        emit(.mediaEventStream, PlaybackArtifactEventName.providerControl(kind).rawValue, ["streamEpoch": String(streamEpoch), "formatRevision": String(formatRevision)])
         didRecordFormat = false
         resetVideoEndState()
         flushCount += 1
@@ -2883,17 +2688,11 @@ extension SampleBufferPlaybackSession {
         updateLifecycle(.ended)
         recordTimelineControlState()
         publishDiagnostics(at: endTime, force: true)
-        debugStore.emit(
-            mediaSessionID: traceID,
-            node: .rendererInputCoordination,
-            kind: "timeline.ended",
-            outcome: .succeeded,
-            details: [
-                "reason": "inputEndedBeforeActivation",
-                "requestedSeconds": String(requestedTimelineStart.seconds),
-                "endSeconds": String(endSeconds)
-            ]
-        )
+        emit(.rendererInputCoordination, "timeline.ended", [
+            "reason": "inputEndedBeforeActivation",
+            "requestedSeconds": String(requestedTimelineStart.seconds),
+            "endSeconds": String(endSeconds)
+        ])
         onStatusChange?(.ended(receipt))
     }
 
