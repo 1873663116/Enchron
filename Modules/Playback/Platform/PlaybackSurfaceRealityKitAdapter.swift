@@ -1,6 +1,36 @@
+import CoreVideo
 import EnvironmentSceneContract
 import Foundation
 import RealityKit
+
+public nonisolated enum EnvironmentLightSpillGammaPolicy {
+    public static func resolve(
+        hdrType: PlaybackModel.HDRType?,
+        videoBitDepth: Int,
+        displayedPixelFormat: OSType?
+    ) -> Float {
+        guard hdrType == .sdr else { return 1 }
+        if videoBitDepth > 8 { return 2.2 }
+        if let displayedPixelFormat, isTenBitPixelFormat(displayedPixelFormat) { return 2.2 }
+        return 1
+    }
+
+    public static func isTenBitPixelFormat(_ format: OSType) -> Bool {
+        switch format {
+        case kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange,
+             kCVPixelFormatType_420YpCbCr10BiPlanarFullRange,
+             kCVPixelFormatType_422YpCbCr10BiPlanarVideoRange,
+             kCVPixelFormatType_422YpCbCr10BiPlanarFullRange,
+             kCVPixelFormatType_444YpCbCr10BiPlanarVideoRange,
+             kCVPixelFormatType_444YpCbCr10BiPlanarFullRange,
+             kCVPixelFormatType_Lossless_420YpCbCr10PackedBiPlanarVideoRange,
+             kCVPixelFormatType_Lossy_420YpCbCr10PackedBiPlanarVideoRange:
+            return true
+        default:
+            return false
+        }
+    }
+}
 
 @MainActor
 enum PlaybackSurfacePlacement {
@@ -42,7 +72,8 @@ enum PlaybackSurfacePlacement {
 
     static func screenState(
         pose: PlaybackDockedPose,
-        videoTexture: TextureResource?
+        videoTexture: TextureResource?,
+        lightSpillGamma: Float = 1
     ) -> EnvironmentScreenState {
         EnvironmentScreenState(
             center: pose.center,
@@ -50,7 +81,8 @@ enum PlaybackSurfacePlacement {
             up: pose.up,
             halfWidth: pose.halfWidth,
             halfHeight: pose.halfHeight,
-            videoTexture: videoTexture
+            videoTexture: videoTexture,
+            lightSpillGamma: lightSpillGamma
         )
     }
 }

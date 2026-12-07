@@ -27,6 +27,7 @@ public final class OceanEnvironmentScene: EnvironmentScene {
     public static let videoTextureParameter = "VideoTexture"
     public static let reflectionStrengthParameter = "ReflectionStrength"
     public static let areaLightStrengthParameter = "AreaLightStrength"
+    public static let lightSpillGammaParameter = "LightSpillGamma"
 
     public nonisolated static let descriptor = EnvironmentSceneDescriptor(
         identifier: "ocean",
@@ -98,6 +99,7 @@ public final class OceanEnvironmentScene: EnvironmentScene {
         var right: SIMD2<Float>?
         var reflectionStrength: Float
         var areaLightStrength: Float
+        var lightSpillGamma: Float
         var videoTextureID: ObjectIdentifier?
     }
 
@@ -209,6 +211,7 @@ public final class OceanEnvironmentScene: EnvironmentScene {
             right: nil,
             reflectionStrength: screen != nil ? authored.reflectionStrength : 0,
             areaLightStrength: screen != nil ? authored.areaLightStrength : 0,
+            lightSpillGamma: screen?.lightSpillGamma ?? 1,
             videoTextureID: screen?.videoTexture.map { ObjectIdentifier($0) }
         )
         var normalizedRight: SIMD2<Float>?
@@ -235,12 +238,18 @@ public final class OceanEnvironmentScene: EnvironmentScene {
             }
             try? material.setParameter(name: Self.reflectionStrengthParameter, value: .float(authored.reflectionStrength))
             try? material.setParameter(name: Self.areaLightStrengthParameter, value: .float(authored.areaLightStrength))
+            if material.parameterNames.contains(Self.lightSpillGammaParameter) {
+                try? material.setParameter(name: Self.lightSpillGammaParameter, value: .float(screen.lightSpillGamma))
+            }
             if let texture = screen.videoTexture {
                 try? material.setParameter(name: Self.videoTextureParameter, value: .textureResource(texture))
             }
         } else {
             try? material.setParameter(name: Self.reflectionStrengthParameter, value: .float(0))
             try? material.setParameter(name: Self.areaLightStrengthParameter, value: .float(0))
+            if material.parameterNames.contains(Self.lightSpillGammaParameter) {
+                try? material.setParameter(name: Self.lightSpillGammaParameter, value: .float(1))
+            }
         }
         model.materials[0] = material
         source.components.set(model)
@@ -268,6 +277,9 @@ public final class OceanEnvironmentScene: EnvironmentScene {
            var material = model.materials.first as? ShaderGraphMaterial {
             try? material.setParameter(name: Self.reflectionStrengthParameter, value: .float(0))
             try? material.setParameter(name: Self.areaLightStrengthParameter, value: .float(0))
+            if material.parameterNames.contains(Self.lightSpillGammaParameter) {
+                try? material.setParameter(name: Self.lightSpillGammaParameter, value: .float(1))
+            }
             model.materials[0] = material
             source.components.set(model)
         }

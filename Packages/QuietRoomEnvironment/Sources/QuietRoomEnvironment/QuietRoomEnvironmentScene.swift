@@ -13,6 +13,7 @@ public final class QuietRoomEnvironmentScene: EnvironmentScene {
     public static let screenLightGainParameter = "screen_light_gain"
     public static let screenLodNearParameter = "screen_lod_near"
     public static let screenLodFarParameter = "screen_lod_far"
+    public static let lightSpillGammaParameter = "LightSpillGamma"
     public static let authoredVideoWidth: Float = 1920
     public static let tileNamePrefixes = ["Floor_", "Ceil_"]
     public static let instancedTilesNamePrefix = "QuietRoomTiles"
@@ -108,6 +109,9 @@ public final class QuietRoomEnvironmentScene: EnvironmentScene {
                 try? material.setParameter(name: Self.screenHalfHeightParameter, value: .float(screen.halfHeight))
                 try? material.setParameter(name: Self.screenForwardParameter, value: .simd3Float(screen.normal))
                 try? material.setParameter(name: Self.screenLightGainParameter, value: .float(surface.authoredLightGain))
+                if material.parameterNames.contains(Self.lightSpillGammaParameter) {
+                    try? material.setParameter(name: Self.lightSpillGammaParameter, value: .float(screen.lightSpillGamma))
+                }
                 if let texture = screen.videoTexture {
                     let bias = log2(Self.authoredVideoWidth / Float(max(texture.width, 1)))
                     try? material.setParameter(name: Self.screenLodNearParameter, value: .float(max(surface.authoredLodNear - bias, 0)))
@@ -116,6 +120,9 @@ public final class QuietRoomEnvironmentScene: EnvironmentScene {
                 }
             } else {
                 try? material.setParameter(name: Self.screenLightGainParameter, value: .float(0))
+                if material.parameterNames.contains(Self.lightSpillGammaParameter) {
+                    try? material.setParameter(name: Self.lightSpillGammaParameter, value: .float(1))
+                }
             }
             model.materials[surface.materialIndex] = material
             surface.entity.components.set(model)

@@ -1,4 +1,5 @@
 import AVFoundation
+import CoreVideo
 import DesignSystem
 import EnvironmentSceneContract
 import GameController
@@ -566,6 +567,7 @@ public struct ImmersiveSpaceView: View {
         return entity
     }()
     @State private var world = WorldSceneState()
+    @State private var lastAppliedLightSpillGamma: Float?
     @State private var subtitleSurface = PlaybackSubtitleSurface()
     @State private var subtitleFollower = PanoramaSubtitleFollower()
     @State private var realityViewUpdateScheduler = PlaybackRealityViewUpdateScheduler()
@@ -805,6 +807,12 @@ public struct ImmersiveSpaceView: View {
         .onChange(of: playbackRuntime.productLifecycle) { _, lifecycle in
             applyVideoPlaybackToEnvironment(lifecycle)
         }
+        .onChange(of: environmentLightSpillGamma) { _, _ in
+            guard let scene = world.scene,
+                  let root = world.entity,
+                  let pose = world.lastDockedPose else { return }
+            updateEnvironmentScreen(scene, root: root, pose: pose)
+        }
         .onChange(of: appModel.playbackPresentation) { previous, current in
             appModel.recordSurfaceInputProbe(
                 "presentation \(previous.rawValue) -> \(current.rawValue)"
@@ -865,6 +873,13 @@ public struct ImmersiveSpaceView: View {
                 MainActor.assumeIsolated {
                     recordLoadedEnvironmentIfReady()
                     refreshReflectionTexture()
+                    if requestedPresentation == .docked,
+                       let scene = world.scene,
+                       let root = world.entity,
+                       let pose = world.lastDockedPose,
+                       environmentLightSpillGamma != lastAppliedLightSpillGamma {
+                        updateEnvironmentScreen(scene, root: root, pose: pose)
+                    }
                 }
             }
         }
@@ -912,6 +927,16 @@ public struct ImmersiveSpaceView: View {
         }
     }
 
+    private var environmentLightSpillGamma: Float {
+        EnvironmentLightSpillGammaPolicy.resolve(
+            hdrType: playbackRuntime.displayMediaProfile?.hdrType,
+            videoBitDepth: playbackRuntime.diagnostics.videoBitDepth,
+            displayedPixelFormat: playbackRuntime.renderer?.displayedPixelBuffer().map {
+                CVPixelBufferGetPixelFormatType($0)
+            }
+        )
+    }
+
     private func updateEnvironmentScreen(
         _ scene: any EnvironmentScene,
         root: Entity,
@@ -925,9 +950,14 @@ public struct ImmersiveSpaceView: View {
             texture = reflectionTexture.textureResource
         }
         scene.update(
-            PlaybackSurfacePlacement.screenState(pose: pose, videoTexture: texture),
+            PlaybackSurfacePlacement.screenState(
+                pose: pose,
+                videoTexture: texture,
+                lightSpillGamma: environmentLightSpillGamma
+            ),
             in: root
         )
+        lastAppliedLightSpillGamma = environmentLightSpillGamma
         guard texture != nil, hasRecordedReflectionTextureDelivery == false else { return }
         hasRecordedReflectionTextureDelivery = true
         appModel.recordSurfaceInputProbe(
@@ -2273,6 +2303,7 @@ public struct ImmersiveSpaceView: View {
             anchor.removeFromParent()
         }
         world.reset()
+        lastAppliedLightSpillGamma = nil
         appModel.clearEnvironmentSceneEffectObservation()
 #if DEBUG
         appModel.recordSurfaceInputProbe("worldUnload reason=\(reason)")

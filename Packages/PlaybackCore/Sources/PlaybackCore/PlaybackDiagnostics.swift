@@ -74,6 +74,7 @@ public struct PlaybackDiagnostics: Sendable, Equatable {
     public var durationSeconds = 0.0
     public var nominalFrameRate = 0.0
     public var videoReorderDepth = 0
+    public var videoBitDepth = 0
     public var decodedBytesPerPixel = 0.0
     public var enqueuedSampleCount = 0
     public var timelineConfiguredBeforeFirstEnqueue: Bool?
