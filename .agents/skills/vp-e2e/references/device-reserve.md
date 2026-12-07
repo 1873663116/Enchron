@@ -60,4 +60,4 @@ fixture：`Samples/Spatial/MVHEVC-Apple-Official/spatial_lighthouse_flowers_wave
 
 ## 执行入口
 
-真机回归的用例入口是 `VisionProCoreRegression.xctestplan`（Physical Vision Pro 配置），保留类用例即上文逐条所列。矩阵与扫描类工装（如 `Scripts/verification/playback_mode_matrix.py`）的目标设备由 `ENCHRON_TARGET_DEVICE` 选定，实现见 `Scripts/verification/enchron_target.py`。合并证据中，W3 改动的真机特例以 manifest 的 `realDeviceDecode` 字段声明，`capability` 取本清单的条目名（标准见 [docs/MERGE_EVIDENCE.md](../../../../docs/MERGE_EVIDENCE.md)）。
+真机回归的用例入口是 `VisionProCoreRegression.xctestplan`（Physical Vision Pro 配置），保留类用例即上文逐条所列。目标设备由 `ENCHRON_TARGET_DEVICE` 选定，实现见 `Scripts/verification/enchron_target.py`。合并证据中，W3 改动的真机特例以 manifest 的 `realDeviceDecode` 字段声明，`capability` 取本清单的条目名（标准见 [docs/MERGE_EVIDENCE.md](../../../../docs/MERGE_EVIDENCE.md)）。

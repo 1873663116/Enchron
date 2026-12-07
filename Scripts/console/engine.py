@@ -1329,19 +1329,61 @@ def _trust_certificate(
     time.sleep(3.0)
 
 
-STRUCTURAL_CHECKS: dict[str, tuple[str, ...]] | None = None
+def _playback_core_test(test_name: str) -> tuple[str, ...]:
+    return (
+        "swift",
+        "test",
+        "--package-path",
+        "Packages/PlaybackCore",
+        "--filter",
+        test_name,
+    )
+
+
+STRUCTURAL_CHECKS: dict[str, tuple[str, ...]] = {
+    "format-description-identity": (
+        "python3",
+        "Scripts/rules/verify_format_description_identity.py",
+    ),
+    "media-byte-stream-conformance": (
+        "python3",
+        "Scripts/rules/verify_media_byte_stream_conformance.py",
+    ),
+    "playback-core-network-resilience": (
+        "swift",
+        "test",
+        "--package-path",
+        "Packages/PlaybackCore",
+        "--filter",
+        "HTTPMediaSourceRangeTests",
+    ),
+    "subtitle-lane-seek": _playback_core_test(
+        "subtitleLaneCoversTheSeekTargetAfterASeek"
+    ),
+    "audio-history-continuity": _playback_core_test(
+        "switchingBackToAPartiallyBufferedAudioStreamKeepsSamplesContinuous|"
+        "anAudioStreamThatWasNotBufferedIsReplayedFromItsHistory|"
+        "audioReaderAfterASeekStartsAtTheSeekTarget"
+    ),
+    "audio-retirement-open": _playback_core_test(
+        "audioOpenFailureRetiresAudioButVideoStillDelivers"
+    ),
+    "audio-retirement-prewarm": _playback_core_test(
+        "audioThatNeverPrerollsKeepsTheSessionLoadingWithoutRetiringAudio"
+    ),
+    "audio-retirement-playback": _playback_core_test(
+        "audioReadFailureFailsTheWholeSession"
+    ),
+    "audio-retirement-seek": _playback_core_test(
+        "audioSeekOpenFailureFailsTheWholeSession"
+    ),
+    "audio-retirement-renderer": _playback_core_test(
+        "audioRendererFailureFailsTheWholeSession"
+    ),
+}
 
 
 def _structural_commands() -> dict[str, tuple[str, ...]]:
-    global STRUCTURAL_CHECKS
-    if STRUCTURAL_CHECKS is None:
-        sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "verification"))
-        import regression_operation_adapter as adapter
-
-        STRUCTURAL_CHECKS = {
-            str(name): tuple(str(item) for item in command)
-            for name, command in adapter.STRUCTURAL_CHECKS.items()
-        }
     return STRUCTURAL_CHECKS
 
 

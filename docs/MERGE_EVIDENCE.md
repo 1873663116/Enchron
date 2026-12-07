@@ -1,6 +1,6 @@
 # 合并证据与授权
 
-本文定义 Enchron 的合并证据强度、语义改动分类、授权裁决和 RunReceipt。`Scripts/rules/merge_evidence_tier.py` 计算证据 Tier，`Scripts/rules/merge_authority.py` 生成并复验合并授权凭据。两项职责相互独立。
+本文定义 Enchron 的合并证据强度、语义改动分类与合并门禁。合并检查通过 `Scripts/console/cli.py merge check` 执行。
 
 ## 两个正交维度
 
@@ -78,14 +78,7 @@ RunReceipt 使用 `enchron.merge-run-receipt/v1` schema。JSON 键按字典序�
 以下示例为 W2 的行为保持重构。证据路径可以指向单个文件或目录；目录内的每个普通文件都会单独绑定。
 
 ```sh
-python3 Scripts/rules/merge_authority.py generate origin/main..HEAD \
-  --change-kind behavior-preserving-refactor \
-  --evidence verification-green=.scratch/Verification/runs/<run>/summary.json \
-  --evidence simulator-e2e=.scratch/e2e/<run> \
-  --output .scratch/merge/run-receipt.json
-
-python3 Scripts/rules/merge_authority.py verify \
-  --receipt .scratch/merge/run-receipt.json
+python3 Scripts/console/cli.py merge check
 ```
 
 证据不足时不会写出 RunReceipt。`AutoMergeEligible` 仅表示当前 ChangeKind 允许机器在全部证据成立后授予自动合并资格；它不绕过仓库的其他检查。
@@ -95,26 +88,15 @@ python3 Scripts/rules/merge_authority.py verify \
 `HumanReviewRequired` 必须先生成 approval receipt。审批凭据绑定当前 range、base/head OID、diff 哈希、逐路径分类、Tier、全部 ChangeKind、裁决、审批主体和外部审批引用。它没有全局通配能力，也不能移用到另一个 HEAD。
 
 ```sh
-python3 Scripts/rules/merge_authority.py approve origin/main..HEAD \
-  --change-kind module-ownership \
-  --authority reviewer@example.com \
-  --reference decision://merge-governance-cutover \
-  --output .scratch/merge/approval.json
-
-python3 Scripts/rules/merge_authority.py generate origin/main..HEAD \
-  --change-kind module-ownership \
-  --evidence verification-green=.scratch/Verification/runs/<run>/summary.json \
-  --evidence simulator-e2e=.scratch/e2e/<run> \
-  --evidence device-hub-input=.scratch/device-hub/<run> \
-  --approval .scratch/merge/approval.json \
-  --output .scratch/merge/run-receipt.json
+python3 Scripts/console/cli.py plan check
+python3 Scripts/console/cli.py tier static
 ```
 
 已经获得人工批准、但证据尚未跑完的改动可以先保存 approval receipt，待产物齐备后再生成 RunReceipt。审批不能降低 Tier，也不能代替缺失证据。对于 `AutoMergeEligible` 的改动，`--approval` 是可选项；若本次改动已经人工批准，仍可附加同样的 approval receipt，使批准事实与最终 RunReceipt 一起绑定。
 
 ## verification 中的分类器
 
-`run_verification.py` 无参数运行 `merge_evidence_tier.py`，只把范围分类和所需证据写入 structure 日志。该步骤不生成授权，也不把任何 Tier 翻译为自动合并资格。真正的合并授权来自 `merge_authority.py generate` 产出的 RunReceipt，并以 `verify` 的成功复验为准。
+合并门禁由 `Scripts/console/merge_gate.py` 串联 static、build 与 unit 三层校验，并把结果写入 `TestEvidence/console/merges/`。
 
 ## 执法者自改由谁看住
 

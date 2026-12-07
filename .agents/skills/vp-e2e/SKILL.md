@@ -108,11 +108,6 @@ python3 Scripts/console/transport.py --device <UDID> halt
 
 ## Helpers
 
-另有两条回归通道，它们回答的问题与操作单元不同，三者不能互相替代：
+回归与验证入口统一为 `Scripts/console/cli.py`。
 
-- `Scripts/verification/reachability_matrix.py` 是物理可达性基线。操作单元问的是「产品做对了没有」，可达性基线问的是「操作送不送得到」。它与操作单元共用同一份源码派生清单作为轴。
-- `Scripts/verification/playback_mode_matrix.py` 是播放模式矩阵，轴是片源 × 呈现路径，回答「某种媒体在某条路径上放不放得出来」。它与具体操作无关。
-
-回归入口是 `Scripts/console/cli.py`。
-
-其余工装：`playback_open_sweep.py` 做宽度优先的多片源扫描；`extract_visionpro_ui_recording.py` 从 `.xcresult` 或一个模拟器分段提取录屏；Catalog 由 `Config/regression/catalog-v2.json` 经 `Scripts/regression/materialize_catalog_v2.py` 生成。
+其余工装：`playback_open_sweep.py` 做宽度优先的多片源扫描；`extract_visionpro_ui_recording.py` 从 `.xcresult` 或一个模拟器分段提取录屏。

@@ -125,7 +125,7 @@ for the same reason. `ServerId` and `UserId` matched the head of
 rest of the same word - `entifier`, `entity` - as something named in between,
 so the word rejected itself for standing next to itself. This repository
 already spells these keys out in full: `serverIdentityDigest` in
-`Scripts/verification/reachability_matrix.py`, `server_identity_digest` on the
+the reachability matrix, `server_identity_digest` on the
 signature that carries it.
 """
 ACCOUNT_NAMES = ("EMBY_USER", "SMB_USER", "WEBDAV_USER")
@@ -211,7 +211,6 @@ BOUNDARY_ADDRESSES = boundary_addresses()
 def scan_roots() -> tuple[Path, ...]:
     return (
         REPOSITORY_ROOT / "Scripts/verification",
-        REPOSITORY_ROOT / "Scripts/regression",
         REPOSITORY_ROOT / "Config",
     )
 

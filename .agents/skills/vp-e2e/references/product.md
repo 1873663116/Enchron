@@ -22,7 +22,7 @@
 
 ## 矩阵与扫描
 
-`Scripts/verification/playback_mode_matrix.py` 是播放模式矩阵 runner：一个 cell 等于 clip × path × rep，每个 cell 独立执行 ensure-session，verdict 落入 `results.jsonl`。覆盖矩阵以它执行。
+播放呈现覆盖通过 `Scripts/console/cli.py` 与对应场景单元在设备或模拟器上执行。
 
 **一次调查只允许一个常驻 runner。** 每 cell 独立 ensure-session 的前提是整轮矩阵独占目标设备。旧 runner 未停止时两者会争用目标：新 runner 停在 `Writing result bundle` 且从不开始自身测试，旧 runner 照常应答 preamble 与 tap，于是 cell 表现为打开成功随后挂起，并报出产品并未造成的 settle 超时。判别签名是：该 cell 的 `controller/runner.log` 不含任何 `t = …s` 行，而同 cell 的命令全部返回成功。
 

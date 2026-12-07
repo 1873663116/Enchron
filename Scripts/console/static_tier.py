@@ -24,7 +24,6 @@ CODE_ONLY_CHECKERS = (
     "verify_debug_boundary.py",
     "verify_unittest_main_guard.py",
     "verify_localizations.py",
-    "harness_primitives_gate.py",
     "check_no_literal_rfc1918.py",
     "check_ats_cleartext_policy.py",
     "check_media_source_resolution.py",

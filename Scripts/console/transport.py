@@ -31,11 +31,11 @@ APP_REQUEST_SLOT_POLL_INTERVAL_SECONDS = 0.5
 DEFERRED_COMMAND_SLOT_HOLD_SECONDS = 1.5 * APP_REQUEST_SLOT_POLL_INTERVAL_SECONDS
 APP_COMMAND_RESPONSE_POLL_SECONDS = 0.02
 COMMAND_NOTIFICATION = "com.enchron.interactive-device-ui.command"
-SCRIPTS_ROOT = Path(__file__).resolve().parents[1]
-if str(SCRIPTS_ROOT) not in sys.path:
-    sys.path.insert(0, str(SCRIPTS_ROOT))
-from regression.core.contracts import BoundLane
-from regression.execution_identity import (
+CONSOLE_ROOT = Path(__file__).resolve().parent
+if str(CONSOLE_ROOT) not in sys.path:
+    sys.path.insert(0, str(CONSOLE_ROOT))
+from lane_identity import (
+    BoundLane,
     PhysicalVisionOSDevice,
     PhysicalVisionOSDeviceRegistry,
     PhysicalVisionOSDeviceRegistrySource,
