@@ -22,7 +22,7 @@ nonisolated final class PlaybackRealityPresenterTests: XCTestCase {
         verticalFill: Float = 1,
         occlusion: PlaybackWindowChromeOcclusion = .none,
         on videoEntity: Entity = Entity()
-    ) throws -> (Entity, CollisionComponent.ShapeResource) {
+    ) throws -> (Entity, ShapeResource) {
         let surface = PlaybackVideoEntityStore().windowInteractionSurface
         PlaybackWindowInteractionSurface.install(surface, on: videoEntity, screenSize: [2.4, 1], verticalFill: verticalFill, occlusion: occlusion)
         let collision = try XCTUnwrap(surface.components[CollisionComponent.self])

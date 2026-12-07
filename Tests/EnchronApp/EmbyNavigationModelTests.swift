@@ -4,66 +4,31 @@ import Testing
 @Suite("Emby navigation")
 @MainActor
 struct EmbyNavigationModelTests {
-    @Test("Navigation position survives a browser unmount")
-    func navigationPositionSurvivesBrowserUnmount() {
-        let applicationNavigation = MediaServerNavigationModel()
-        var mountedBrowserNavigation: MediaServerNavigationModel? = applicationNavigation
+    @Test("Navigation position survives unmount, sidebar selection clears detail, and sign-out resets to home")
+    func navigationLifecycle() async {
+        let appNav = MediaServerNavigationModel()
+        var mounted: MediaServerNavigationModel? = appNav
         let libraryID = MediaServerItemID(rawValue: "movies")
-        let item = movie(id: "selected-movie")
-
-        mountedBrowserNavigation?.select(.library(libraryID))
-        mountedBrowserNavigation?.open(item)
-        mountedBrowserNavigation = nil
-
-        let remountedBrowserNavigation = applicationNavigation
-        #expect(remountedBrowserNavigation.destination == .library(libraryID))
-        #expect(remountedBrowserNavigation.path == [item])
-    }
-
-    @Test("Selecting a sidebar destination clears the detail path")
-    func sidebarSelectionClearsDetailPath() {
-        let navigation = MediaServerNavigationModel()
-        navigation.open(movie(id: "selected-movie"))
-
-        navigation.select(.library(MediaServerItemID(rawValue: "movies")))
-
-        #expect(navigation.destination == .library(MediaServerItemID(rawValue: "movies")))
-        #expect(navigation.path.isEmpty)
-    }
-
-    @Test("Signing out resets navigation to home")
-    func signOutResetsNavigation() async {
-        let navigation = MediaServerNavigationModel()
-        navigation.select(.library(MediaServerItemID(rawValue: "movies")))
-        navigation.open(movie(id: "selected-movie"))
-        let session = MediaServerSessionViewModel(
-            client: MediaBrowserClient(clientIdentity: MediaServerClientIdentity(
-                name: "Enchron tests",
-                version: "1",
-                deviceName: "Test",
-                deviceID: "test"
-            )),
-            store: EmptyServerStore(),
-            navigation: navigation
-        )
-
-        await session.signOut()
-
-        #expect(navigation.destination == .home)
-        #expect(navigation.path.isEmpty)
-    }
-
-    private func movie(id: String) -> MediaServerLibraryItem {
-        .movie(MediaServerMovie(metadata: MediaServerItemMetadata(
-            id: MediaServerItemID(rawValue: id),
-            name: id,
-            imageTags: MediaServerImageTags(),
-            overview: nil,
-            runTimeTicks: nil,
-            userData: nil,
-            entityTag: nil,
-            sizeInBytes: nil
+        let item = MediaServerLibraryItem.movie(.init(metadata: .init(
+            id: .init(rawValue: "selected-movie"), name: "selected-movie", imageTags: .init(),
+            overview: nil, runTimeTicks: nil, userData: nil, entityTag: nil, sizeInBytes: nil
         )))
+
+        mounted?.select(.library(libraryID))
+        mounted?.open(item)
+        mounted = nil
+        #expect(appNav.destination == .library(libraryID) && appNav.path == [item])
+
+        appNav.select(.library(libraryID))
+        #expect(appNav.destination == .library(libraryID) && appNav.path.isEmpty)
+
+        appNav.open(item)
+        let session = MediaServerSessionViewModel(
+            client: MediaBrowserClient(clientIdentity: .init(name: "Enchron tests", version: "1", deviceName: "Test", deviceID: "test")),
+            store: EmptyServerStore(), navigation: appNav
+        )
+        await session.signOut()
+        #expect(appNav.destination == .home && appNav.path.isEmpty)
     }
 }
 

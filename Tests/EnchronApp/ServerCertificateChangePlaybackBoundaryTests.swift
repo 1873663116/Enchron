@@ -4,102 +4,47 @@ import Playback
 import XCTest
 @testable import Enchron
 
-@MainActor
-private final class ServerCertificateChangePlaybackBoundaryRecorder {
-    var hasActivePlayback = true
-    var isPlaybackPlaying = true
-    var pauseCount = 0
-    var issue: PlaybackUserVisibleIssue?
-    var diagnostics: [String] = []
-}
-
 nonisolated final class ServerCertificateChangePlaybackBoundaryTests: XCTestCase {
     @MainActor
-    func testCertificateChangeRecordsPausesAndPresentsDedicatedIssue() {
-        let recorder = ServerCertificateChangePlaybackBoundaryRecorder()
-        let boundary = makeBoundary(recorder: recorder)
-
-        boundary.receive(makeCertificateChange())
-
-        XCTAssertEqual(recorder.pauseCount, 1)
-        XCTAssertEqual(recorder.issue, .serverCertificateChanged)
-        XCTAssertEqual(
-            recorder.diagnostics,
-            ["certificateBoundary changed previous=AA:BB new=CC:DD"]
+    func testCertificateChangePausesLocksIssueUntilStopAndSkipsPauseWhenIdle() {
+        let change = ServerCertificateChange(address: "media.example:443", previousFingerprint: "AA:BB", currentFingerprint: "CC:DD")
+        let failure = PlaybackActiveFailure(
+            cause: .connectionInterrupted, causalPosition: .init(seconds: 20, duration: 120),
+            runtimeGeneration: 9, requestID: URL(fileURLWithPath: "/tests/movie.mkv"), mediaSessionID: "session-9"
         )
-    }
-
-    @MainActor
-    func testActiveFailureCannotReplaceCertificateIssueUntilPlaybackStops() {
-        let recorder = ServerCertificateChangePlaybackBoundaryRecorder()
-        let boundary = makeBoundary(recorder: recorder)
-        let failure = makeActiveFailure()
         let genericIssue = PlaybackUserVisibleIssue.activePlaybackFailure(failure)
-        let activeFailureObservation = PlaybackRuntimeObservation(
-            generation: failure.runtimeGeneration,
-            event: .activeFailure(failure)
+        let activeFailureObs = PlaybackRuntimeObservation(generation: failure.runtimeGeneration, event: .activeFailure(failure))
+
+        var hasActive = true
+        var isPlaying = true
+        var pauseCount = 0
+        var issue: PlaybackUserVisibleIssue?
+        var diagnostics: [String] = []
+        let boundary = ServerCertificateChangePlaybackBoundary(
+            hasActivePlayback: { hasActive }, isPlaybackPlaying: { isPlaying },
+            pausePlayback: { pauseCount += 1 }, setUserVisibleIssue: { issue = $0 }, recordDiagnostic: { diagnostics.append($0) }
         )
-        boundary.receive(makeCertificateChange())
 
-        recorder.issue = genericIssue
-        boundary.receive(activeFailureObservation)
+        boundary.receive(change)
+        XCTAssertEqual(pauseCount, 1)
+        XCTAssertEqual(issue, .serverCertificateChanged)
+        XCTAssertEqual(diagnostics, ["certificateBoundary changed previous=AA:BB new=CC:DD"])
 
-        XCTAssertEqual(recorder.issue, .serverCertificateChanged)
+        issue = genericIssue
+        boundary.receive(activeFailureObs)
+        XCTAssertEqual(issue, .serverCertificateChanged)
 
-        boundary.receive(
-            PlaybackRuntimeObservation(
-                generation: failure.runtimeGeneration,
-                event: .stopped
-            )
-        )
-        recorder.issue = genericIssue
-        boundary.receive(activeFailureObservation)
+        boundary.receive(PlaybackRuntimeObservation(generation: failure.runtimeGeneration, event: .stopped))
+        issue = genericIssue
+        boundary.receive(activeFailureObs)
+        XCTAssertEqual(issue, genericIssue)
 
-        XCTAssertEqual(recorder.issue, genericIssue)
-    }
-
-    @MainActor
-    func testCertificateChangeWithoutPlayingSessionDoesNotPause() {
-        let recorder = ServerCertificateChangePlaybackBoundaryRecorder()
-        recorder.hasActivePlayback = false
-        recorder.isPlaybackPlaying = false
-        let boundary = makeBoundary(recorder: recorder)
-
-        boundary.receive(makeCertificateChange())
-
-        XCTAssertEqual(recorder.pauseCount, 0)
-        XCTAssertEqual(recorder.issue, .serverCertificateChanged)
-    }
-
-    @MainActor
-    private func makeBoundary(
-        recorder: ServerCertificateChangePlaybackBoundaryRecorder
-    ) -> ServerCertificateChangePlaybackBoundary {
-        ServerCertificateChangePlaybackBoundary(
-            hasActivePlayback: { recorder.hasActivePlayback },
-            isPlaybackPlaying: { recorder.isPlaybackPlaying },
-            pausePlayback: { recorder.pauseCount += 1 },
-            setUserVisibleIssue: { recorder.issue = $0 },
-            recordDiagnostic: { recorder.diagnostics.append($0) }
-        )
-    }
-
-    private func makeCertificateChange() -> ServerCertificateChange {
-        ServerCertificateChange(
-            address: "media.example:443",
-            previousFingerprint: "AA:BB",
-            currentFingerprint: "CC:DD"
-        )
-    }
-
-    @MainActor
-    private func makeActiveFailure() -> PlaybackActiveFailure {
-        PlaybackActiveFailure(
-            cause: .connectionInterrupted,
-            causalPosition: .init(seconds: 20, duration: 120),
-            runtimeGeneration: 9,
-            requestID: URL(fileURLWithPath: "/tests/movie.mkv"),
-            mediaSessionID: "session-9"
-        )
+        hasActive = false
+        isPlaying = false
+        pauseCount = 0
+        issue = nil
+        boundary.receive(change)
+        XCTAssertEqual(pauseCount, 0)
+        XCTAssertEqual(issue, .serverCertificateChanged)
     }
 }

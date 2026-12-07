@@ -1,13 +1,10 @@
 import Foundation
-import Testing
 import Playback
+import Testing
 @testable import MediaServer
 
 private func embyCredentialsAreInstalled() -> Bool {
-    Bundle.module.url(
-        forResource: "EmbyServerCredentials",
-        withExtension: "local.json"
-    ) != nil
+    Bundle.module.url(forResource: "EmbyServerCredentials", withExtension: "local.json") != nil
 }
 
 @Suite(.serialized, .enabled(if: embyCredentialsAreInstalled()))
@@ -15,42 +12,34 @@ struct EmbyLiveIntegrationTests {
     @Test("a server-resumable item remains visible through the production client",
           .enabled(if: ProcessInfo.processInfo.environment["ENCHRON_EMBY_RESUME_ITEM_ID"] != nil))
     func expectedResumableItemIsVisible() async throws {
-        let credentials = try loadCredentials()
-        let client = makeLiveClient()
-        let server = try await client.authenticate(.password(address: credentials.address, username: credentials.username, password: credentials.password))
+        let (client, server) = try await authenticate()
         let expectedID = try #require(ProcessInfo.processInfo.environment["ENCHRON_EMBY_RESUME_ITEM_ID"])
-        let page = try await client.resumeItems(on: server)
-        let item = try #require(page.items.first { $0.metadata.id.rawValue == expectedID })
+        let item = try #require(try await client.resumeItems(on: server).items.first { $0.metadata.id.rawValue == expectedID })
         #expect((item.metadata.userData?.playbackPositionTicks ?? 0) > 0)
     }
 
     @Test("production playback reports persist track selections and reopening reads them back",
           .enabled(if: ProcessInfo.processInfo.environment["ENCHRON_EMBY_TRACK_FIXTURE_ID"] != nil))
     func trackSelectionsRoundTripThroughServer() async throws {
-        let credentials = try loadCredentials()
-        let client = makeLiveClient()
-        let server = try await client.authenticate(.password(address: credentials.address, username: credentials.username, password: credentials.password))
+        let (client, server) = try await authenticate()
         let fixtureID = try #require(ProcessInfo.processInfo.environment["ENCHRON_EMBY_TRACK_FIXTURE_ID"])
-        let item = try await client.item(withID: MediaServerItemID(rawValue: fixtureID), on: server)
+        let item = try await client.item(withID: .init(rawValue: fixtureID), on: server)
         try #require(item.metadata.name == "Enchron Regression Episode")
-        let playback = try await client.playbackInfo(for: item, on: server)
-        let source = try #require(playback.mediaSources.first)
+        let source = try #require(try await client.playbackInfo(for: item, on: server).mediaSources.first)
         let audio = try #require(source.mediaStreams.first { $0.kind == .audio && $0.index != source.defaultStreamIndexes.audio })
         let subtitle = try #require(source.mediaStreams.first { $0.kind == .subtitle && !$0.isExternal })
         var originalRequest = URLRequest(url: server.baseAddress.appending(path: "Users/\(server.userID.rawValue)/Items/\(fixtureID)"))
         originalRequest.setValue(server.accessToken, forHTTPHeaderField: "X-Emby-Token")
         let (originalData, _) = try await URLSession.shared.data(for: originalRequest)
-        let originalItem = try #require(JSONSerialization.jsonObject(with: originalData) as? [String: Any])
-        let originalUserData = try #require(originalItem["UserData"] as? [String: Any])
+        let originalJSON = try #require(JSONSerialization.jsonObject(with: originalData) as? [String: Any])
+        let originalUserData = try #require(originalJSON["UserData"] as? [String: Any])
         let bridge = MediaServerPlaybackBridge(client: client, server: server)
         let selection = MediaServerPlaybackSelection(item: item, mediaSourceID: source.id, startAction: .fromBeginning)
 
         func select(audioID: Int?, subtitleID: Int?) async throws -> PlaybackLaunchRequest {
-            let request = try await bridge.request(for: selection)
-            let reporter = try #require(request.sessionReporter as? MediaServerPlaybackSessionReporter)
+            let reporter = try #require(try await bridge.request(for: selection).sessionReporter as? MediaServerPlaybackSessionReporter)
             let report = PlaybackSessionReport(
-                positionSeconds: 0, isPaused: true,
-                selectedAudioTrackID: audioID.map(String.init),
+                positionSeconds: 0, isPaused: true, selectedAudioTrackID: audioID.map(String.init),
                 selectedSubtitleTrackID: subtitleID.flatMap { $0 >= 0 ? "ffmpeg.subtitle.\($0)" : nil }
             )
             reporter.playbackStarted(report)
@@ -74,9 +63,7 @@ struct EmbyLiveIntegrationTests {
 
         do {
             let reopened = try await select(audioID: audio.index, subtitleID: subtitle.index)
-            #expect(reopened.initialTrackSelection == TrackSelectionPreference(
-                audioTrackID: String(audio.index), subtitleTrack: .track(id: "ffmpeg.subtitle.\(subtitle.index)")
-            ))
+            #expect(reopened.initialTrackSelection == .init(audioTrackID: String(audio.index), subtitleTrack: .track(id: "ffmpeg.subtitle.\(subtitle.index)")))
             let disabled = try await select(audioID: audio.index, subtitleID: nil)
             #expect(disabled.initialTrackSelection?.audioTrackID == String(audio.index))
             #expect(disabled.initialTrackSelection?.subtitleTrack == .off)
@@ -89,10 +76,7 @@ struct EmbyLiveIntegrationTests {
 
     @Test("Emby 4.9 public system info is reachable without authentication")
     func publicSystemInfo() async throws {
-        let credentials = try loadCredentials()
-        let client = makeLiveClient()
-        let info = try await client.publicSystemInfo(at: credentials.address)
-
+        let info = try await makeLiveClient().publicSystemInfo(at: try loadCredentials().address)
         #expect(info.version == "4.9.5.0")
         #expect(info.id.rawValue.isEmpty == false)
     }
@@ -104,80 +88,45 @@ struct EmbyLiveIntegrationTests {
             Issue.record("Fill the password in Tests/EmbyPackageTests/Fixtures/EmbyServerCredentials.local.json to run authenticated Emby integration tests.")
             return
         }
-        let client = makeLiveClient()
-        let server = try await client.authenticate(.password(address: credentials.address, username: credentials.username, password: credentials.password))
-        let views = try await client.views(on: server)
+        let (client, server) = try await authenticate(credentials: credentials)
         var libraryItems: [MediaServerLibraryItem] = []
-        for view in views {
-            let page = try await client.items(
-                in: view.id,
-                on: server,
-                query: MediaServerItemQuery(limit: 50)
-            )
-            libraryItems.append(contentsOf: page.items)
+        for view in try await client.views(on: server) {
+            libraryItems.append(contentsOf: try await client.items(in: view.id, on: server, query: .init(limit: 50)).items)
         }
-        _ = try await client.resumeItems(on: server, query: MediaServerItemQuery(limit: 20))
+        _ = try await client.resumeItems(on: server, query: .init(limit: 20))
         _ = try await client.nextUp(on: server, limit: 20)
-        if let first = libraryItems.first {
-            _ = try await client.search(
-                first.metadata.name,
-                on: server,
-                query: MediaServerItemQuery(limit: 20)
-            )
-        }
-        let playableItems = libraryItems.filter { item in
-            switch item {
-            case .movie, .episode: true
-            case .series, .season, .boxSet: false
-            }
-        }
+        if let first = libraryItems.first { _ = try await client.search(first.metadata.name, on: server, query: .init(limit: 20)) }
         var playableSession: MediaServerPlaybackSession?
-        for item in playableItems {
+        for item in libraryItems where item.isPlayable {
             do {
                 playableSession = try await client.playbackInfo(for: item, on: server)
                 break
-            } catch MediaServerError.directPlayUnavailable {
-                continue
-            }
+            } catch MediaServerError.directPlayUnavailable { continue }
         }
-        let playback = try #require(playableSession)
-        let source = try #require(playback.mediaSources.first)
+        let playable = try #require(playableSession)
+        let source = try #require(playable.mediaSources.first)
         var request = URLRequest(url: source.directPlayURL)
         request.setValue("bytes=0-0", forHTTPHeaderField: "Range")
         let (data, response) = try await URLSession.shared.data(for: request)
-        let httpResponse = try #require(response as? HTTPURLResponse)
-
-        #expect(httpResponse.statusCode == 206)
+        #expect((try #require(response as? HTTPURLResponse)).statusCode == 206)
         #expect(data.count == 1)
     }
 
+    private func authenticate(credentials: EmbyServerCredentials? = nil) async throws -> (MediaBrowserClient, MediaServerAuthenticatedServer) {
+        let creds = try credentials ?? loadCredentials()
+        let client = makeLiveClient()
+        let server = try await client.authenticate(.password(address: creds.address, username: creds.username, password: creds.password))
+        return (client, server)
+    }
+
     private func loadCredentials() throws -> EmbyServerCredentials {
-        let url = try #require(Bundle.module.url(
-            forResource: "EmbyServerCredentials",
-            withExtension: "local.json"
-        ))
-        let data: Data
-        do {
-            data = try Data(contentsOf: url)
-        } catch {
-            throw EmbyLiveTestError.credentials("Read Tests/EmbyPackageTests/Fixtures/EmbyServerCredentials.local.json before running Emby integration tests.")
-        }
-        do {
-            return try JSONDecoder().decode(EmbyServerCredentials.self, from: data)
-        } catch {
-            throw EmbyLiveTestError.credentials("Decode Tests/EmbyPackageTests/Fixtures/EmbyServerCredentials.local.json before running Emby integration tests.")
-        }
+        let url = try #require(Bundle.module.url(forResource: "EmbyServerCredentials", withExtension: "local.json"))
+        let data = try Data(contentsOf: url)
+        return try JSONDecoder().decode(EmbyServerCredentials.self, from: data)
     }
 
     private func makeLiveClient() -> MediaBrowserClient {
-        MediaBrowserClient(
-            clientIdentity: MediaServerClientIdentity(
-                name: "Enchron",
-                version: "1",
-                deviceName: "SwiftPM Tests",
-                deviceID: "enchron-swiftpm-tests"
-            )
-        )
+        MediaBrowserClient(clientIdentity: .init(name: "Enchron", version: "1", deviceName: "SwiftPM Tests", deviceID: "enchron-swiftpm-tests"))
     }
 }
 
@@ -185,8 +134,4 @@ private struct EmbyServerCredentials: Decodable {
     let address: URL
     let username: String
     let password: String
-}
-
-private enum EmbyLiveTestError: Error {
-    case credentials(String)
 }

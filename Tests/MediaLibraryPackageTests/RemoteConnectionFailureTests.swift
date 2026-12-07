@@ -1,24 +1,14 @@
 import Foundation
 import MediaSource
+import Synchronization
 @testable import MediaLibrary
 import Testing
 
 struct RemoteConnectionFailureTests {
     @Test("connection results expose one success and exactly four typed failures")
     func finiteResultDomain() {
-        #expect(
-            RemoteConnectionFailure.allCases == [
-                .credentialsRejected,
-                .serverUnreachable,
-                .invalidAddress,
-                .requiresHTTPS
-            ]
-        )
-
-        let results = [RemoteConnectionResult.connected]
-            + RemoteConnectionFailure.allCases.map(RemoteConnectionResult.failed)
-
-        #expect(results.count == 5)
+        #expect(RemoteConnectionFailure.allCases == [.credentialsRejected, .serverUnreachable, .invalidAddress, .requiresHTTPS])
+        #expect(([RemoteConnectionResult.connected] + RemoteConnectionFailure.allCases.map(RemoteConnectionResult.failed)).count == 5)
     }
 
     @Test("URL connection failures retain their causal domain classification")
@@ -27,244 +17,118 @@ struct RemoteConnectionFailureTests {
             Issue.record("HTTPS URLs must not trigger the plaintext TLS probe")
             return false
         }
-        let attemptedURL = try #require(URL(string: "https://media.example.test"))
-
-        let credentials = await diagnoser.diagnose(
-            URLError(.userAuthenticationRequired),
-            attemptedURL: attemptedURL
-        )
-        let unreachable = await diagnoser.diagnose(
-            URLError(.timedOut),
-            attemptedURL: attemptedURL
-        )
-        let invalidAddress = await diagnoser.diagnose(
-            URLError(.badURL),
-            attemptedURL: attemptedURL
-        )
-
-        #expect(credentials == .credentialsRejected)
-        #expect(unreachable == .serverUnreachable)
-        #expect(invalidAddress == .invalidAddress)
+        let url = try #require(URL(string: "https://media.example.test"))
+        #expect(await diagnoser.diagnose(URLError(.userAuthenticationRequired), attemptedURL: url) == .credentialsRejected)
+        #expect(await diagnoser.diagnose(URLError(.timedOut), attemptedURL: url) == .serverUnreachable)
+        #expect(await diagnoser.diagnose(URLError(.badURL), attemptedURL: url) == .invalidAddress)
     }
 
     @MainActor
     @Test("MediaLibrary maps adapter errors without inspecting presentation copy")
     func adapterFailureMapping() {
-        #expect(
-            FileBrowsingViewModel.connectionFailure(for: SMBError.authenticationFailed)
-                == .credentialsRejected
-        )
-        #expect(
-            FileBrowsingViewModel.connectionFailure(for: SMBError.invalidConnectionInfo)
-                == .invalidAddress
-        )
-        #expect(
-            FileBrowsingViewModel.connectionFailure(for: SMBError.networkFailed("offline"))
-                == .serverUnreachable
-        )
-        #expect(
-            FileBrowsingViewModel.connectionFailure(for: WebDAVError.requestFailed(403))
-                == .credentialsRejected
-        )
-        #expect(
-            FileBrowsingViewModel.connectionFailure(for: URLError(.cannotFindHost))
-                == .serverUnreachable
-        )
+        #expect(FileBrowsingViewModel.connectionFailure(for: SMBError.authenticationFailed) == .credentialsRejected)
+        #expect(FileBrowsingViewModel.connectionFailure(for: SMBError.invalidConnectionInfo) == .invalidAddress)
+        #expect(FileBrowsingViewModel.connectionFailure(for: SMBError.networkFailed("offline")) == .serverUnreachable)
+        #expect(FileBrowsingViewModel.connectionFailure(for: WebDAVError.requestFailed(403)) == .credentialsRejected)
+        #expect(FileBrowsingViewModel.connectionFailure(for: URLError(.cannotFindHost)) == .serverUnreachable)
     }
 
     @MainActor
     @Test("FileBrowsingViewModel returns the typed result without a message side channel")
     func viewModelReturnsTypedResult() async {
-        let failureAdapter = ConnectionResultAdapter(failure: .credentialsRejected)
-        let failureViewModel = makeViewModel(adapter: failureAdapter)
         let source = makeRemoteSource()
+        let failingVM = makeViewModel(adapter: StubRemoteAdapter(onConnect: { _ in throw RemoteConnectionFailure.credentialsRejected }))
+        #expect(await failingVM.connectToDataSource(source) == .failed(.credentialsRejected))
+        #expect(failingVM.lastErrorMessage == nil)
 
-        let failureResult = await failureViewModel.connectToDataSource(source)
-
-        #expect(failureResult == .failed(.credentialsRejected))
-        #expect(failureViewModel.lastErrorMessage == nil)
-
-        let successAdapter = ConnectionResultAdapter(failure: nil)
-        let successViewModel = makeViewModel(adapter: successAdapter)
-
-        let successResult = await successViewModel.connectToDataSource(source)
-
-        #expect(successResult == .connected)
-        #expect(successViewModel.lastErrorMessage == nil)
+        let successVM = makeViewModel(adapter: StubRemoteAdapter())
+        #expect(await successVM.connectToDataSource(source) == .connected)
+        #expect(successVM.lastErrorMessage == nil)
     }
 
     @MainActor
-    @Test("automatic WebDAV and SMB reconnect failures remain visible through retry")
-    func automaticReconnectFailuresRemainVisible() async {
-        await expectAutomaticReconnectFailure(for: .webDAV)
-        await expectAutomaticReconnectFailure(for: .smb)
-    }
-
-    @MainActor
-    private func expectAutomaticReconnectFailure(
-        for sourceType: FileBrowsingDomain.SourceType
-    ) async {
-        let adapter = AutomaticReconnectFailureAdapter(sourceType: sourceType)
-        let viewModel = makeViewModel(adapter: adapter)
-        let source = makeRemoteSource(sourceType: sourceType)
-
-        #expect(await viewModel.connectToDataSource(source) == .connected)
-
-        await viewModel.loadFiles()
-
-        #expect(adapter.connectCallCount == 2)
-        #expect(
-            viewModel.lastErrorMessage
-                == RemoteConnectionFailure.credentialsRejected.sourceConnectionMessage
-        )
-
-        viewModel.dismissCurrentError()
-        await viewModel.loadFiles()
-
-        #expect(adapter.connectCallCount == 3)
-        #expect(
-            viewModel.lastErrorMessage
-                == RemoteConnectionFailure.credentialsRejected.sourceConnectionMessage
-        )
-    }
-
-    @MainActor
-    private func makeViewModel(
-        adapter: any DataSourceConnecting & FileProviding
-    ) -> FileBrowsingViewModel {
-        FileBrowsingViewModel(
-            localDataSource: FakeFileDataSource(),
-            credentialStore: EmptyCredentialStore(),
-            savedDataSourceStore: EmptySavedDataSourceStore(),
-            makeRemoteAdapter: { _, _ in adapter },
-            onPlayFile: { _ in }
-        )
-    }
-
-    private func makeRemoteSource(
-        sourceType: FileBrowsingDomain.SourceType = .webDAV
-    ) -> FileBrowsingDomain.DataSource {
-        let scheme = sourceType == .smb ? "smb" : "https"
-        return FileBrowsingDomain.DataSource(
-            name: "Test \(sourceType.title)",
-            sourceType: sourceType,
-            connectionInfo: FileBrowsingDomain.ConnectionInfo(
-                sourceType: sourceType,
-                address: "\(scheme)://media.example.test",
-                scheme: scheme,
-                host: "media.example.test"
-            )
-        )
-    }
-}
-
-private nonisolated final class AutomaticReconnectFailureAdapter:
-    DataSourceConnecting,
-    FileProviding,
-    @unchecked Sendable {
-    private let sourceType: FileBrowsingDomain.SourceType
-    private(set) var connectionStatus: FileBrowsingDomain.ConnectionStatus = .disconnected
-    private(set) var connectCallCount = 0
-    private var contentListCallCount = 0
-
-    init(sourceType: FileBrowsingDomain.SourceType) {
-        self.sourceType = sourceType
-    }
-
-    func connect(with info: FileBrowsingDomain.ConnectionInfo) async throws {
-        connectCallCount += 1
-        guard connectCallCount == 1 else {
-            connectionStatus = .failed(.credentialsRejected)
-            throw RemoteConnectionFailure.credentialsRejected
-        }
-        connectionStatus = .connected
-    }
-
-    func disconnect() {
-        connectionStatus = .disconnected
-    }
-
-    func listContents(at path: String) async throws -> [FileBrowsingDomain.MediaFile] {
-        contentListCallCount += 1
-        guard contentListCallCount == 1 else {
-            switch sourceType {
-            case .smb:
-                throw SMBError.notConnected
-            case .webDAV:
-                throw WebDAVError.notConnected
-            case .local:
-                Issue.record("automatic remote reconnect cannot use a local source")
+    @Test("automatic WebDAV and SMB reconnect failures remain visible through retry", arguments: [FileBrowsingDomain.SourceType.webDAV, .smb])
+    func automaticReconnectFailuresRemainVisible(sourceType: FileBrowsingDomain.SourceType) async {
+        let counts = Mutex((connect: 0, list: 0))
+        let adapter = StubRemoteAdapter(
+            onConnect: { _ in
+                let call = counts.withLock { $0.connect += 1; return $0.connect }
+                if call > 1 { throw RemoteConnectionFailure.credentialsRejected }
+            },
+            onListContents: { _ in
+                let call = counts.withLock { $0.list += 1; return $0.list }
+                if call > 1 {
+                    if sourceType == .smb { throw SMBError.notConnected }
+                    throw WebDAVError.notConnected
+                }
                 return []
             }
-        }
-        return []
+        )
+        let viewModel = makeViewModel(adapter: adapter)
+        #expect(await viewModel.connectToDataSource(makeRemoteSource(sourceType: sourceType)) == .connected)
+        await viewModel.loadFiles()
+        #expect(counts.withLock(\.connect) == 2 && viewModel.lastErrorMessage == RemoteConnectionFailure.credentialsRejected.sourceConnectionMessage)
+        viewModel.dismissCurrentError()
+        await viewModel.loadFiles()
+        #expect(counts.withLock(\.connect) == 3 && viewModel.lastErrorMessage == RemoteConnectionFailure.credentialsRejected.sourceConnectionMessage)
     }
 
-    func listFolders(at path: String) async throws -> [FileBrowsingDomain.MediaFolder] { [] }
-    func listSubtitleFiles(at path: String) async throws -> [FileBrowsingDomain.MediaFile] { [] }
+    @MainActor
+    private func makeViewModel(adapter: any DataSourceConnecting & FileProviding) -> FileBrowsingViewModel {
+        FileBrowsingViewModel(
+            localDataSource: FakeFileDataSource(), credentialStore: StubCredentialStore(),
+            savedDataSourceStore: EmptySavedDataSourceStore(), makeRemoteAdapter: { _, _ in adapter }, onPlayFile: { _ in }
+        )
+    }
 
-    func listFiles(
-        in folder: FileBrowsingDomain.MediaFolder,
-        sortBy: FileBrowsingDomain.SortCriteria
-    ) async throws -> [FileBrowsingDomain.MediaFile] { [] }
-
-    func resolveURL(for item: FileBrowsingDomain.MediaFile) async throws -> URL { item.url }
-
-    func resolvePlayableSource(
-        for file: FileBrowsingDomain.MediaFile
-    ) async throws -> ResolvedMediaSource {
-        ResolvedMediaSource(url: file.url)
+    private func makeRemoteSource(sourceType: FileBrowsingDomain.SourceType = .webDAV) -> FileBrowsingDomain.DataSource {
+        let scheme = sourceType == .smb ? "smb" : "https"
+        return .init(
+            name: "Test \(sourceType.title)", sourceType: sourceType,
+            connectionInfo: .init(sourceType: sourceType, address: "\(scheme)://media.example.test", scheme: scheme, host: "media.example.test")
+        )
     }
 }
 
-private nonisolated final class ConnectionResultAdapter:
-    DataSourceConnecting,
-    FileProviding,
-    @unchecked Sendable {
-    private let failure: RemoteConnectionFailure?
-    private(set) var connectionStatus: FileBrowsingDomain.ConnectionStatus = .disconnected
+nonisolated final class StubRemoteAdapter: LocalFileSource, @unchecked Sendable {
+    var ownerDataSourceID = UUID()
+    private(set) var connectionStatus: FileBrowsingDomain.ConnectionStatus
+    private let files: [FileBrowsingDomain.MediaFile]
+    private let onConnect: (@Sendable (FileBrowsingDomain.ConnectionInfo) async throws -> Void)?
+    private let onListContents: (@Sendable (String) async throws -> [FileBrowsingDomain.MediaFile])?
 
-    init(failure: RemoteConnectionFailure?) {
-        self.failure = failure
+    init(
+        initialStatus: FileBrowsingDomain.ConnectionStatus = .disconnected,
+        files: [FileBrowsingDomain.MediaFile] = [],
+        onConnect: (@Sendable (FileBrowsingDomain.ConnectionInfo) async throws -> Void)? = nil,
+        onListContents: (@Sendable (String) async throws -> [FileBrowsingDomain.MediaFile])? = nil
+    ) {
+        connectionStatus = initialStatus
+        self.files = files
+        self.onConnect = onConnect
+        self.onListContents = onListContents
     }
 
     func connect(with info: FileBrowsingDomain.ConnectionInfo) async throws {
-        if let failure {
+        do {
+            try await onConnect?(info)
+            connectionStatus = .connected
+        } catch let failure as RemoteConnectionFailure {
             connectionStatus = .failed(failure)
             throw failure
         }
-        connectionStatus = .connected
     }
 
-    func disconnect() {
-        connectionStatus = .disconnected
-    }
-
-    func listContents(at path: String) async throws -> [FileBrowsingDomain.MediaFile] { [] }
+    func disconnect() { connectionStatus = .disconnected }
+    func listContents(at path: String) async throws -> [FileBrowsingDomain.MediaFile] { try await onListContents?(path) ?? files }
     func listFolders(at path: String) async throws -> [FileBrowsingDomain.MediaFolder] { [] }
     func listSubtitleFiles(at path: String) async throws -> [FileBrowsingDomain.MediaFile] { [] }
-
-    func listFiles(
-        in folder: FileBrowsingDomain.MediaFolder,
-        sortBy: FileBrowsingDomain.SortCriteria
-    ) async throws -> [FileBrowsingDomain.MediaFile] { [] }
-
+    func listFiles(in folder: FileBrowsingDomain.MediaFolder, sortBy: FileBrowsingDomain.SortCriteria) async throws -> [FileBrowsingDomain.MediaFile] { [] }
     func resolveURL(for item: FileBrowsingDomain.MediaFile) async throws -> URL { item.url }
-
-    func resolvePlayableSource(
-        for file: FileBrowsingDomain.MediaFile
-    ) async throws -> ResolvedMediaSource {
-        ResolvedMediaSource(url: file.url)
-    }
+    func resolvePlayableSource(for file: FileBrowsingDomain.MediaFile) async throws -> ResolvedMediaSource { ResolvedMediaSource(url: file.url) }
 }
 
-private nonisolated struct EmptyCredentialStore: CredentialStoring {
-    func saveCredential(for sourceID: String, credential: StorageCredential) throws {}
-    func loadCredential(for sourceID: String) throws -> StorageCredential? { nil }
-    func deleteCredential(for sourceID: String) throws {}
-}
-
-private nonisolated struct EmptySavedDataSourceStore: SavedDataSourceRecordStoring {
+nonisolated struct EmptySavedDataSourceStore: SavedDataSourceRecordStoring {
     func loadSavedDataSourceRecords() -> Data? { nil }
     func saveSavedDataSourceRecords(_ data: Data?) {}
 }

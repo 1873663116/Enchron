@@ -4,28 +4,17 @@ import Testing
 struct GridCardPosterStateTests {
     @Test("progress is clamped to the normalized range and rejects non-finite values")
     func progressNormalization() {
-        #expect(state(progress: -0.25).watchedProgress == 0)
-        #expect(state(progress: 0.4).watchedProgress == 0.4)
-        #expect(state(progress: 1.25).watchedProgress == 1)
-        #expect(state(progress: .nan).watchedProgress == nil)
-        #expect(state(progress: .infinity).watchedProgress == nil)
+        #expect(GridCard.PosterState(artworkURL: nil, watchedProgress: -0.25, unplayedCount: nil).watchedProgress == 0)
+        #expect(GridCard.PosterState(artworkURL: nil, watchedProgress: 0.4, unplayedCount: nil).watchedProgress == 0.4)
+        #expect(GridCard.PosterState(artworkURL: nil, watchedProgress: 1.25, unplayedCount: nil).watchedProgress == 1)
+        #expect(GridCard.PosterState(artworkURL: nil, watchedProgress: .nan, unplayedCount: nil).watchedProgress == nil)
+        #expect(GridCard.PosterState(artworkURL: nil, watchedProgress: .infinity, unplayedCount: nil).watchedProgress == nil)
     }
 
     @Test("unplayed count is present only when positive")
     func unplayedCountNormalization() {
-        #expect(state(unplayedCount: -1).unplayedCount == nil)
-        #expect(state(unplayedCount: 0).unplayedCount == nil)
-        #expect(state(unplayedCount: 3).unplayedCount == 3)
-    }
-
-    private func state(
-        progress: Double? = nil,
-        unplayedCount: Int? = nil
-    ) -> GridCard.PosterState {
-        GridCard.PosterState(
-            artworkURL: nil,
-            watchedProgress: progress,
-            unplayedCount: unplayedCount
-        )
+        #expect(GridCard.PosterState(artworkURL: nil, watchedProgress: nil, unplayedCount: -1).unplayedCount == nil)
+        #expect(GridCard.PosterState(artworkURL: nil, watchedProgress: nil, unplayedCount: 0).unplayedCount == nil)
+        #expect(GridCard.PosterState(artworkURL: nil, watchedProgress: nil, unplayedCount: 3).unplayedCount == 3)
     }
 }

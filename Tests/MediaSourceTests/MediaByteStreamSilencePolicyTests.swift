@@ -1,118 +1,72 @@
 import Foundation
 @testable import MediaSource
+import Synchronization
 import Testing
 
 #if DEBUG
-
 @Suite(.serialized)
 struct MediaByteStreamSilencePolicyTests {
-    @Test("a slow read inside the silence window succeeds without retrying")
-    func slowReadInsideWindowSucceeds() async throws {
+    @Test("retryable stalls, transient failures, and HTTP 500s succeed on retry while slow reads need no retry", arguments: [
+        (delayNs: UInt64(100_000_000), stallNext: 0, failNext: 0, httpFailure: Optional<Int>.none, expectedReads: 1),
+        (delayNs: 0, stallNext: 1, failNext: 0, httpFailure: nil, expectedReads: 2),
+        (delayNs: 0, stallNext: 0, failNext: 1, httpFailure: nil, expectedReads: 2),
+        (delayNs: 0, stallNext: 0, failNext: 1, httpFailure: 500, expectedReads: 2)
+    ])
+    func recoverableReadsSucceed(delayNs: UInt64, stallNext: Int, failNext: Int, httpFailure: Int?, expectedReads: Int) async throws {
         let source = GatedByteRangeSource()
-        source.setResponseDelay(nanoseconds: 100_000_000)
-        let server = makeServer()
-        let stream = try await server.register(source: source, filename: "slow.bin")
-        defer { stream.release() }
-
-        let response = try await fetchRange("bytes=0-3", from: stream.url)
-        #expect(response.statusCode == 206)
-        #expect(response.body == Data("0123".utf8))
-        #expect(source.readCount == 1)
-        await server.stopAndWait()
+        source.configure { state in
+            state.responseDelayNanoseconds = delayNs
+            state.stallRemainingCalls = stallNext
+            state.failRemainingCalls = failNext
+            state.httpFailure = httpFailure
+        }
+        try await withStream(source) { url in
+            let response = try await fetchByteRange("bytes=0-3", from: url, timeout: 5)
+            #expect(response.statusCode == 206 && response.body == Data("0123".utf8) && source.readCount == expectedReads)
+        }
     }
 
-    @Test("a silent read is retried once and succeeds when the retry answers")
-    func silentReadRetriesOnce() async throws {
-        let source = GatedByteRangeSource()
-        source.stallNext(1)
-        let server = makeServer()
-        let stream = try await server.register(source: source, filename: "retry.bin")
-        defer { stream.release() }
+    @Test("dead source exhausts retry, degraded mode fails fast, and recovery restores retry budget")
+    func stallExhaustionDegradedAndRecovery() async throws {
+        let dead = GatedByteRangeSource()
+        dead.configure { $0.stallAll = true }
+        try await withStream(dead) { url in
+            let first = try await fetchByteRange("bytes=0-3", from: url, timeout: 5)
+            #expect(first.statusCode == 502 && dead.readCount == 2)
+            let started = ContinuousClock.now
+            let second = try await fetchByteRange("bytes=0-3", from: url, timeout: 5)
+            #expect(second.statusCode == 502 && dead.readCount == 3 && ContinuousClock.now - started < .milliseconds(400))
+        }
 
-        let response = try await fetchRange("bytes=0-3", from: stream.url)
-        #expect(response.statusCode == 206)
-        #expect(response.body == Data("0123".utf8))
-        #expect(source.readCount == 2)
-        await server.stopAndWait()
+        let flaky = GatedByteRangeSource()
+        flaky.configure { $0.stallAll = true }
+        try await withStream(flaky) { url in
+            let initial = try await fetchByteRange("bytes=0-3", from: url, timeout: 5)
+            #expect(initial.statusCode == 502 && flaky.readCount == 2)
+            flaky.configure { $0.stallAll = false }
+            let recovered = try await fetchByteRange("bytes=0-3", from: url, timeout: 5)
+            #expect(recovered.statusCode == 206 && recovered.body == Data("0123".utf8) && flaky.readCount == 3)
+            flaky.configure { $0.stallAll = true }
+            let cached = try await fetchByteRange("bytes=4-7", from: url, timeout: 5)
+            #expect(cached.statusCode == 206 && cached.body == Data("4567".utf8) && flaky.readCount == 3)
+        }
     }
 
-    @Test("a source that stays silent through the retry fails the request")
-    func deadSourceFailsAfterRetryExhausted() async throws {
+    @Test("repeated failure opens the breaker and recovers after cooldown")
+    func breakerOpensAndRecoversAfterCooldown() async throws {
         let source = GatedByteRangeSource()
-        source.setStallAll(true)
-        let server = makeServer()
-        let stream = try await server.register(source: source, filename: "dead.bin")
-        defer { stream.release() }
-
-        let response = try await fetchRange("bytes=0-3", from: stream.url)
-        #expect(response.statusCode == 502)
-        #expect(source.readCount == 2)
-        await server.stopAndWait()
-    }
-
-    @Test("a transient failure is retried and then succeeds")
-    func transientFailureRetries() async throws {
-        let source = GatedByteRangeSource()
-        source.failNext(1)
-        let server = makeServer()
-        let stream = try await server.register(source: source, filename: "flaky.bin")
-        defer { stream.release() }
-
-        let response = try await fetchRange("bytes=0-3", from: stream.url)
-        #expect(response.statusCode == 206)
-        #expect(response.body == Data("0123".utf8))
-        #expect(source.readCount == 2)
-        await server.stopAndWait()
-    }
-
-    @Test("an HTTP 500 from the source is retried and then succeeds")
-    func httpServerErrorRetries() async throws {
-        let source = GatedByteRangeSource()
-        source.failHttp(500, times: 1)
-        let server = makeServer()
-        let stream = try await server.register(source: source, filename: "error500.bin")
-        defer { stream.release() }
-
-        let response = try await fetchRange("bytes=0-3", from: stream.url)
-        #expect(response.statusCode == 206)
-        #expect(response.body == Data("0123".utf8))
-        #expect(source.readCount == 2)
-        await server.stopAndWait()
-    }
-
-    @Test("repeated failure opens the breaker and fails without touching the source")
-    func breakerOpensAfterRepeatedFailure() async throws {
-        let source = GatedByteRangeSource()
-        source.failAll(true)
-        let server = makeServer()
-        let stream = try await server.register(source: source, filename: "broken.bin")
-        defer { stream.release() }
-
-        let first = try await fetchRange("bytes=0-3", from: stream.url)
-        #expect(first.statusCode >= 500)
-        let afterFirst = source.readCount
-        let second = try await fetchRange("bytes=0-3", from: stream.url)
-        #expect(second.statusCode >= 500)
-        #expect(source.readCount == afterFirst)
-        await server.stopAndWait()
-    }
-
-    @Test("the breaker closes again after the cooldown when a read succeeds")
-    func breakerRecoversAfterCooldown() async throws {
-        let source = GatedByteRangeSource()
-        source.failAll(true)
-        let server = makeServer()
-        let stream = try await server.register(source: source, filename: "recover.bin")
-        defer { stream.release() }
-
-        let failed = try await fetchRange("bytes=0-3", from: stream.url)
-        #expect(failed.statusCode >= 500)
-        source.failAll(false)
-        try await Task.sleep(nanoseconds: 1_200_000_000)
-        let recovered = try await fetchRange("bytes=0-3", from: stream.url)
-        #expect(recovered.statusCode == 206)
-        #expect(recovered.body == Data("0123".utf8))
-        await server.stopAndWait()
+        source.configure { $0.failAllReads = true }
+        try await withStream(source) { url in
+            let first = try await fetchByteRange("bytes=0-3", from: url, timeout: 5)
+            #expect(first.statusCode >= 500)
+            let afterFirst = source.readCount
+            let second = try await fetchByteRange("bytes=0-3", from: url, timeout: 5)
+            #expect(second.statusCode >= 500 && source.readCount == afterFirst)
+            source.configure { $0.failAllReads = false }
+            try await Task.sleep(nanoseconds: 1_200_000_000)
+            let recovered = try await fetchByteRange("bytes=0-3", from: url, timeout: 5)
+            #expect(recovered.statusCode == 206 && recovered.body == Data("0123".utf8))
+        }
     }
 
     @Test("clearing the throttle releases a waiting consumer")
@@ -127,75 +81,17 @@ struct MediaByteStreamSilencePolicyTests {
         #expect(Date().timeIntervalSince(startedAt) < 0.5)
     }
 
-    @Test("a degraded registration fails fast instead of waiting a full window")
-    func degradedRegistrationFailsFast() async throws {
-        let source = GatedByteRangeSource()
-        source.setStallAll(true)
-        let server = makeServer()
-        let stream = try await server.register(source: source, filename: "dead.bin")
+    private func withStream(_ source: GatedByteRangeSource, body: (URL) async throws -> Void) async throws {
+        let server = MediaByteStreamServer(readChunkSize: 4, silentReadTimeout: .milliseconds(250), silentReadRetryLimit: 1, degradedReadTimeout: .milliseconds(60))
+        let stream = try await server.register(source: source, filename: "test.bin")
         defer { stream.release() }
-
-        let first = try await fetchRange("bytes=0-3", from: stream.url)
-        #expect(first.statusCode == 502)
-        #expect(source.readCount == 2)
-
-        let started = ContinuousClock.now
-        let second = try await fetchRange("bytes=0-3", from: stream.url)
-        let elapsed = ContinuousClock.now - started
-        #expect(second.statusCode == 502)
-        #expect(source.readCount == 3)
-        #expect(elapsed < .milliseconds(400))
+        try await body(stream.url)
         await server.stopAndWait()
-    }
-
-    @Test("a successful read restores the normal retry budget")
-    func successClearsDegradedMode() async throws {
-        let source = GatedByteRangeSource()
-        source.setStallAll(true)
-        let server = makeServer()
-        let stream = try await server.register(source: source, filename: "flaky.bin")
-        defer { stream.release() }
-
-        let dead = try await fetchRange("bytes=0-3", from: stream.url)
-        #expect(dead.statusCode == 502)
-        #expect(source.readCount == 2)
-
-        source.setStallAll(false)
-        let recovered = try await fetchRange("bytes=0-3", from: stream.url)
-        #expect(recovered.statusCode == 206)
-        #expect(recovered.body == Data("0123".utf8))
-        #expect(source.readCount == 3)
-
-        source.setStallAll(true)
-        let cached = try await fetchRange("bytes=4-7", from: stream.url)
-        #expect(cached.statusCode == 206)
-        #expect(cached.body == Data("4567".utf8))
-        #expect(source.readCount == 3)
-        await server.stopAndWait()
-    }
-
-    private func makeServer() -> MediaByteStreamServer {
-        MediaByteStreamServer(
-            readChunkSize: 4,
-            silentReadTimeout: .milliseconds(250),
-            silentReadRetryLimit: 1,
-            degradedReadTimeout: .milliseconds(60)
-        )
     }
 }
 
-private final class GatedByteRangeSource: MediaByteRangeSource, @unchecked Sendable {
-    let byteStreamAttributes = MediaByteStreamAttributes(
-        contentLength: 10,
-        supportsSeeking: true,
-        isLive: false
-    )
-
-    private let payload = Data("0123456789".utf8)
-    private let lock = NSLock()
-    private var state = State()
-
-    private struct State {
+private final class GatedByteRangeSource: MediaByteRangeSource, Sendable {
+    struct State: Sendable {
         var readCount = 0
         var stallRemainingCalls = 0
         var stallAll = false
@@ -205,99 +101,33 @@ private final class GatedByteRangeSource: MediaByteRangeSource, @unchecked Senda
         var responseDelayNanoseconds: UInt64 = 0
     }
 
-    var readCount: Int { lock.withLock { state.readCount } }
-
-    func stallNext(_ count: Int) {
-        lock.withLock { state.stallRemainingCalls += count }
-    }
-
-    func setStallAll(_ flag: Bool) {
-        lock.withLock { state.stallAll = flag }
-    }
-
-    func failHttp(_ status: Int, times: Int) {
-        lock.withLock {
-            state.httpFailure = status
-            state.failRemainingCalls += times
-        }
-    }
-
-    func failAll(_ flag: Bool) {
-        lock.withLock { state.failAllReads = flag }
-    }
-
-    func failNext(_ count: Int) {
-        lock.withLock { state.failRemainingCalls += count }
-    }
-
-    func setResponseDelay(nanoseconds: UInt64) {
-        lock.withLock { state.responseDelayNanoseconds = nanoseconds }
-    }
+    let byteStreamAttributes = MediaByteStreamAttributes(contentLength: 10, supportsSeeking: true, isLive: false)
+    private let payload = Data("0123456789".utf8)
+    private let state = Mutex(State())
+    var readCount: Int { state.withLock(\.readCount) }
+    func configure(_ mutate: (inout State) -> Void) { state.withLock { mutate(&$0) } }
 
     func read(in range: Range<Int64>) async throws -> MediaByteRangeRead {
-        let shouldFail = lock.withLock { () -> Bool in
-            if state.failAllReads {
-                state.readCount += 1
-                return true
+        let decision = state.withLock { state -> (failStatus: Int?, fail: Bool, stall: Bool, delay: UInt64) in
+            state.readCount += 1
+            if state.failAllReads || state.failRemainingCalls > 0 {
+                if !state.failAllReads { state.failRemainingCalls -= 1 }
+                return (state.httpFailure, true, false, 0)
             }
-            if state.failRemainingCalls > 0 {
-                state.failRemainingCalls -= 1
-                state.readCount += 1
-                return true
-            }
-            return false
+            let stall = state.stallAll || state.stallRemainingCalls > 0
+            if state.stallRemainingCalls > 0 { state.stallRemainingCalls -= 1 }
+            return (nil, false, stall, state.responseDelayNanoseconds)
         }
-        if shouldFail {
-            if let status = lock.withLock({ state.httpFailure }),
-               let failure = MediaSourceReadFailure(httpStatusCode: status) {
-                throw failure
-            }
+        if decision.fail {
+            if let status = decision.failStatus, let failure = MediaSourceReadFailure(httpStatusCode: status) { throw failure }
             throw MediaSourceReadFailure.transportInterrupted
         }
-        let (stalls, delay) = lock.withLock { () -> (Bool, UInt64) in
-            state.readCount += 1
-            let stalls = state.stallAll || state.stallRemainingCalls > 0
-            if state.stallRemainingCalls > 0 { state.stallRemainingCalls -= 1 }
-            return (stalls, state.responseDelayNanoseconds)
-        }
-        if stalls {
-            try await Task.sleep(nanoseconds: 600_000_000_000)
-        }
-        if delay > 0 {
-            try await Task.sleep(nanoseconds: delay)
-        }
+        if decision.stall { try await Task.sleep(nanoseconds: 600_000_000_000) }
+        if decision.delay > 0 { try await Task.sleep(nanoseconds: decision.delay) }
         let count = Int64(payload.count)
         let lower = min(max(0, range.lowerBound), count)
         let upper = min(max(lower, range.upperBound), count)
-        return MediaByteRangeRead(
-            data: Data(payload[Int(lower)..<Int(upper)]),
-            contentLength: count,
-            supportsSeeking: true
-        )
+        return MediaByteRangeRead(data: Data(payload[Int(lower)..<Int(upper)]), contentLength: count, supportsSeeking: true)
     }
-}
-
-private struct SilencePolicyObservation: Sendable {
-    let statusCode: Int
-    let body: Data
-}
-
-private func fetchRange(
-    _ value: String,
-    from url: URL
-) async throws -> SilencePolicyObservation {
-    let configuration = URLSessionConfiguration.ephemeral
-    configuration.timeoutIntervalForRequest = 5
-    configuration.timeoutIntervalForResource = 5
-    let session = URLSession(configuration: configuration)
-    defer { session.invalidateAndCancel() }
-
-    var request = URLRequest(url: url)
-    request.setValue(value, forHTTPHeaderField: "Range")
-    let (body, response) = try await session.data(for: request)
-    guard let http = response as? HTTPURLResponse else {
-        throw URLError(.badServerResponse)
-    }
-    return SilencePolicyObservation(statusCode: http.statusCode, body: body)
 }
 #endif
