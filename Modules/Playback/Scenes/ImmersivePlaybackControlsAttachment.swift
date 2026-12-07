@@ -13,14 +13,21 @@ public enum ImmersivePlaybackControlsAttachmentPolicy {
         transitionIsActive: Bool
     ) -> Bool {
         guard controlsVisible else { return false }
+        _ = transitionIsActive
         return switch presentation {
-        case .docked:
+        case .docked, .panorama:
             true
-        case .panorama:
-            transitionIsActive == false
         case .window, .portal:
             false
         }
+    }
+
+    static func subtitleReservedBottomFraction(
+        presentation: PlaybackPresentation,
+        controlsVisible: Bool
+    ) -> Float {
+        guard presentation.usesImmersiveSpace, controlsVisible else { return 0 }
+        return PlaybackSubtitlePlacement.panoramaControlsReservedBottomFraction
     }
 
     static func hostedPresentation(

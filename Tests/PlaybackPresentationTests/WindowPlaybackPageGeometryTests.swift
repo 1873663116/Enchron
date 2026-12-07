@@ -66,6 +66,42 @@ struct WindowPlaybackPageGeometryTests {
         ])
     }
 
+    @Test("wide and extreme window ratios keep the minimum height floor and an unclipped top chrome")
+    func wideWindowRatiosKeepTopChromeVisible() {
+        let topBottom180 = WindowPlaybackLayout(resolution: .init(width: 8_192, height: 8_192), stereoLayout: .topBottom)
+        #expect(abs(topBottom180.aspectRatio - 2) < 0.001 && topBottom180.minimumSize.height >= WindowPlaybackLayout.minimumHeight)
+        #expect(topBottom180.minimumSize == CGSize(width: WindowPlaybackLayout.minimumHeight * 2, height: WindowPlaybackLayout.minimumHeight))
+
+        let extremeTopBottom = WindowPlaybackLayout(resolution: .init(width: 8_192, height: 4_096), stereoLayout: .topBottom)
+        #expect(abs(extremeTopBottom.aspectRatio - 4) < 0.001 && extremeTopBottom.minimumSize.height >= WindowPlaybackLayout.minimumHeight)
+
+        for ratio in [1.0, 16.0 / 9.0, 2.0, 2.4, 3.0, 4.0, 32.0 / 9.0] as [CGFloat] {
+            let layout = WindowPlaybackLayout(aspectRatio: ratio)
+            #expect(layout.minimumSize.height >= WindowPlaybackLayout.minimumHeight - 0.001 && layout.defaultSize.height >= WindowPlaybackLayout.minimumHeight - 0.001)
+            #expect(layout.hasPlaybackAspectRatio(layout.minimumSize) && layout.hasPlaybackAspectRatio(layout.defaultSize))
+            #expect(layout.contains(layout.minimumSize) && layout.contains(layout.defaultSize) && layout.minimumSize.width <= layout.defaultSize.width + 0.001)
+            #expect(layout.minimumSize.width >= WindowPlaybackLayout.minimumWidth - 0.001)
+            for size in [layout.minimumSize, layout.defaultSize] {
+                let chrome = WindowPlaybackTopChromeLayout(containerHeight: size.height)
+                #expect(chrome.topPadding + WindowPlaybackTopChromeLayout.controlHeight <= size.height)
+                #expect(chrome.topPadding == WindowPlaybackTopChromeLayout.regularTopPadding && chrome.horizontalPadding == WindowPlaybackTopChromeLayout.regularHorizontalPadding)
+                #expect(WindowPlaybackTopChromeLayout.chromeHeight(forContainerHeight: size.height) + WindowPlaybackTopChromeLayout.controlHeight <= size.height)
+                let fraction = WindowPlaybackTopChromeLayout.occlusionFraction(chromeHeight: WindowPlaybackTopChromeLayout.rowHeight, surfaceHeight: size.height)
+                #expect(fraction > 0 && fraction <= WindowPlaybackTopChromeLayout.maximumOcclusionFraction)
+            }
+        }
+
+        let snapshot = WindowPlaybackGeometryPolicy.aspectLocked(topBottom180).diagnosticSnapshot
+        #expect(snapshot.minimumHeight == WindowPlaybackLayout.minimumHeight && snapshot.minimumWidth == WindowPlaybackLayout.minimumHeight * 2)
+
+        let shortened = WindowPlaybackTopChromeLayout(containerHeight: WindowPlaybackTopChromeLayout.compactHeightThreshold / 2)
+        #expect(shortened.topPadding == WindowPlaybackTopChromeLayout.compactTopPadding && shortened.topPadding < WindowPlaybackTopChromeLayout.regularTopPadding)
+        #expect(WindowPlaybackTopChromeLayout.chromeHeight(forContainerHeight: WindowPlaybackTopChromeLayout.controlHeight) == WindowPlaybackTopChromeLayout.controlHeight)
+        #expect(WindowPlaybackTopChromeLayout.occlusionFraction(chromeHeight: WindowPlaybackTopChromeLayout.rowHeight, surfaceHeight: WindowPlaybackTopChromeLayout.controlHeight)
+            == WindowPlaybackTopChromeLayout.maximumOcclusionFraction)
+        #expect(WindowPlaybackTopChromeLayout.occlusionFraction(chromeHeight: 0, surfaceHeight: 0) == 0)
+    }
+
     @Test("immersive controls attachment visibility, hosted presentation, placement state, and roll-free sphere geometry")
     func immersiveControlsAttachmentAndPlacementGeometry() {
         typealias Pol = ImmersivePlaybackControlsAttachmentPolicy
@@ -74,7 +110,7 @@ struct WindowPlaybackPageGeometryTests {
         #expect(!Pol.isVisible(presentation: .docked, controlsVisible: false, transitionIsActive: false))
         #expect(Pol.isVisible(presentation: .docked, controlsVisible: true, transitionIsActive: true))
         #expect(Pol.isVisible(presentation: .docked, controlsVisible: true, transitionIsActive: false))
-        #expect(!Pol.isVisible(presentation: .panorama, controlsVisible: true, transitionIsActive: true))
+        #expect(Pol.isVisible(presentation: .panorama, controlsVisible: true, transitionIsActive: true))
         #expect(Pol.isVisible(presentation: .panorama, controlsVisible: true, transitionIsActive: false))
 
         let dockExit = PlaybackPresentationTransition(previousPresentation: .docked, targetPresentation: .window, previousEnvironment: .none, targetEnvironment: .none)

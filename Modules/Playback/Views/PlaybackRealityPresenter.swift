@@ -278,10 +278,12 @@ enum PlaybackSurfaceInputOwnership { static func owner( for presentation: Playba
                                                         ) -> PlaybackSurfaceInputOwner? { switch presentation {
         case .window, .portal:
             .windowInteractionSurface
-        case .docked:
-            isStreamingPlayback ? nil : .dockedInteractionSurface
-        case .panorama:
-            .panoramaInteractionSurface
+        case .docked, .panorama:
+            isStreamingPlayback
+                ? nil
+                : presentation == .docked
+                    ? .dockedInteractionSurface
+                    : .panoramaInteractionSurface
         }
     }
     static func acceptsSpatialTapTarget(
@@ -790,6 +792,7 @@ struct PlaybackSubtitleLayout: Equatable { let size: SIMD2<Float>
 enum PlaybackSubtitlePlacement { static let panoramaScreenDistance: Float = 2.2
     static let panoramaScreenSize = SIMD2<Float>(16.0 / 9.0 * 0.9, 0.9)
     static let panoramaScreenCenter = SIMD3<Float>(0, -0.55, -panoramaScreenDistance)
+    static let panoramaControlsReservedBottomFraction: Float = 0.32
     static let planeLift: Float = 0.015
     static let pinnedBottomFraction: Float = 0.08
     static func pinsToLowerCenter(_ presentation: PlaybackPresentation) -> Bool { presentation == .portal || presentation == .panorama }

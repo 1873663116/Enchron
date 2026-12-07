@@ -39,6 +39,9 @@ nonisolated struct PlaybackSurfaceGestureContext: Sendable {
     var durationSeconds: Double
     var playbackRate: Double
     var holdPlaybackRate: Double
+    /// Transport is neither opening nor waiting for its first frame, so a tap may
+    /// mean play/pause. While a video is still opening a tap may only summon controls.
+    var transportSettled: Bool = true
 }
 
 nonisolated enum PlaybackSurfaceGestureEffect: Sendable, Equatable {
@@ -201,6 +204,9 @@ nonisolated struct PlaybackSurfaceGestureState {
             }
             if press.isSecondTap {
                 pendingTap = nil
+                guard context.transportSettled else {
+                    return press.controlsVisible ? [] : [.toggleControls]
+                }
                 return press.controlsVisible ? [] : [.togglePlayback]
             }
             pendingTap = PendingTap(deadline: time + doubleTapInterval, controlsVisible: press.controlsVisible)
@@ -244,15 +250,19 @@ nonisolated struct PlaybackSurfaceTransportIntent {
     private(set) var desiredPlaying: Bool?
     private(set) var desiredRate: Double?
 
-    mutating func toggle(isPlaying: Bool) -> Bool {
+    /// Records the requested play/pause state. Returns nil when the transport has
+    /// not settled (opening or waiting for its first frame): a tap there is not a
+    /// transport command and must not be replayed once playback starts.
+    mutating func toggle(isPlaying: Bool, settled: Bool = true) -> Bool? {
+        guard settled else { return nil }
         let desired = !(desiredPlaying ?? isPlaying)
         desiredPlaying = desired
         revision &+= 1
         return desired
     }
 
-    mutating func preservePlayback(isPlaying: Bool) {
-        if desiredPlaying == nil { desiredPlaying = isPlaying }
+    mutating func preservePlayback(isPlaying: Bool, settled: Bool = true) {
+        if desiredPlaying == nil { desiredPlaying = settled ? isPlaying : nil }
         revision &+= 1
     }
 

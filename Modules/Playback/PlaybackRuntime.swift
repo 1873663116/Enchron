@@ -590,6 +590,7 @@ public final class PlaybackRuntime: PlaybackRuntimeControlling {
             teardownExternalVideoSession()
         }
         generation += 1
+        discardSurfaceTransportIntent()
         resetPresentationForExternalSession()
         externalVideoSessionID = sessionID
         lifecycle = .loading
@@ -1640,9 +1641,37 @@ public final class PlaybackRuntime: PlaybackRuntimeControlling {
         return controller
     }
 
+    var surfaceTransportIsSettled: Bool {
+        productLifecycle == .playing || productLifecycle == .paused
+    }
+
     func togglePlaybackFromSurfaceGesture() {
-        _ = surfaceTransportIntent.toggle(isPlaying: productLifecycle == .playing)
+        guard let desired = surfaceTransportIntent.toggle(
+            isPlaying: productLifecycle == .playing,
+            settled: surfaceTransportIsSettled
+        ) else {
+            SurfaceInputProbes.record(
+                "gesture.transport.rejected reason=unsettled lifecycle=\(productLifecycle.rawValue)",
+                retention: .evidence
+            )
+            return
+        }
+        SurfaceInputProbes.record(
+            "gesture.transport.toggle desired=\(desired) lifecycle=\(productLifecycle.rawValue)",
+            retention: .evidence
+        )
         applySurfaceTransportIntentWhenReady()
+    }
+
+    /// Drops whatever transport a surface gesture queued, so it cannot be replayed
+    /// against a session or presentation it was not recorded for.
+    func discardSurfaceTransportIntent() {
+        guard surfaceTransportIntent.desiredPlaying != nil
+                || surfaceTransportIntent.desiredRate != nil else { return }
+        surfaceTransportTask?.cancel()
+        surfaceTransportTask = nil
+        surfaceTransportTaskID = nil
+        surfaceTransportIntent.clear()
     }
 
     func setRateFromSurfaceGesture(_ rate: Double) {
@@ -1660,7 +1689,10 @@ public final class PlaybackRuntime: PlaybackRuntimeControlling {
     }
 
     func seekFromSurfaceGesture(to seconds: Double, wasPlaying: Bool) {
-        surfaceTransportIntent.preservePlayback(isPlaying: wasPlaying)
+        surfaceTransportIntent.preservePlayback(
+            isPlaying: wasPlaying,
+            settled: surfaceTransportIsSettled
+        )
         seek(to: seconds)
         applySurfaceTransportIntentWhenReady()
     }
@@ -1703,6 +1735,16 @@ public final class PlaybackRuntime: PlaybackRuntimeControlling {
                     continue
                 }
                 let intent = surfaceTransportIntent
+                if intent.desiredPlaying == false, !surfaceTransportIsSettled {
+                    SurfaceInputProbes.record(
+                        "gesture.transport.pauseDropped lifecycle=\(productLifecycle.rawValue)",
+                        retention: .evidence
+                    )
+                    if surfaceTransportIntent.revision == intent.revision {
+                        surfaceTransportIntent.clear()
+                    }
+                    return
+                }
                 do {
                     if let rate = intent.desiredRate {
                         try rendererTransferCoordinator.setRate(Float(rate))
@@ -3017,6 +3059,7 @@ public final class PlaybackRuntime: PlaybackRuntimeControlling {
         let previousSessionID = activeSessionID
         guard previousSessionID != newSessionID else { return }
         activeSessionID = newSessionID
+        discardSurfaceTransportIntent()
 
         switch (previousSessionID, newSessionID) {
         case (nil, let currentID?):

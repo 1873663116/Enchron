@@ -7,6 +7,7 @@ public struct WindowPlaybackLayout: Equatable {
     public static let fallback = WindowPlaybackLayout(aspectRatio: fallbackAspectRatio)
 
     static let minimumWidth: CGFloat = 750
+    static let minimumHeight: CGFloat = 513
 
     private static let minimumArea: CGFloat = 912 * 513
     private static let defaultArea: CGFloat = 1_280 * 720
@@ -61,16 +62,61 @@ public struct WindowPlaybackLayout: Equatable {
 
     private func size(area: CGFloat) -> CGSize {
         let width = (area * aspectRatio).squareRoot().rounded()
-        return atLeastMinimumWidth(sizeFrom(width: width))
+        return atLeastMinimumSize(sizeFrom(width: width))
     }
 
     private func sizeFrom(width: CGFloat) -> CGSize {
         CGSize(width: width, height: width / aspectRatio)
     }
 
-    private func atLeastMinimumWidth(_ size: CGSize) -> CGSize {
-        guard size.width < Self.minimumWidth else { return size }
-        return sizeFrom(width: Self.minimumWidth)
+    private func atLeastMinimumSize(_ size: CGSize) -> CGSize {
+        guard size.width < Self.minimumWidth || size.height < Self.minimumHeight else {
+            return size
+        }
+        return sizeFrom(
+            width: max(Self.minimumWidth, Self.minimumHeight * aspectRatio)
+        )
+    }
+}
+
+public struct WindowPlaybackTopChromeLayout: Equatable {
+    public static let controlHeight = DesignTokens.Interactive.regular
+    public static let regularTopPadding = DesignTokens.Spacing.lg
+    public static let compactTopPadding = DesignTokens.Spacing.sm
+    public static let regularHorizontalPadding = DesignTokens.Spacing.xl
+    public static let maximumOcclusionFraction: Float = 0.5
+
+    /// The tallest a single chrome row can grow, top padding included.
+    public static let rowHeight = controlHeight + regularTopPadding
+    /// Below this height the chrome drops to its compact top padding.
+    public static let compactHeightThreshold = rowHeight * 2
+
+    public let topPadding: CGFloat
+    public let horizontalPadding: CGFloat
+
+    public init(containerHeight: CGFloat) {
+        let isCompact = containerHeight > 0
+            && containerHeight < Self.compactHeightThreshold
+        self.topPadding = isCompact
+            ? Self.compactTopPadding
+            : Self.regularTopPadding
+        self.horizontalPadding = Self.regularHorizontalPadding
+    }
+
+    /// Height the top chrome occupies for a container height, never more than
+    /// one whole surface so the controls stay reachable in short windows.
+    public static func chromeHeight(forContainerHeight containerHeight: CGFloat) -> CGFloat {
+        guard containerHeight > 0 else { return rowHeight }
+        return min(rowHeight, containerHeight)
+    }
+
+    public static func occlusionFraction(
+        chromeHeight: CGFloat,
+        surfaceHeight: CGFloat
+    ) -> Float {
+        guard chromeHeight > 0, surfaceHeight > 0 else { return 0 }
+        let fraction = Float(chromeHeight / surfaceHeight)
+        return min(max(fraction, 0), maximumOcclusionFraction)
     }
 }
 
@@ -368,7 +414,8 @@ public struct WindowPlaybackRootView<
                 maxWidth: geometryPolicy.maximumSize?.width,
                 minHeight: geometryPolicy.minimumSize?.height,
                 idealHeight: geometryPolicy.idealSize?.height,
-                maxHeight: geometryPolicy.maximumSize?.height
+                maxHeight: geometryPolicy.maximumSize?.height,
+                alignment: .top
             )
             .background {
                 WindowPlaybackSceneReader { windowScene in
@@ -429,19 +476,28 @@ public struct WindowPlaybackRootView<
     }
 
     private var topChromeOcclusionFraction: Float {
-        guard showsWindowChrome,
-              surfaceHeight > 0,
-              topChromeHeight > 0 else {
-            return 0
-        }
-        return Float(min(topChromeHeight / surfaceHeight, 1))
+        guard showsWindowChrome else { return 0 }
+        return WindowPlaybackTopChromeLayout.occlusionFraction(
+            chromeHeight: topChromeHeight,
+            surfaceHeight: surfaceHeight
+        )
+    }
+
+    private var topChromeLayout: WindowPlaybackTopChromeLayout {
+        WindowPlaybackTopChromeLayout(containerHeight: surfaceHeight)
     }
 
     private var topChromePlane: some View {
         topChrome
-            .padding(.horizontal, DesignTokens.Spacing.xl)
-            .padding(.top, DesignTokens.Spacing.lg)
+            .padding(.horizontal, topChromeLayout.horizontalPadding)
+            .padding(.top, topChromeLayout.topPadding)
             .frame(maxWidth: .infinity, alignment: .top)
+            .frame(
+                maxHeight: WindowPlaybackTopChromeLayout.chromeHeight(
+                    forContainerHeight: surfaceHeight
+                ),
+                alignment: .top
+            )
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: {
                 topChromeHeight = $0
             }
@@ -468,8 +524,9 @@ public struct WindowPlaybackRootView<
         let requestedMinimum = probeSize(geometryPolicy.minimumSize)
         let requestedIdeal = probeSize(geometryPolicy.idealSize)
         let requestedFrom = probeWindowSize
+        let currentSize = windowScene.effectiveGeometry.coordinateSpace.bounds.size
         windowScene.requestGeometryUpdate(
-            windowGeometryPreferences(size: nil)
+            windowGeometryPreferences(size: retainedSize(matching: currentSize))
         ) { error in
             Task { @MainActor in
                 SurfaceInputProbes.record(
@@ -481,6 +538,28 @@ public struct WindowPlaybackRootView<
                     retention: .evidence
                 )
             }
+        }
+    }
+
+    /// Keeps the window the operator already sized when it still honours the
+    /// policy, so resolving a new format no longer snaps back to the default.
+    private func retainedSize(matching currentSize: CGSize) -> CGSize? {
+        guard currentSize.width > 0, currentSize.height > 0 else { return nil }
+        switch geometryPolicy {
+        case let .aspectLocked(layout):
+            guard layout.contains(currentSize, tolerance: 1),
+                  layout.hasPlaybackAspectRatio(currentSize, tolerance: 0.02) else {
+                return nil
+            }
+            return currentSize
+        case .audioOnly:
+            guard let minimum = geometryPolicy.minimumSize,
+                  let maximum = geometryPolicy.maximumSize else { return nil }
+            guard currentSize.width >= minimum.width - 1,
+                  currentSize.height >= minimum.height - 1,
+                  currentSize.width <= maximum.width + 1,
+                  currentSize.height <= maximum.height + 1 else { return nil }
+            return currentSize
         }
     }
 

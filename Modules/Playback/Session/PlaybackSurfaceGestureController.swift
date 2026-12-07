@@ -75,6 +75,7 @@ public final class PlaybackSurfaceGestureController {
             return
         }
         if runtimeGeneration != runtime.observationGeneration || presentation != session.playbackPresentation {
+            runtime.discardSurfaceTransportIntent()
             cancel()
             runtimeGeneration = runtime.observationGeneration
             presentation = session.playbackPresentation
@@ -97,7 +98,8 @@ public final class PlaybackSurfaceGestureController {
             positionSeconds: runtime.playbackPosition.seconds,
             durationSeconds: runtime.playbackPosition.duration,
             playbackRate: runtime.currentPlaybackSpeed.value,
-            holdPlaybackRate: session.holdPlaybackSpeed
+            holdPlaybackRate: session.holdPlaybackSpeed,
+            transportSettled: runtime.surfaceTransportIsSettled
         )
     }
 
