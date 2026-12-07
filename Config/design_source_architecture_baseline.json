@@ -5,12 +5,6 @@
     {
       "rule": "production-hardcoded-visual",
       "path": "Apps/Enchron/DebugSupport/AcousticCalibration.swift",
-      "signature": ".font(.system(size: 54))",
-      "count": 2
-    },
-    {
-      "rule": "production-hardcoded-visual",
-      "path": "Apps/Enchron/DebugSupport/AcousticCalibration.swift",
       "signature": ".padding(48)",
       "count": 2
     },

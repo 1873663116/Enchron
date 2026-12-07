@@ -376,6 +376,7 @@ nonisolated final class VisionProDeviceAcceptanceUITests: XCTestCase {
         attachText("wallClock=\(Date().timeIntervalSince1970);state=status=\(observedStatus);\(observedRenderer)", name: "acoustic-\(name)")
     }
 
+    @MainActor
     private func attachToneManifest(_ manifest: String) {
         XCTAssertFalse(manifest.isEmpty, "AcousticToneManifest accessibility value is empty")
         attachText(manifest, name: "acoustic-tone-manifest")
@@ -384,6 +385,7 @@ nonisolated final class VisionProDeviceAcceptanceUITests: XCTestCase {
         attachText(sourceHash, name: "acoustic-tone-manifest-sha256")
     }
 
+    @MainActor
     private func attachAcousticJSONEvidence(name: String, json: String) {
         XCTAssertFalse(json.isEmpty, "\(name) accessibility value is empty")
         XCTAssertNoThrow(try JSONSerialization.jsonObject(with: Data(json.utf8)))

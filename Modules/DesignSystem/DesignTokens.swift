@@ -277,6 +277,7 @@ public enum DesignTokens {
         public static let action: Font = .system(size: ButtonIcon.primaryArtwork, weight: .medium)
         public static let feature: Font = .system(size: 44)
         public static let hero: Font = .system(size: 48)
+        public static let display: Font = .system(size: 54)
         public static let giant: Font = .system(size: 60)
     }
 
