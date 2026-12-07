@@ -6,7 +6,8 @@ import Testing
 @testable import Playback
 
 @MainActor
-@Suite struct PlaybackLoadingStateTests {
+@Suite(.serialized)
+struct PlaybackLoadingStateTests {
     @Test("opening remains visible until the matching presentation is usable")
     func openingClosesOnUsablePresentation() {
         var stateMachine = PlaybackLoadingStateMachine()
