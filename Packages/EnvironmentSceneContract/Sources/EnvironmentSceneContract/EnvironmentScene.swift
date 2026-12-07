@@ -237,6 +237,7 @@ public struct EnvironmentScreenState {
     public var halfWidth: Float
     public var halfHeight: Float
     public var videoTexture: TextureResource?
+    public var lightSpillGamma: Float
 
     public init(
         center: SIMD3<Float>,
@@ -244,7 +245,8 @@ public struct EnvironmentScreenState {
         up: SIMD3<Float>,
         halfWidth: Float,
         halfHeight: Float,
-        videoTexture: TextureResource? = nil
+        videoTexture: TextureResource? = nil,
+        lightSpillGamma: Float = 1
     ) {
         self.center = center
         self.right = right
@@ -252,6 +254,7 @@ public struct EnvironmentScreenState {
         self.halfWidth = halfWidth
         self.halfHeight = halfHeight
         self.videoTexture = videoTexture
+        self.lightSpillGamma = lightSpillGamma
     }
 
     public var normal: SIMD3<Float> {

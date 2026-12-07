@@ -23,7 +23,7 @@ final class TidalEnvironmentRuntime {
         let index: Int
         let highlights: [String: Float]
         let reflectionGain: Float?
-        let hasSceneFrame, hasSky, hasDarkMix: Bool
+        let hasSceneFrame, hasSky, hasDarkMix, hasLightSpillGamma: Bool
 
         init(entity: Entity, index: Int, material: ShaderGraphMaterial) {
             self.entity = entity
@@ -38,6 +38,7 @@ final class TidalEnvironmentRuntime {
             hasSceneFrame = material.parameterNames.contains("SceneFrameOrigin")
             hasSky = material.parameterNames.contains("SkyOrientationAxis")
             hasDarkMix = material.parameterNames.contains("DarkMix")
+            hasLightSpillGamma = material.parameterNames.contains("LightSpillGamma")
         }
     }
 
@@ -98,7 +99,8 @@ final class TidalEnvironmentRuntime {
                     if material.parameterNames.contains("DarkMix") { try material.setParameter(name: "DarkMix", value: .float(0)) }
                     model.materials[index] = material
                     let surface = Surface(entity: entity, index: index, material: material)
-                    if surface.hasDarkMix || surface.hasSky || surface.hasSceneFrame || surface.reflectionGain != nil || !surface.highlights.isEmpty {
+                    if surface.hasDarkMix || surface.hasSky || surface.hasSceneFrame || surface.reflectionGain != nil
+                        || surface.hasLightSpillGamma || !surface.highlights.isEmpty {
                         collected.append(surface)
                     }
                 }
@@ -148,13 +150,16 @@ final class TidalEnvironmentRuntime {
     func updateScreen(_ screen: EnvironmentScreenState?, in root: Entity) {
         let orientation = root.orientation(relativeTo: nil)
         let position = root.position(relativeTo: nil)
-        for surface in surfaces where surface.hasSceneFrame || surface.reflectionGain != nil {
+        for surface in surfaces where surface.hasSceneFrame || surface.reflectionGain != nil || surface.hasLightSpillGamma {
             modify(surface) { material in
                 if surface.hasSceneFrame {
                     try material.setParameter(name: "SceneFrameOrigin", value: .simd3Float(position))
                     try material.setParameter(name: "SceneFrameX", value: .simd3Float(orientation.act([1, 0, 0])))
                     try material.setParameter(name: "SceneFrameY", value: .simd3Float(orientation.act([0, 1, 0])))
                     try material.setParameter(name: "SceneFrameZ", value: .simd3Float(orientation.act([0, 0, 1])))
+                }
+                if surface.hasLightSpillGamma {
+                    try material.setParameter(name: "LightSpillGamma", value: .float(screen?.lightSpillGamma ?? 1))
                 }
                 guard let gain = surface.reflectionGain else { return }
                 try material.setParameter(name: "ScreenReflectionGain", value: .float(screen != nil ? gain : 0))

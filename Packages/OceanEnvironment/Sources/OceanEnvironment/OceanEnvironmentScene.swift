@@ -21,6 +21,7 @@ public final class OceanEnvironmentScene: EnvironmentScene {
     public static let videoTextureParameter = "VideoTexture"
     public static let reflectionStrengthParameter = "ReflectionStrength"
     public static let areaLightStrengthParameter = "AreaLightStrength"
+    public static let lightSpillGammaParameter = "LightSpillGamma"
 
     public nonisolated static let descriptor = EnvironmentSceneDescriptor(
         identifier: "ocean",
@@ -67,6 +68,7 @@ public final class OceanEnvironmentScene: EnvironmentScene {
         var right: SIMD2<Float>?
         var reflectionStrength: Float
         var areaLightStrength: Float
+        var lightSpillGamma: Float
         var videoTextureID: ObjectIdentifier?
     }
 
@@ -153,6 +155,7 @@ public final class OceanEnvironmentScene: EnvironmentScene {
             right: normalizedRight,
             reflectionStrength: screen != nil ? authored.reflectionStrength : 0,
             areaLightStrength: screen != nil ? authored.areaLightStrength : 0,
+            lightSpillGamma: screen?.lightSpillGamma ?? 1,
             videoTextureID: screen?.videoTexture.map(ObjectIdentifier.init)
         )
         guard lastMaterialWrite != signature || lastMaterialSource != ObjectIdentifier(source) else { return }
@@ -165,6 +168,9 @@ public final class OceanEnvironmentScene: EnvironmentScene {
                     (Self.reflectionStrengthParameter, authored.reflectionStrength),
                     (Self.areaLightStrengthParameter, authored.areaLightStrength)
                 ] { try? material.setParameter(name: name, value: .float(val)) }
+                if material.parameterNames.contains(Self.lightSpillGammaParameter) {
+                    try? material.setParameter(name: Self.lightSpillGammaParameter, value: .float(screen.lightSpillGamma))
+                }
                 if let normalizedRight {
                     try? material.setParameter(name: Self.screenRightXParameter, value: .float(normalizedRight.x))
                     try? material.setParameter(name: Self.screenRightZParameter, value: .float(normalizedRight.y))
@@ -175,6 +181,9 @@ public final class OceanEnvironmentScene: EnvironmentScene {
             } else {
                 try? material.setParameter(name: Self.reflectionStrengthParameter, value: .float(0))
                 try? material.setParameter(name: Self.areaLightStrengthParameter, value: .float(0))
+                if material.parameterNames.contains(Self.lightSpillGammaParameter) {
+                    try? material.setParameter(name: Self.lightSpillGammaParameter, value: .float(1))
+                }
             }
         }
         lastMaterialWrite = signature
@@ -193,6 +202,9 @@ public final class OceanEnvironmentScene: EnvironmentScene {
         modifyMaterial(named: Self.materialSourceEntityName, in: root) {
             try? $0.setParameter(name: Self.reflectionStrengthParameter, value: .float(0))
             try? $0.setParameter(name: Self.areaLightStrengthParameter, value: .float(0))
+            if $0.parameterNames.contains(Self.lightSpillGammaParameter) {
+                try? $0.setParameter(name: Self.lightSpillGammaParameter, value: .float(1))
+            }
         }
     }
 

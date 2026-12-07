@@ -6,7 +6,8 @@ import Testing
 @testable import Playback
 
 @MainActor
-@Suite struct PlaybackLoadingStateTests {
+@Suite(.serialized)
+struct PlaybackLoadingStateTests {
     @Test("loading state machine covers opening, starvation, recovery, pause, seek, audio switch, and teardown")
     func loadingStateMachineTransitions() {
         var sm = PlaybackLoadingStateMachine()

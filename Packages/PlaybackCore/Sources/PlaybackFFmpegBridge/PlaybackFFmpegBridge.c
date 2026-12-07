@@ -3667,7 +3667,14 @@ static void fill_media_stream_storage(PBFFmpegMediaStreamStorage *storage, const
     storage->info.decodedBytesPerPixel = decoded_bytes_per_pixel(parameters);
     storage->info.sampleRate = parameters->sample_rate;
     storage->info.channelCount = parameters->ch_layout.nb_channels;
-    storage->info.bitsPerRawSample = parameters->bits_per_raw_sample;
+    int bitsPerSample = parameters->bits_per_raw_sample;
+    if (bitsPerSample <= 0 && parameters->codec_type == AVMEDIA_TYPE_VIDEO) {
+        const AVPixFmtDescriptor *pixelDescriptor = av_pix_fmt_desc_get((enum AVPixelFormat)parameters->format);
+        if (pixelDescriptor && pixelDescriptor->nb_components > 0 && pixelDescriptor->comp[0].depth > 0) {
+            bitsPerSample = pixelDescriptor->comp[0].depth;
+        }
+    }
+    storage->info.bitsPerRawSample = bitsPerSample;
 
     const AVCodecDescriptor *descriptor = avcodec_descriptor_get(parameters->codec_id);
     copy_media_information_text(
