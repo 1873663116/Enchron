@@ -18,11 +18,3 @@ public struct SidebarToggleButton: View {
         )
     }
 }
-
-#if canImport(PreviewsMacros)
-#Preview("Sidebar toggle") {
-    @Previewable @State var isVisible = true
-    SidebarToggleButton(isVisible: $isVisible, accessibilityIdentifier: "preview-toggle")
-        .padding(DesignTokens.Spacing.xxl)
-}
-#endif

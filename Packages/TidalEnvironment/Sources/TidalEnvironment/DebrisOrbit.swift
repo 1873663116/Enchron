@@ -2,9 +2,7 @@ import RealityKit
 import simd
 
 nonisolated enum DebrisGroup: Int, CaseIterable {
-    case near
-    case mid
-    case far
+    case near, mid, far
 
     var axis: SIMD3<Float> {
         switch self {
@@ -53,32 +51,23 @@ nonisolated enum DebrisGroup: Int, CaseIterable {
     }
 
     func quaternion(classIndex: Int, seconds: Double) -> simd_quatf {
-        let degrees = (multiplier(classIndex) * baseRate * seconds)
-            .truncatingRemainder(dividingBy: 360)
+        let degrees = (multiplier(classIndex) * baseRate * seconds).truncatingRemainder(dividingBy: 360)
         return simd_quatf(angle: Float(degrees * .pi / 180), axis: simd_normalize(axis))
     }
 }
 
 nonisolated enum DebrisClass {
     static func hash(_ name: String) -> UInt32 {
-        var value: UInt32 = 0x811C_9DC5
-        for byte in name.utf8 {
-            value ^= UInt32(byte)
-            value = value &* 0x0100_0193
-        }
-        return value
+        name.utf8.reduce(UInt32(0x811C_9DC5)) { ($0 ^ UInt32($1)) &* 0x0100_0193 }
     }
 
     static func indices(for names: [String]) -> [Int] {
         let ranked = names.indices.sorted {
-            let left = hash(names[$0])
-            let right = hash(names[$1])
-            return left == right ? names[$0] < names[$1] : left < right
+            let l = hash(names[$0]), r = hash(names[$1])
+            return l == r ? names[$0] < names[$1] : l < r
         }
         var indices = [Int](repeating: 0, count: names.count)
-        for (rank, index) in ranked.enumerated() {
-            indices[index] = rank % DebrisOrbit.classCount
-        }
+        for (rank, index) in ranked.enumerated() { indices[index] = rank % DebrisOrbit.classCount }
         return indices
     }
 }
@@ -101,32 +90,32 @@ nonisolated struct DebrisOrbit {
         self.classRoots = classRoots
     }
 
+    @MainActor private static func prepareGroup(
+        _ group: DebrisGroup, entities: [Entity]
+    ) -> (roots: [Entity], pairs: [(Entity, Int)]) {
+        guard let first = entities.first, let region = DebrisGroup.regionRoot(of: first) else { return ([], []) }
+        let classRoots = (0 ..< Self.classCount).map { index -> Entity in
+            let name = "TidalDebrisClass_\(group)_\(index)"
+            if let existing = region.children.first(where: { $0.name == name }) {
+                existing.transform = .identity
+                return existing
+            }
+            let root = Entity()
+            root.name = name
+            region.addChild(root)
+            return root
+        }
+        return (classRoots, Array(zip(entities, DebrisClass.indices(for: entities.map(\.name)))))
+    }
+
     @MainActor static func make(groups: [DebrisGroup: [Entity]]) async throws -> DebrisOrbit {
         var members: [DebrisMember] = []
         var roots: [DebrisGroup: [Entity]] = [:]
         var processed = 0
         for group in DebrisGroup.allCases {
-            let entities = groups[group] ?? []
-            guard let first = entities.first,
-                  let region = DebrisGroup.regionRoot(of: first) else {
-                roots[group] = []
-                continue
-            }
-            let classRoots = (0 ..< Self.classCount).map { index in
-                let name = "TidalDebrisClass_\(group)_\(index)"
-                if let existing = region.children.first(where: { $0.name == name }) {
-                    existing.position = .zero
-                    existing.orientation = .init()
-                    existing.scale = .one
-                    return existing
-                }
-                let root = Entity()
-                root.name = name
-                region.addChild(root)
-                return root
-            }
-            let indices = DebrisClass.indices(for: entities.map(\.name))
-            for (entity, classIndex) in zip(entities, indices) {
+            let (classRoots, pairs) = prepareGroup(group, entities: groups[group] ?? [])
+            roots[group] = classRoots
+            for (entity, classIndex) in pairs {
                 entity.setParent(classRoots[classIndex], preservingWorldTransform: true)
                 members.append(DebrisMember(entity: entity, group: group, classIndex: classIndex))
                 processed += 1
@@ -135,7 +124,6 @@ nonisolated struct DebrisOrbit {
                     await Task.yield()
                 }
             }
-            roots[group] = classRoots
         }
         return DebrisOrbit(members: members, classRoots: roots)
     }
@@ -144,56 +132,32 @@ nonisolated struct DebrisOrbit {
         var members: [DebrisMember] = []
         var roots: [DebrisGroup: [Entity]] = [:]
         for group in DebrisGroup.allCases {
-            let entities = groups[group] ?? []
-            guard let first = entities.first,
-                  let region = DebrisGroup.regionRoot(of: first) else {
-                roots[group] = []
-                continue
-            }
-            let classRoots = (0 ..< Self.classCount).map { index in
-                let name = "TidalDebrisClass_\(group)_\(index)"
-                if let existing = region.children.first(where: { $0.name == name }) {
-                    existing.position = .zero
-                    existing.orientation = .init()
-                    existing.scale = .one
-                    return existing
-                }
-                let root = Entity()
-                root.name = name
-                region.addChild(root)
-                return root
-            }
-            let indices = DebrisClass.indices(for: entities.map(\.name))
-            for (entity, classIndex) in zip(entities, indices) {
+            let (classRoots, pairs) = Self.prepareGroup(group, entities: groups[group] ?? [])
+            roots[group] = classRoots
+            for (entity, classIndex) in pairs {
                 entity.setParent(classRoots[classIndex], preservingWorldTransform: true)
                 members.append(DebrisMember(entity: entity, group: group, classIndex: classIndex))
             }
-            roots[group] = classRoots
         }
         self.members = members
         classRoots = roots
     }
 
     func quaternions(at seconds: Double) -> [[simd_quatf]] {
-        DebrisGroup.allCases.map { group in
-            (0 ..< Self.classCount).map { group.quaternion(classIndex: $0, seconds: seconds) }
-        }
+        DebrisGroup.allCases.map { group in (0 ..< Self.classCount).map { group.quaternion(classIndex: $0, seconds: seconds) } }
     }
 
     @MainActor func write(at seconds: Double) {
         let table = quaternions(at: seconds)
         for group in DebrisGroup.allCases {
             guard let roots = classRoots[group] else { continue }
-            for (root, rotation) in zip(roots, table[group.rawValue]) {
-                root.orientation = rotation
-            }
+            for (root, rotation) in zip(roots, table[group.rawValue]) { root.orientation = rotation }
         }
     }
 }
 
 nonisolated struct DebrisClock {
     static let interval: Duration = .milliseconds(100)
-
     private let origin: ContinuousClock.Instant
     private var lastWrite: ContinuousClock.Instant
     var timeScale = 1.0

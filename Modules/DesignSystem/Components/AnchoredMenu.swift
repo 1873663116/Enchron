@@ -14,13 +14,8 @@ public final class AnchoredMenuPresentation {
         var isPresented = true
         var size: CGSize = .zero
 
-        init(key: String, source: CGRect, sizing: AnchoredMenuSizing,
-             onDismiss: @escaping () -> Void, content: @escaping () -> AnyView) {
-            self.key = key
-            self.source = source
-            self.sizing = sizing
-            self.onDismiss = onDismiss
-            self.content = content
+        init(key: String, source: CGRect, sizing: AnchoredMenuSizing, onDismiss: @escaping () -> Void, content: @escaping () -> AnyView) {
+            self.key = key; self.source = source; self.sizing = sizing; self.onDismiss = onDismiss; self.content = content
         }
     }
 
@@ -31,47 +26,32 @@ public final class AnchoredMenuPresentation {
     private(set) var child: Panel?
 
     public init() {}
-
     public var isActive: Bool { root != nil }
     public var isPresented: Bool { root?.isPresented == true }
     public var selectedSubmenu: String? { child?.isPresented == true ? child?.key : nil }
 
     public func present<Content: View>(
         key: String, source: CGRect, sizing: AnchoredMenuSizing = .content,
-        onDismiss: @escaping () -> Void = {},
-        @ViewBuilder content: @escaping () -> Content
+        onDismiss: @escaping () -> Void = {}, @ViewBuilder content: @escaping () -> Content
     ) {
-        root = Panel(key: key, source: source, sizing: sizing,
-                     onDismiss: onDismiss, content: { AnyView(content()) })
+        root = Panel(key: key, source: source, sizing: sizing, onDismiss: onDismiss, content: { AnyView(content()) })
         child = nil
     }
 
     public func presentSubmenu<Content: View>(
-        key: String, source: CGRect, sizing: AnchoredMenuSizing = .content,
-        @ViewBuilder content: @escaping () -> Content
+        key: String, source: CGRect, sizing: AnchoredMenuSizing = .content, @ViewBuilder content: @escaping () -> Content
     ) {
         guard root?.isPresented == true else { return }
-        if child != nil {
-            dismissSubmenu()
-            return
-        }
-        child = Panel(key: key, source: source, sizing: sizing,
-                      onDismiss: {}, content: { AnyView(content()) })
+        if child != nil { child?.isPresented = false; return }
+        child = Panel(key: key, source: source, sizing: sizing, onDismiss: {}, content: { AnyView(content()) })
     }
 
-    public func dismissSubmenu() {
-        child?.isPresented = false
-    }
-
-    public func dismiss() {
-        child?.isPresented = false
-        root?.isPresented = false
-    }
+    func dismissSubmenu() { child?.isPresented = false }
+    public func dismiss() { child?.isPresented = false; root?.isPresented = false }
 
     public func reset() {
         let callback = root?.onDismiss
-        root = nil
-        child = nil
+        root = nil; child = nil
         callback?()
     }
 
@@ -83,42 +63,29 @@ public final class AnchoredMenuPresentation {
     func placement(for panel: Panel) -> AnchoredMenuPlacement {
         let available = bounds.insetBy(dx: DesignTokens.Menu.edgeInset, dy: DesignTokens.Menu.edgeInset)
         if let root, root.id != panel.id {
-            return .submenu(source: panel.source, parent: placement(for: root).frame,
-                            size: panel.size, bounds: available)
+            return .submenu(source: panel.source, parent: placement(for: root).frame, size: panel.size, bounds: available)
         }
-        return .root(source: panel.source, size: panel.size,
-                     bounds: available, preferredEdge: preferredEdge)
+        return .root(source: panel.source, size: panel.size, bounds: available, preferredEdge: preferredEdge)
     }
 }
 
-public extension EnvironmentValues {
-    @Entry var anchoredMenuPresentation: AnchoredMenuPresentation?
-}
+public extension EnvironmentValues { @Entry var anchoredMenuPresentation: AnchoredMenuPresentation? }
 
 public struct AnchoredMenuLayer: View {
     private let presentation: AnchoredMenuPresentation
-
-    public init(presentation: AnchoredMenuPresentation) {
-        self.presentation = presentation
-    }
+    public init(presentation: AnchoredMenuPresentation) { self.presentation = presentation }
 
     public var body: some View {
         ZStack(alignment: .topLeading) {
-            if presentation.isActive {
-                AnchoredMenuDismissArea(presentation: presentation)
-            }
+            if presentation.isActive { AnchoredMenuDismissArea(presentation: presentation) }
             if let root = presentation.root {
-                AnchoredMenuSurface(panel: root, presentation: presentation, isSubmenu: false)
-                    .id(root.id)
+                AnchoredMenuSurface(panel: root, presentation: presentation, isSubmenu: false).id(root.id)
             }
             if let child = presentation.child {
-                AnchoredMenuSurface(panel: child, presentation: presentation, isSubmenu: true)
-                    .id(child.id)
-                    .zIndex(1)
+                AnchoredMenuSurface(panel: child, presentation: presentation, isSubmenu: true).id(child.id).zIndex(1)
             }
         }
-        .frame(width: presentation.bounds.width, height: presentation.bounds.height,
-               alignment: .topLeading)
+        .frame(width: presentation.bounds.width, height: presentation.bounds.height, alignment: .topLeading)
         .coordinateSpace(name: presentation.coordinateSpace)
         .environment(\.anchoredMenuPresentation, presentation)
         .accessibilityElement(children: .contain)
@@ -127,16 +94,12 @@ public struct AnchoredMenuLayer: View {
 
 private struct AnchoredMenuDismissArea: View {
     let presentation: AnchoredMenuPresentation
-
     var body: some View {
-        Button { presentation.dismiss() } label: {
-            DesignTokens.Surface.menuDismissInput
-                .contentShape(.interaction, Rectangle())
-        }
-        .buttonStyle(.plain)
-        .enchronHoverEffectDisabled()
-        .accessibilityLabel("Dismiss menu")
-        .accessibilityIdentifier("PlayerPanel-menu-dismiss-area")
+        Button { presentation.dismiss() } label: { DesignTokens.Surface.menuDismissInput.contentShape(.interaction, Rectangle()) }
+            .buttonStyle(.plain)
+            .enchronHoverEffectDisabled()
+            .accessibilityLabel("Dismiss menu")
+            .accessibilityIdentifier("PlayerPanel-menu-dismiss-area")
     }
 }
 
@@ -156,14 +119,11 @@ private struct AnchoredMenuSurface: View {
     var body: some View {
         let shape = DesignTokens.ShapeToken.menu(containerRadii: containerRadii)
         ScrollView {
-            AnchoredMenuContentLayout(sizing: panel.sizing, availableWidth: availableSize.width) {
-                panel.content()
-            }
+            AnchoredMenuContentLayout(sizing: panel.sizing, availableWidth: availableSize.width) { panel.content() }
                 .onGeometryChange(for: CGSize.self) { $0.size } action: { size in
                     guard size.height > 0, size.width > 0 else { return }
                     panel.size = CGSize(width: size.width + DesignTokens.Menu.glassPadding * 2,
-                                        height: panel.sizing.height(contentHeight: size.height,
-                                                                    availableHeight: availableSize.height))
+                                        height: panel.sizing.height(contentHeight: size.height, availableHeight: availableSize.height))
                 }
         }
         .scrollBounceBehavior(.basedOnSize)
@@ -174,25 +134,14 @@ private struct AnchoredMenuSurface: View {
         .clipShape(shape)
         .enchronGlassBackground(in: shape)
         .contentShape(.interaction, shape)
-        .background {
-            shape.fill(.clear)
-                .onTapGesture {
-                    if !isSubmenu { presentation.dismissSubmenu() }
-                }
-        }
-        .highPriorityGesture(
-            TapGesture().onEnded { presentation.dismissSubmenu() },
-            including: !isSubmenu && presentation.child != nil ? .all : .subviews
-        )
+        .background { shape.fill(.clear).onTapGesture { if !isSubmenu { presentation.dismissSubmenu() } } }
+        .highPriorityGesture(TapGesture().onEnded { presentation.dismissSubmenu() },
+                             including: !isSubmenu && presentation.child != nil ? .all : .subviews)
         .modifier(AnchoredMenuMotion(
-            progress: progress,
-            placement: presentation.placement(for: panel),
-            depth: isSubmenu ? DesignTokens.Menu.layerDepth * 2 : DesignTokens.Menu.layerDepth,
-            reduceMotion: reduceMotion
+            progress: progress, placement: presentation.placement(for: panel),
+            depth: isSubmenu ? DesignTokens.Menu.layerDepth * 2 : DesignTokens.Menu.layerDepth, reduceMotion: reduceMotion
         ))
-        .onGeometryChange(for: RectangleCornerRadii?.self) { $0.concentricCornerRadii } action: { radii in
-            containerRadii = radii
-        }
+        .onGeometryChange(for: RectangleCornerRadii?.self) { $0.concentricCornerRadii } action: { containerRadii = $0 }
         .allowsHitTesting(panel.isPresented && progress > 0)
         .accessibilityElement(children: .contain)
         .accessibilityHidden(!panel.isPresented)
@@ -204,8 +153,7 @@ private struct AnchoredMenuSurface: View {
 
     private func animate() {
         let opening = panel.isPresented
-        withAnimation(reduceMotion ? DesignTokens.AnimationToken.informationReveal
-            : DesignTokens.AnimationToken.menuPopup, completionCriteria: .removed) {
+        withAnimation(reduceMotion ? DesignTokens.AnimationToken.informationReveal : DesignTokens.AnimationToken.menuPopup, completionCriteria: .removed) {
             progress = opening ? 1 : 0
         } completion: {
             if !opening, !panel.isPresented { presentation.finished(panel.id) }
@@ -219,16 +167,12 @@ private struct AnchoredMenuContentLayout: Layout {
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
         guard let content = subviews.first else { return .zero }
-        let ideal = content.sizeThatFits(.unspecified)
-        let width = max(0, sizing.width(idealContentWidth: ideal.width, availableWidth: availableWidth)
-                        - DesignTokens.Menu.glassPadding * 2)
-        return CGSize(width: width,
-                      height: content.sizeThatFits(ProposedViewSize(width: width, height: nil)).height)
+        let width = max(0, sizing.width(idealContentWidth: content.sizeThatFits(.unspecified).width, availableWidth: availableWidth) - DesignTokens.Menu.glassPadding * 2)
+        return CGSize(width: width, height: content.sizeThatFits(ProposedViewSize(width: width, height: nil)).height)
     }
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        subviews.first?.place(at: bounds.origin, anchor: .topLeading,
-                             proposal: ProposedViewSize(width: bounds.width, height: bounds.height))
+        subviews.first?.place(at: bounds.origin, anchor: .topLeading, proposal: ProposedViewSize(width: bounds.width, height: bounds.height))
     }
 }
 
@@ -237,18 +181,13 @@ private struct AnchoredMenuMotion: AnimatableModifier {
     let placement: AnchoredMenuPlacement
     let depth: CGFloat
     let reduceMotion: Bool
-
-    nonisolated var animatableData: CGFloat {
-        get { progress }
-        set { progress = newValue }
-    }
+    nonisolated var animatableData: CGFloat { get { progress } set { progress = newValue } }
 
     func body(content: Content) -> some View {
         let frame = reduceMotion ? placement.frame : placement.frame(at: progress)
         content
             .scaleEffect(placement.frame.width > 0 ? frame.width / placement.frame.width : 1)
-            .offset(x: frame.midX - placement.frame.width / 2,
-                    y: frame.midY - placement.frame.height / 2)
+            .offset(x: frame.midX - placement.frame.width / 2, y: frame.midY - placement.frame.height / 2)
             .opacity(Double(min(max(progress, 0), 1)))
             .enchronSpatialOffset(z: depth)
     }
@@ -256,18 +195,13 @@ private struct AnchoredMenuMotion: AnimatableModifier {
 
 private struct AnchoredMenuHost: ViewModifier {
     let presentation: AnchoredMenuPresentation
-
     func body(content: Content) -> some View {
         content
             .allowsHitTesting(!presentation.isActive)
             .environment(\.anchoredMenuPresentation, presentation)
             .coordinateSpace(name: presentation.coordinateSpace)
-            .overlay(alignment: .topLeading) {
-                AnchoredMenuLayer(presentation: presentation)
-            }
-            .onGeometryChange(for: CGSize.self) { $0.size } action: { size in
-                presentation.bounds = CGRect(origin: .zero, size: size)
-            }
+            .overlay(alignment: .topLeading) { AnchoredMenuLayer(presentation: presentation) }
+            .onGeometryChange(for: CGSize.self) { $0.size } action: { presentation.bounds = CGRect(origin: .zero, size: $0) }
             .onDisappear { presentation.reset() }
     }
 }
@@ -281,93 +215,48 @@ private struct AnchoredMenuSource<MenuContent: View>: ViewModifier {
     let menuContent: () -> MenuContent
     @State private var source = CGRect.zero
 
-    private static var anchorSourceSize: CGFloat { 60 }
-
     func body(content: Content) -> some View {
         if let presentation {
             content
-                .onGeometryChange(for: CGRect.self) {
-                    $0.frame(in: .named(presentation.coordinateSpace))
-                } action: { frame in
+                .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(presentation.coordinateSpace)) } action: { frame in
                     guard sourceAnchor == nil else { return }
                     source = frame
-                    if isPresented, !presentation.isActive { present(in: presentation) }
+                    if isPresented, !presentation.isActive { present(in: presentation, source: frame) }
                 }
                 .onChange(of: isPresented, initial: true) { _, value in
                     if value {
-                        if sourceAnchor != nil {
-                            presentAtAnchor(in: presentation)
+                        if let anchor = sourceAnchor {
+                            let bounds = presentation.bounds
+                            guard bounds.width > 0, bounds.height > 0 else { return }
+                            let s = DesignTokens.Interactive.large
+                            present(in: presentation, source: CGRect(x: anchor.x * bounds.width - s / 2, y: anchor.y * bounds.height - s / 2, width: s, height: s))
                         } else if !source.isEmpty {
-                            present(in: presentation)
+                            present(in: presentation, source: source)
                         }
-                    } else if !value, presentation.root?.key == key {
+                    } else if presentation.root?.key == key {
                         presentation.dismiss()
                     }
                 }
-        } else {
-            content
-        }
+        } else { content }
     }
 
-    private func present(in presentation: AnchoredMenuPresentation) {
-        presentation.present(key: key, source: source, sizing: .fixed(width: width),
-                             onDismiss: { isPresented = false }, content: menuContent)
-    }
-
-    private func presentAtAnchor(in presentation: AnchoredMenuPresentation) {
-        guard let sourceAnchor else { return }
-        let bounds = presentation.bounds
-        guard bounds.width > 0, bounds.height > 0 else { return }
-        let size = Self.anchorSourceSize
-        let source = CGRect(
-            x: sourceAnchor.x * bounds.width - size / 2,
-            y: sourceAnchor.y * bounds.height - size / 2,
-            width: size,
-            height: size
-        )
-        presentation.present(key: key, source: source, sizing: .fixed(width: width),
-                             onDismiss: { isPresented = false }, content: menuContent)
+    private func present(in presentation: AnchoredMenuPresentation, source: CGRect) {
+        presentation.present(key: key, source: source, sizing: .fixed(width: width), onDismiss: { isPresented = false }, content: menuContent)
     }
 }
 
 public extension View {
-    func anchoredMenuHost(presentation: AnchoredMenuPresentation) -> some View {
-        modifier(AnchoredMenuHost(presentation: presentation))
-    }
+    func anchoredMenuHost(presentation: AnchoredMenuPresentation) -> some View { modifier(AnchoredMenuHost(presentation: presentation)) }
 
     func anchoredMenuDismissRegion(presentation: AnchoredMenuPresentation) -> some View {
         allowsHitTesting(!presentation.isActive)
-            .overlay {
-                if presentation.isActive {
-                    AnchoredMenuDismissArea(presentation: presentation)
-                }
-            }
+            .overlay { if presentation.isActive { AnchoredMenuDismissArea(presentation: presentation) } }
     }
 
     func anchoredMenu<MenuContent: View>(
-        isPresented: Binding<Bool>, key: String, width: CGFloat,
+        isPresented: Binding<Bool>, key: String, width: CGFloat, sourceAnchor: UnitPoint? = nil,
         @ViewBuilder content: @escaping () -> MenuContent
     ) -> some View {
-        modifier(AnchoredMenuSource(
-            isPresented: isPresented,
-            key: key,
-            width: width,
-            sourceAnchor: nil,
-            menuContent: content
-        ))
-    }
-
-    func anchoredMenu<MenuContent: View>(
-        isPresented: Binding<Bool>, key: String, width: CGFloat,
-        sourceAnchor: UnitPoint,
-        @ViewBuilder content: @escaping () -> MenuContent
-    ) -> some View {
-        modifier(AnchoredMenuSource(
-            isPresented: isPresented,
-            key: key,
-            width: width,
-            sourceAnchor: sourceAnchor,
-            menuContent: content
-        ))
+        modifier(AnchoredMenuSource(isPresented: isPresented, key: key, width: width, sourceAnchor: sourceAnchor, menuContent: content))
     }
 }
