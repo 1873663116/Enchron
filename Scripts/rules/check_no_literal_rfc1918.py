@@ -5,8 +5,7 @@
 Three scans run over different scopes, because the same literal is a defect in
 one place and the subject of the work in another.
 
-The RFC1918 scan covers the harness: `Scripts/verification`,
-`Scripts/regression` and `Config`. A private address written into a runner
+The RFC1918 scan covers the harness: `Scripts/verification` and `Config`. A private address written into a runner
 makes that runner drive one particular laboratory. The same address written
 into an address-classification test is what the test exists to classify, so
 this scan deliberately stops at the harness.

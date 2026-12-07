@@ -22,9 +22,9 @@ Packages/QuietRoomEnvironment/  Quiet Room 场景包：quiet_room.reality 与契
 Packages/TidalEnvironment/  潮汐力场景包：tidal.reality、参数解码与叠化材质、星空及碎片运动与契约实现
 Tests/                       Package 测试、App 测试、UI 测试与检查器自测
 Regression/                  自动回归的 Promise、Journey、Scenario、Operation、Oracle 与 rubric 合同
-Scripts/regression/          可移植的回归编译核心、运行时、Operation／Oracle 适配器与 CLI
+Scripts/console/             控制台验证入口、分级调度与产物汇总 CLI
 Scripts/rules/               规则本体、verification 入口与分级器（W3）；规则自测在 Scripts/rules/tests/
-Scripts/verification/        驱动器、探针、清单生成器与 harness 的失败分类、等待与预算（W0）
+Scripts/verification/        驱动器、探针与清单生成器（W0）
 docs/                        术语与外部约束
 Config/                      检查器的基线与清单
 ```
@@ -111,7 +111,7 @@ flowchart LR
 
 **它是否只在把上面几件东西拼起来时才需要**——Scene 声明、导航壳、模态协调、设置存储？属 [`Apps/Enchron`](Apps/Enchron)。这里现在很薄：`AppModel` 只剩导航标签页，播放会话状态住在 `Modules/Playback` 的 `PlaybackSessionModel`。全部 `WindowGroup`、`Window` 与 `ImmersiveSpace` 在 `EnchronApp.swift` 里声明，内容视图两边都有——`MainView` 在 App，`ImmersiveSpaceView` 与 `EnvironmentHomeView` 在 Playback。新增或删除一个 Scene 必然要动 App。
 
-**它是否属于自动回归合同、编译或运行控制**？用户可见承诺、自动化范围、Journey 分组、Scenario 裁决合同、Operation／Oracle 合同与 rubric 属 [`Regression`](Regression)。解析、审查、不可变计划、调度、lease、证据接受、ledger 与 replay 属 [`Scripts/regression`](Scripts/regression)。`Scripts/regression/core` 只依赖 Python 标准库，不 import Xcode、设备控制器或 [`Scripts/verification`](Scripts/verification)；外围 Operation／Oracle 适配器可以调用现有驱动，但不能写 core 状态。该工具层不属于产品 Swift 依赖图，不修改 `Package.swift` 的五个产品 target。
+**它是否属于自动回归合同、验证调度或运行控制**？用户可见承诺、自动化范围、Journey 分组、Scenario 裁决合同、Operation／Oracle 合同与 rubric 属 [`Regression`](Regression)。分级验证入口、守护进程、调度与产物汇总属 [`Scripts/console`](Scripts/console)，可调用 [`Scripts/verification`](Scripts/verification) 驱动器与探针。该工具层不属于产品 Swift 依赖图，不修改 `Package.swift` 的五个产品 target。
 
 ## 设计约束
 
@@ -131,6 +131,6 @@ flowchart LR
 
 `EnchronAppTests` 对应 [`Tests/EnchronApp`](Tests/EnchronApp)，`EnchronAppUITests` 对应 [`Tests/EnchronAppUI`](Tests/EnchronAppUI)。测试计划见仓根四个 `.xctestplan`。引擎自身的测试在 [`Packages/PlaybackCore/Tests`](Packages/PlaybackCore/Tests)，字节流一致性套件是独立 Package [`Tests/MediaByteStreamConformance`](Tests/MediaByteStreamConformance)。
 
-规则本体、W0 与 W1 的入口 [`run_verification.py`](Scripts/rules/run_verification.py) 与分级器都在 [`Scripts/rules`](Scripts/rules)，规则自测在 [`Scripts/rules/tests`](Scripts/rules/tests)，基线与清单在 [`Config`](Config)。放进 `tests/` 的 `test_*.py` 由入口扫描执行，不需要登记；[`verify_scripts_inventory.py`](Scripts/rules/verify_scripts_inventory.py) 要求每个脚本都落进已声明的类别，且文件名与内容一致。测试目录到 harness 的归属以 [`Config/test_harness_map.json`](Config/test_harness_map.json) 为准，[`verify_test_target_membership.py`](Scripts/rules/verify_test_target_membership.py) 断言它与 pbxproj 同步组、Package.swift testTarget 三方一致。[`Scripts/regression`](Scripts/regression) 承担自动回归的可移植核心和适配器，[`Scripts/verification`](Scripts/verification) 留下驱动器、探针、清单生成器与 [`harness`](Scripts/verification/harness) 包：失败领域模型、等待策略与超时预算。自动回归的权威关系与运行不变量见 [`Regression/README.md`](Regression/README.md)；端到端设备操作读 [`.agents/skills/vp-e2e`](.agents/skills/vp-e2e)，级别定义读 [`docs/CONTEXT.md`](docs/CONTEXT.md)。
+规则本体、W0 与 W1 的入口 [`run_verification.py`](Scripts/rules/run_verification.py) 与分级器都在 [`Scripts/rules`](Scripts/rules)，规则自测在 [`Scripts/rules/tests`](Scripts/rules/tests)，基线与清单在 [`Config`](Config)。放进 `tests/` 的 `test_*.py` 由入口扫描执行，不需要登记；[`verify_scripts_inventory.py`](Scripts/rules/verify_scripts_inventory.py) 要求每个脚本都落进已声明的类别，且文件名与内容一致。测试目录到 harness 的归属以 [`Config/test_harness_map.json`](Config/test_harness_map.json) 为准，[`verify_test_target_membership.py`](Scripts/rules/verify_test_target_membership.py) 断言它与 pbxproj 同步组、Package.swift testTarget 三方一致。[`Scripts/console`](Scripts/console) 承担分级验证调度与结果汇总，[`Scripts/verification`](Scripts/verification) 保留驱动器、探针与清单生成器。自动回归的权威关系与运行不变量见 [`Regression/README.md`](Regression/README.md)；端到端设备操作读 [`.agents/skills/vp-e2e`](.agents/skills/vp-e2e)，级别定义读 [`docs/CONTEXT.md`](docs/CONTEXT.md)。
 
 改动模块目录结构时，有一批文件按路径锚定，必须同一个 commit 一起改：[`Config/design_source_architecture_inputs.xcfilelist`](Config/design_source_architecture_inputs.xcfilelist)、`Enchron.xcodeproj` 的 membershipExceptions、[`Config/reachability_operation_inventory.json`](Config/reachability_operation_inventory.json)、[`Config/test_harness_map.json`](Config/test_harness_map.json)，以及 [`Scripts/verification`](Scripts/verification) 下按源码位置或符号取锚的检查器。
