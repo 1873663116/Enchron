@@ -7,11 +7,26 @@ import XCTest
 
 nonisolated final class PlaybackRealityPresenterTests: XCTestCase {
     @MainActor
-    private func loadAuthoredWorld(
-        for environment: SpatialSceneDomain.CinemaEnvironment = .ocean
-    ) async throws -> Entity {
-        let scene = try XCTUnwrap(EnvironmentSceneMapping.scene(for: environment))
-        return try await scene.load()
+    private func configuredWindowEntity(
+        renderer: AVSampleBufferVideoRenderer = AVSampleBufferVideoRenderer(),
+        presentation: PlaybackPresentation = .window,
+        requestsSpatialVideoMode: Bool = false
+    ) -> (Entity, AVSampleBufferVideoRenderer) {
+        let entity = Entity()
+        PlaybackRealityPresenter.configure(entity, renderer: renderer, presentation: presentation, requestsSpatialVideoMode: requestsSpatialVideoMode)
+        return (entity, renderer)
+    }
+
+    @MainActor
+    private func installWindowSurface(
+        verticalFill: Float = 1,
+        occlusion: PlaybackWindowChromeOcclusion = .none,
+        on videoEntity: Entity = Entity()
+    ) throws -> (Entity, CollisionComponent.ShapeResource) {
+        let surface = PlaybackVideoEntityStore().windowInteractionSurface
+        PlaybackWindowInteractionSurface.install(surface, on: videoEntity, screenSize: [2.4, 1], verticalFill: verticalFill, occlusion: occlusion)
+        let collision = try XCTUnwrap(surface.components[CollisionComponent.self])
+        return (surface, try XCTUnwrap(collision.shapes.first))
     }
 
     @MainActor
@@ -19,7 +34,6 @@ nonisolated final class PlaybackRealityPresenterTests: XCTestCase {
         let scene = try XCTUnwrap(EnvironmentSceneMapping.scene(for: .ocean))
         let world = try await scene.load()
         let restPose = try XCTUnwrap(scene.restPose)
-
         XCTAssertFalse(world.name.isEmpty)
         XCTAssertGreaterThan(restPose.halfWidth, restPose.halfHeight)
         XCTAssertGreaterThan(restPose.distance, 1)
@@ -34,7 +48,6 @@ nonisolated final class PlaybackRealityPresenterTests: XCTestCase {
         let scene = try XCTUnwrap(EnvironmentSceneMapping.scene(for: .quietRoom))
         _ = try await scene.load()
         let restPose = try XCTUnwrap(scene.restPose)
-
         XCTAssertEqual(restPose.screenHeight, 8, accuracy: 0.01)
         XCTAssertEqual(restPose.screenWidth, 14.23, accuracy: 0.01)
         XCTAssertEqual(restPose.bottomHeight, -0.5, accuracy: 0.01)
@@ -43,30 +56,14 @@ nonisolated final class PlaybackRealityPresenterTests: XCTestCase {
 
     @MainActor
     func testQuietRoomIgnoresTheRequestedEffectAndAlwaysReturnsLightBrightness() async throws {
-        let world = try await loadAuthoredWorld(for: .quietRoom)
-
-        let brightness = EnvironmentSceneAppearanceApplier.apply(
-            environment: .quietRoom,
-            effect: .dark,
-            scene: try XCTUnwrap(EnvironmentSceneMapping.scene(for: .quietRoom)),
-            to: world
-        )
-
-        XCTAssertEqual(brightness, 1)
+        let scene = try XCTUnwrap(EnvironmentSceneMapping.scene(for: .quietRoom))
+        let world = try await scene.load()
+        XCTAssertEqual(EnvironmentSceneAppearanceApplier.apply(environment: .quietRoom, effect: .dark, scene: scene, to: world), 1)
     }
 
     @MainActor
     func testWindowBindsTheActiveRendererToVideoPlayerComponent() throws {
-        let renderer = AVSampleBufferVideoRenderer()
-        let entity = Entity()
-
-        PlaybackRealityPresenter.configure(
-            entity,
-            renderer: renderer,
-            presentation: .window,
-            requestsSpatialVideoMode: false
-        )
-
+        let (entity, renderer) = configuredWindowEntity()
         XCTAssertTrue(PlaybackRealityPresenter.isBound(entity, to: renderer, presentation: .window))
         XCTAssertNil(entity.components[ModelComponent.self])
         let component = try XCTUnwrap(entity.components[VideoPlayerComponent.self])
@@ -77,25 +74,11 @@ nonisolated final class PlaybackRealityPresenterTests: XCTestCase {
 
     @MainActor
     func testRepeatedWindowConfigurationReusesTheExistingVideoPlayerComponent() throws {
-        let renderer = AVSampleBufferVideoRenderer()
-        let entity = Entity()
-        PlaybackRealityPresenter.configure(
-            entity,
-            renderer: renderer,
-            presentation: .window,
-            requestsSpatialVideoMode: false
-        )
+        let (entity, renderer) = configuredWindowEntity()
         var firstComponent = try XCTUnwrap(entity.components[VideoPlayerComponent.self])
         firstComponent.desiredViewingMode = .stereo
         entity.components.set(firstComponent)
-
-        PlaybackRealityPresenter.configure(
-            entity,
-            renderer: renderer,
-            presentation: .window,
-            requestsSpatialVideoMode: true
-        )
-
+        PlaybackRealityPresenter.configure(entity, renderer: renderer, presentation: .window, requestsSpatialVideoMode: true)
         let component = try XCTUnwrap(entity.components[VideoPlayerComponent.self])
         XCTAssertTrue(component.videoRenderer === firstComponent.videoRenderer)
         XCTAssertTrue(component.videoRenderer === renderer)
@@ -106,23 +89,8 @@ nonisolated final class PlaybackRealityPresenterTests: XCTestCase {
 
     @MainActor
     func testWindowSourceRequestsProgressiveOnItsExistingRendererBinding() throws {
-        let renderer = AVSampleBufferVideoRenderer()
-        let entity = Entity()
-        PlaybackRealityPresenter.configure(
-            entity,
-            renderer: renderer,
-            presentation: .window,
-            requestsSpatialVideoMode: false
-        )
-
-        PlaybackRealityPresenter.configure(
-            entity,
-            renderer: renderer,
-            presentation: .window,
-            requestsSpatialVideoMode: false,
-            requestsProgressiveImmersiveViewingMode: true
-        )
-
+        let (entity, renderer) = configuredWindowEntity()
+        PlaybackRealityPresenter.configure(entity, renderer: renderer, presentation: .window, requestsSpatialVideoMode: false, requestsProgressiveImmersiveViewingMode: true)
         let component = try XCTUnwrap(entity.components[VideoPlayerComponent.self])
         XCTAssertTrue(component.videoRenderer === renderer)
         XCTAssertEqual(component.desiredImmersiveViewingMode, .progressive)
@@ -130,26 +98,11 @@ nonisolated final class PlaybackRealityPresenterTests: XCTestCase {
 
     @MainActor
     func testReapplyingDesiredModesAfterSceneActivationKeepsTheExistingRendererBinding() throws {
-        let renderer = AVSampleBufferVideoRenderer()
-        let entity = Entity()
-        PlaybackRealityPresenter.configure(
-            entity,
-            renderer: renderer,
-            presentation: .window,
-            requestsSpatialVideoMode: false
-        )
-        var configuredComponent = try XCTUnwrap(
-            entity.components[VideoPlayerComponent.self]
-        )
+        let (entity, renderer) = configuredWindowEntity()
+        var configuredComponent = try XCTUnwrap(entity.components[VideoPlayerComponent.self])
         configuredComponent.desiredViewingMode = .stereo
         entity.components.set(configuredComponent)
-
-        PlaybackRealityPresenter.reapplyDesiredModesAfterSceneActivation(
-            entity,
-            presentation: .panorama,
-            requestsSpatialVideoMode: true
-        )
-
+        PlaybackRealityPresenter.reapplyDesiredModesAfterSceneActivation(entity, presentation: .panorama, requestsSpatialVideoMode: true)
         let component = try XCTUnwrap(entity.components[VideoPlayerComponent.self])
         XCTAssertTrue(component.videoRenderer === renderer)
         XCTAssertEqual(component.desiredViewingMode, .stereo)
@@ -159,44 +112,19 @@ nonisolated final class PlaybackRealityPresenterTests: XCTestCase {
 
     @MainActor
     func testCrossRealityViewHandoffKeepsDepartingEntityUntilSceneDisappears() throws {
-        let renderer = AVSampleBufferVideoRenderer()
-        let spatialRenderer = AVSampleBufferVideoRenderer()
+        let renderer = AVSampleBufferVideoRenderer(), spatialRenderer = AVSampleBufferVideoRenderer()
         let store = PlaybackVideoEntityStore()
         let windowEntity = store.entity(for: renderer, presentation: .window)
-        PlaybackRealityPresenter.configure(
-            windowEntity,
-            renderer: renderer,
-            presentation: .window,
-            requestsSpatialVideoMode: false
-        )
-
+        PlaybackRealityPresenter.configure(windowEntity, renderer: renderer, presentation: .window, requestsSpatialVideoMode: false)
         let spatialEntity = store.entity(for: spatialRenderer, presentation: .docked)
-        PlaybackRealityPresenter.configure(
-            spatialEntity,
-            renderer: spatialRenderer,
-            presentation: .docked,
-            requestsSpatialVideoMode: false
-        )
+        PlaybackRealityPresenter.configure(spatialEntity, renderer: spatialRenderer, presentation: .docked, requestsSpatialVideoMode: false)
 
         XCTAssertFalse(windowEntity === spatialEntity)
         XCTAssertNotNil(windowEntity.components[VideoPlayerComponent.self])
-        let transition = PlaybackPresentationTransition(
-            previousPresentation: .window,
-            targetPresentation: .docked,
-            previousEnvironment: .none,
-            targetEnvironment: .none
-        )
-        XCTAssertTrue(
-            store.hostedEntity(for: .window, during: transition) === windowEntity
-        )
-        XCTAssertTrue(
-            store.hostedEntity(for: .docked, during: transition) === spatialEntity
-        )
-        XCTAssertTrue(
-            try XCTUnwrap(spatialEntity.components[VideoPlayerComponent.self])
-                .videoRenderer === spatialRenderer
-        )
-
+        let transition = PlaybackPresentationTransition(previousPresentation: .window, targetPresentation: .docked, previousEnvironment: .none, targetEnvironment: .none)
+        XCTAssertTrue(store.hostedEntity(for: .window, during: transition) === windowEntity)
+        XCTAssertTrue(store.hostedEntity(for: .docked, during: transition) === spatialEntity)
+        XCTAssertTrue(try XCTUnwrap(spatialEntity.components[VideoPlayerComponent.self]).videoRenderer === spatialRenderer)
         store.releaseDepartingEntity()
         XCTAssertNil(windowEntity.components[VideoPlayerComponent.self])
     }
@@ -204,30 +132,17 @@ nonisolated final class PlaybackRealityPresenterTests: XCTestCase {
     @MainActor
     func testRealityKitContentTypeResetsForReplacementTechnicalSession() {
         let store = PlaybackVideoEntityStore()
-        let renderer = AVSampleBufferVideoRenderer()
-        let sourceRoot = Entity()
-        let targetRoot = Entity()
-        let scope = PlaybackRealityKitContentTypeScope(
-            sessionID: "session-a",
-            technicalSessionID: "technical-a"
-        )
-        let sourceEntity = store.entity(for: renderer, presentation: .window)
+        let sourceRoot = Entity(), targetRoot = Entity()
+        let scope = PlaybackRealityKitContentTypeScope(sessionID: "session-a", technicalSessionID: "technical-a")
+        let sourceEntity = store.entity(for: AVSampleBufferVideoRenderer(), presentation: .window)
         sourceRoot.addChild(sourceEntity)
         store.synchronizeRealityKitContentTypeScope(scope)
         store.recordRealityKitContentType("equirectangular", for: scope)
 
-        let replacementRenderer = AVSampleBufferVideoRenderer()
-        let replacementScope = PlaybackRealityKitContentTypeScope(
-            sessionID: "session-a",
-            technicalSessionID: "technical-b"
-        )
-        let targetEntity = store.entity(
-            for: replacementRenderer,
-            presentation: .panorama
-        )
+        let replacementScope = PlaybackRealityKitContentTypeScope(sessionID: "session-a", technicalSessionID: "technical-b")
+        let targetEntity = store.entity(for: AVSampleBufferVideoRenderer(), presentation: .panorama)
         targetRoot.addChild(targetEntity)
         store.synchronizeRealityKitContentTypeScope(replacementScope)
-
         XCTAssertFalse(sourceEntity === targetEntity)
         XCTAssertTrue(targetEntity.parent === targetRoot)
         XCTAssertEqual(store.realityKitContentType, "unobserved")
@@ -237,374 +152,163 @@ nonisolated final class PlaybackRealityPresenterTests: XCTestCase {
     @MainActor
     func testRealityKitContentTypeResetsForTechnicalSessionAndRejectsStaleEvents() {
         let store = PlaybackVideoEntityStore()
-        let originalScope = PlaybackRealityKitContentTypeScope(
-            sessionID: "session-a",
-            technicalSessionID: "technical-a"
-        )
-        let replacementTechnicalScope = PlaybackRealityKitContentTypeScope(
-            sessionID: "session-a",
-            technicalSessionID: "technical-b"
-        )
-        let replacementSessionScope = PlaybackRealityKitContentTypeScope(
-            sessionID: "session-b"
-        )
+        let original = PlaybackRealityKitContentTypeScope(sessionID: "session-a", technicalSessionID: "technical-a")
+        let replacementTech = PlaybackRealityKitContentTypeScope(sessionID: "session-a", technicalSessionID: "technical-b")
+        let replacementSession = PlaybackRealityKitContentTypeScope(sessionID: "session-b")
 
-        store.synchronizeRealityKitContentTypeScope(originalScope)
-        store.recordRealityKitContentType("rectilinear", for: originalScope)
-        store.synchronizeRealityKitContentTypeScope(replacementTechnicalScope)
+        store.synchronizeRealityKitContentTypeScope(original)
+        store.recordRealityKitContentType("rectilinear", for: original)
+        store.synchronizeRealityKitContentTypeScope(replacementTech)
         XCTAssertEqual(store.realityKitContentType, "unobserved")
-
-        store.recordRealityKitContentType("rectilinear", for: originalScope)
+        store.recordRealityKitContentType("rectilinear", for: original)
         XCTAssertEqual(store.realityKitContentType, "unobserved")
-        store.recordRealityKitContentType(
-            "rectilinear",
-            for: replacementTechnicalScope
-        )
+        store.recordRealityKitContentType("rectilinear", for: replacementTech)
         XCTAssertEqual(store.realityKitContentType, "rectilinear")
+        store.synchronizeRealityKitContentTypeScope(replacementTech)
+        XCTAssertEqual(store.realityKitContentType, "rectilinear", "Republishing the same technical-session scope must keep its event.")
 
-        store.synchronizeRealityKitContentTypeScope(replacementTechnicalScope)
-        XCTAssertEqual(
-            store.realityKitContentType,
-            "rectilinear",
-            "Republishing the same technical-session scope must keep its event."
-        )
-
-        store.recordRealityKitContentType(
-            "equirectangular",
-            forTechnicalSessionID: "technical-a"
-        )
-        XCTAssertEqual(
-            store.realityKitContentType,
-            "rectilinear",
-            "A callback captured by the retired technical session must be rejected."
-        )
-        store.recordRealityKitContentType(
-            "equirectangular",
-            forTechnicalSessionID: "technical-b"
-        )
+        store.recordRealityKitContentType("equirectangular", forTechnicalSessionID: "technical-a")
+        XCTAssertEqual(store.realityKitContentType, "rectilinear", "A callback captured by the retired technical session must be rejected.")
+        store.recordRealityKitContentType("equirectangular", forTechnicalSessionID: "technical-b")
         XCTAssertEqual(store.realityKitContentType, "equirectangular")
 
-        store.synchronizeRealityKitContentTypeScope(replacementSessionScope)
+        store.synchronizeRealityKitContentTypeScope(replacementSession)
         XCTAssertEqual(store.realityKitContentType, "unobserved")
-        store.recordRealityKitContentType(
-            "rectilinear",
-            for: replacementTechnicalScope
-        )
-        store.recordRealityKitContentType(
-            "rectilinear",
-            forTechnicalSessionID: "technical-b"
-        )
+        store.recordRealityKitContentType("rectilinear", for: replacementTech)
+        store.recordRealityKitContentType("rectilinear", forTechnicalSessionID: "technical-b")
         XCTAssertEqual(store.realityKitContentType, "unobserved")
     }
 
     @MainActor
     func testRealityKitContentTypeChangePublishesItsExactTechnicalSessionScope() {
         let store = PlaybackVideoEntityStore()
-        let scope = PlaybackRealityKitContentTypeScope(
-            sessionID: "session-a"
-        )
+        let scope = PlaybackRealityKitContentTypeScope(sessionID: "session-a")
         var observed: (String, PlaybackRealityKitContentTypeScope)?
-        store.onRealityKitContentTypeChanged = { contentType, scope in
-            observed = (contentType, scope)
-        }
-
+        store.onRealityKitContentTypeChanged = { observed = ($0, $1) }
         store.synchronizeRealityKitContentTypeScope(scope)
         store.recordRealityKitContentType("equirectangular", for: scope)
-
         XCTAssertEqual(observed?.0, "equirectangular")
         XCTAssertEqual(observed?.1, scope)
     }
 
     @MainActor
     func testReleasingASceneEntityRemovesItsVideoRendererBinding() throws {
-        let renderer = AVSampleBufferVideoRenderer()
-        let entity = Entity()
-        PlaybackRealityPresenter.configure(
-            entity,
-            renderer: renderer,
-            presentation: .window,
-            requestsSpatialVideoMode: false
-        )
-
+        let (entity, _) = configuredWindowEntity()
         PlaybackRealityPresenter.releaseVideoRenderer(from: entity)
-
         XCTAssertNil(entity.components[VideoPlayerComponent.self])
     }
 
     @MainActor
     func testPanoramaReturnWaitsWhenPortalModeIsNotYetReported() {
-        let retry = PlaybackModeRequestRetry()
-        let entity = Entity()
-        let startedAt = Date(timeIntervalSince1970: 1_000)
-
-        let first = retry.recoveryAction(
-            entity: entity,
-            presentation: .window,
-            desiredImmersiveViewingMode: "portal",
-            actualImmersiveViewingMode: nil,
-            desiredSpatialVideoMode: "screen",
-            actualSpatialVideoMode: "screen",
-            requiresImmersiveViewingModeSettlement: true,
-            now: startedAt
-        )
-        let second = retry.recoveryAction(
-            entity: entity,
-            presentation: .window,
-            desiredImmersiveViewingMode: "portal",
-            actualImmersiveViewingMode: nil,
-            desiredSpatialVideoMode: "screen",
-            actualSpatialVideoMode: "screen",
-            requiresImmersiveViewingModeSettlement: true,
-            now: startedAt.addingTimeInterval(0.6)
-        )
-
-        guard case .none = first else {
-            return XCTFail("A missing current mode must not replace the new component state.")
-        }
-        guard case .none = second else {
-            return XCTFail("RealityKit must be allowed to finish classifying the new target.")
+        let retry = PlaybackModeRequestRetry(), entity = Entity(), t0 = Date(timeIntervalSince1970: 1_000)
+        for (offset, msg) in [(0.0, "A missing current mode must not replace the new component state."), (0.6, "RealityKit must be allowed to finish classifying the new target.")] {
+            let action = retry.recoveryAction(
+                entity: entity, presentation: .window, desiredImmersiveViewingMode: "portal", actualImmersiveViewingMode: nil,
+                desiredSpatialVideoMode: "screen", actualSpatialVideoMode: "screen", requiresImmersiveViewingModeSettlement: true, now: t0.addingTimeInterval(offset)
+            )
+            guard case .none = action else { return XCTFail(msg) }
         }
     }
 
     @MainActor
     func testPanoramaReturnNeverUsesEntityReplacementAsModeRecovery() {
-        let retry = PlaybackModeRequestRetry()
-        let initialEntity = Entity()
-        let replacementEntity = Entity()
-        let startedAt = Date(timeIntervalSince1970: 1_000)
-
-        _ = retry.recoveryAction(
-            entity: initialEntity,
-            presentation: .window,
-            desiredImmersiveViewingMode: "portal",
-            actualImmersiveViewingMode: nil,
-            desiredSpatialVideoMode: "screen",
-            actualSpatialVideoMode: "screen",
-            requiresImmersiveViewingModeSettlement: true,
-            now: startedAt
-        )
-        let firstRetry = retry.recoveryAction(
-            entity: initialEntity,
-            presentation: .window,
-            desiredImmersiveViewingMode: "portal",
-            actualImmersiveViewingMode: nil,
-            desiredSpatialVideoMode: "screen",
-            actualSpatialVideoMode: "screen",
-            requiresImmersiveViewingModeSettlement: true,
-            now: startedAt.addingTimeInterval(0.6)
-        )
-        _ = retry.recoveryAction(
-            entity: replacementEntity,
-            presentation: .window,
-            desiredImmersiveViewingMode: "portal",
-            actualImmersiveViewingMode: nil,
-            desiredSpatialVideoMode: "screen",
-            actualSpatialVideoMode: "screen",
-            requiresImmersiveViewingModeSettlement: true,
-            now: startedAt.addingTimeInterval(0.7)
-        )
-        let secondRetry = retry.recoveryAction(
-            entity: replacementEntity,
-            presentation: .window,
-            desiredImmersiveViewingMode: "portal",
-            actualImmersiveViewingMode: nil,
-            desiredSpatialVideoMode: "screen",
-            actualSpatialVideoMode: "screen",
-            requiresImmersiveViewingModeSettlement: true,
-            now: startedAt.addingTimeInterval(1.3)
-        )
-
-        guard case .none = firstRetry else {
-            return XCTFail("A missing Portal mode must not rewrite the component.")
-        }
-        guard case .none = secondRetry else {
-            return XCTFail("Changing the caller's Entity must not create a mode rewrite path.")
+        let retry = PlaybackModeRequestRetry(), e1 = Entity(), e2 = Entity(), t0 = Date(timeIntervalSince1970: 1_000)
+        for (entity, offset) in [(e1, 0.0), (e1, 0.6), (e2, 0.7), (e2, 1.3)] {
+            let action = retry.recoveryAction(
+                entity: entity, presentation: .window, desiredImmersiveViewingMode: "portal", actualImmersiveViewingMode: nil,
+                desiredSpatialVideoMode: "screen", actualSpatialVideoMode: "screen", requiresImmersiveViewingModeSettlement: true, now: t0.addingTimeInterval(offset)
+            )
+            guard case .none = action else { return XCTFail("Changing the caller's Entity or missing Portal mode must not rewrite the component.") }
         }
     }
 
     @MainActor
     func testOrdinaryWindowDoesNotRecoverWhilePortalModeIsInitiallyUnreported() {
-        let retry = PlaybackModeRequestRetry()
-
-        let action = retry.recoveryAction(
-            entity: Entity(),
-            presentation: .window,
-            desiredImmersiveViewingMode: "portal",
-            actualImmersiveViewingMode: nil,
-            desiredSpatialVideoMode: "screen",
-            actualSpatialVideoMode: "screen",
-            requiresImmersiveViewingModeSettlement: false
+        let action = PlaybackModeRequestRetry().recoveryAction(
+            entity: Entity(), presentation: .window, desiredImmersiveViewingMode: "portal", actualImmersiveViewingMode: nil,
+            desiredSpatialVideoMode: "screen", actualSpatialVideoMode: "screen", requiresImmersiveViewingModeSettlement: false
         )
-
-        guard case .none = action else {
-            return XCTFail("An ordinary Window must wait for its first frame without rebuilding.")
-        }
+        guard case .none = action else { return XCTFail("An ordinary Window must wait for its first frame without rebuilding.") }
     }
 
     @MainActor
     func testPanoramaReappliesAnUnsettledSpatialVideoMode() {
-        let retry = PlaybackModeRequestRetry()
-
-        let action = retry.recoveryAction(
-            entity: Entity(),
-            presentation: .panorama,
-            desiredImmersiveViewingMode: "progressive",
-            actualImmersiveViewingMode: "progressive",
-            desiredSpatialVideoMode: "spatial",
-            actualSpatialVideoMode: "screen"
+        let action = PlaybackModeRequestRetry().recoveryAction(
+            entity: Entity(), presentation: .panorama, desiredImmersiveViewingMode: "progressive",
+            actualImmersiveViewingMode: "progressive", desiredSpatialVideoMode: "spatial", actualSpatialVideoMode: "screen"
         )
-
-        guard case .requestModesAgain = action else {
-            return XCTFail(
-                "Panorama must request Spatial mode again until RealityKit reports it."
-            )
-        }
+        guard case .requestModesAgain = action else { return XCTFail("Panorama must request Spatial mode again until RealityKit reports it.") }
     }
 
     @MainActor
     func testPanoramaDoesNotUseModeRequestsToRepairInvalidContentType() {
-        let retry = PlaybackModeRequestRetry()
-        let entity = Entity()
-        let startedAt = Date(timeIntervalSince1970: 1_000)
-
-        let first = retry.recoveryAction(
-            entity: entity,
-            presentation: .panorama,
-            desiredImmersiveViewingMode: "progressive",
-            actualImmersiveViewingMode: "progressive",
-            desiredSpatialVideoMode: "screen",
-            actualSpatialVideoMode: "screen",
-            contentTypeMatchesProjection: false,
-            now: startedAt
-        )
-        let second = retry.recoveryAction(
-            entity: entity,
-            presentation: .panorama,
-            desiredImmersiveViewingMode: "progressive",
-            actualImmersiveViewingMode: "progressive",
-            desiredSpatialVideoMode: "screen",
-            actualSpatialVideoMode: "screen",
-            contentTypeMatchesProjection: false,
-            now: startedAt.addingTimeInterval(0.6)
-        )
-
-        guard case .none = first else {
-            return XCTFail("Mode requests cannot repair renderer format signaling.")
-        }
-        guard case .none = second else {
-            return XCTFail("Invalid content type must not churn the existing component.")
+        let retry = PlaybackModeRequestRetry(), entity = Entity(), t0 = Date(timeIntervalSince1970: 1_000)
+        for (offset, msg) in [(0.0, "Mode requests cannot repair renderer format signaling."), (0.6, "Invalid content type must not churn the existing component.")] {
+            let action = retry.recoveryAction(
+                entity: entity, presentation: .panorama, desiredImmersiveViewingMode: "progressive", actualImmersiveViewingMode: "progressive",
+                desiredSpatialVideoMode: "screen", actualSpatialVideoMode: "screen", contentTypeMatchesProjection: false, now: t0.addingTimeInterval(offset)
+            )
+            guard case .none = action else { return XCTFail(msg) }
         }
     }
 
     @MainActor
     func testInPlaceRendererChangeReleasesTheRetiredEntityInEveryHost() throws {
         for host in [PlaybackSurfaceHost.mainWindow, .immersiveSpace] {
-            let store = PlaybackVideoEntityStore()
-            let runtime = PlaybackRuntime()
-            let content = FakeSurfaceHostContent()
+            let store = PlaybackVideoEntityStore(), runtime = PlaybackRuntime(), content = FakeSurfaceHostContent()
             var probes: [String] = []
             let presentation: PlaybackPresentation = host == .mainWindow ? .window : .docked
             let first = PlaybackVideoSurfaceReconciler.acquire(
-                renderer: AVSampleBufferVideoRenderer(),
-                presentation: presentation,
-                videoComponentRevision: 1,
-                host: host,
-                hostIsActive: true,
-                transition: nil,
-                store: store,
-                runtime: runtime,
-                content: content
+                renderer: AVSampleBufferVideoRenderer(), presentation: presentation, videoComponentRevision: 1,
+                host: host, hostIsActive: true, transition: nil, store: store, runtime: runtime, content: content
             ) { probes.append($0) }
             XCTAssertFalse(first.wasDenied, "\(host)")
             let firstEntity = store.hostedEntity(for: presentation, during: nil)
             content.hostedRoots.append(firstEntity)
 
             let second = PlaybackVideoSurfaceReconciler.acquire(
-                renderer: AVSampleBufferVideoRenderer(),
-                presentation: presentation,
-                videoComponentRevision: 2,
-                host: host,
-                hostIsActive: true,
-                transition: nil,
-                store: store,
-                runtime: runtime,
-                content: content
+                renderer: AVSampleBufferVideoRenderer(), presentation: presentation, videoComponentRevision: 2,
+                host: host, hostIsActive: true, transition: nil, store: store, runtime: runtime, content: content
             ) { probes.append($0) }
             XCTAssertFalse(second.wasDenied, "\(host)")
-            let secondEntity = store.hostedEntity(for: presentation, during: nil)
-            XCTAssertFalse(secondEntity === firstEntity, "\(host)")
+            XCTAssertFalse(store.hostedEntity(for: presentation, during: nil) === firstEntity, "\(host)")
             XCTAssertNil(store.departingEntity, "\(host)")
             XCTAssertEqual(content.removed.map { ObjectIdentifier($0) }, [ObjectIdentifier(firstEntity)], "\(host)")
-            XCTAssertTrue(
-                probes.contains { $0.hasPrefix("rendererOwnership.departingReleased scope=\(host.rawValue)") },
-                "\(host)"
-            )
+            XCTAssertTrue(probes.contains { $0.hasPrefix("rendererOwnership.departingReleased scope=\(host.rawValue)") }, "\(host)")
         }
     }
 
     @MainActor
     func testARendererChangeDuringAHandoffKeepsTheDepartingEntityForTheOtherHost() throws {
-        let store = PlaybackVideoEntityStore()
-        let runtime = PlaybackRuntime()
-        let windowContent = FakeSurfaceHostContent()
+        let store = PlaybackVideoEntityStore(), runtime = PlaybackRuntime(), windowContent = FakeSurfaceHostContent()
         _ = PlaybackVideoSurfaceReconciler.acquire(
-            renderer: AVSampleBufferVideoRenderer(),
-            presentation: .window,
-            videoComponentRevision: 1,
-            host: .mainWindow,
-            hostIsActive: true,
-            transition: nil,
-            store: store,
-            runtime: runtime,
-            content: windowContent
+            renderer: AVSampleBufferVideoRenderer(), presentation: .window, videoComponentRevision: 1,
+            host: .mainWindow, hostIsActive: true, transition: nil, store: store, runtime: runtime, content: windowContent
         ) { _ in }
         let windowEntity = store.hostedEntity(for: .window, during: nil)
         windowContent.hostedRoots.append(windowEntity)
 
-        let transition = PlaybackPresentationTransition(
-            previousPresentation: .window,
-            targetPresentation: .docked,
-            previousEnvironment: .none,
-            targetEnvironment: .none
-        )
+        let transition = PlaybackPresentationTransition(previousPresentation: .window, targetPresentation: .docked, previousEnvironment: .none, targetEnvironment: .none)
         let spatialContent = FakeSurfaceHostContent()
         let outcome = PlaybackVideoSurfaceReconciler.acquire(
-            renderer: AVSampleBufferVideoRenderer(),
-            presentation: .docked,
-            videoComponentRevision: 2,
-            host: .immersiveSpace,
-            hostIsActive: true,
-            transition: transition,
-            store: store,
-            runtime: runtime,
-            content: spatialContent
+            renderer: AVSampleBufferVideoRenderer(), presentation: .docked, videoComponentRevision: 2,
+            host: .immersiveSpace, hostIsActive: true, transition: transition, store: store, runtime: runtime, content: spatialContent
         ) { _ in }
         XCTAssertFalse(outcome.wasDenied)
-        let dockedEntity = store.hostedEntity(for: .docked, during: transition)
-        XCTAssertFalse(dockedEntity === windowEntity)
+        XCTAssertFalse(store.hostedEntity(for: .docked, during: transition) === windowEntity)
         XCTAssertTrue(store.departingEntity === windowEntity)
         XCTAssertTrue(spatialContent.removed.isEmpty)
     }
 
     @MainActor
     func testAnInactiveHostIsDeniedBeforeClaimingTheRenderer() {
-        let store = PlaybackVideoEntityStore()
-        let runtime = PlaybackRuntime()
+        let store = PlaybackVideoEntityStore(), runtime = PlaybackRuntime()
         var probes: [String] = []
         let outcome = PlaybackVideoSurfaceReconciler.acquire(
-            renderer: AVSampleBufferVideoRenderer(),
-            presentation: .panorama,
-            videoComponentRevision: 1,
-            host: .immersiveSpace,
-            hostIsActive: false,
-            transition: nil,
-            store: store,
-            runtime: runtime,
-            content: FakeSurfaceHostContent()
+            renderer: AVSampleBufferVideoRenderer(), presentation: .panorama, videoComponentRevision: 1,
+            host: .immersiveSpace, hostIsActive: false, transition: nil, store: store, runtime: runtime, content: FakeSurfaceHostContent()
         ) { probes.append($0) }
-        guard case .topologyDenied(let decision) = outcome else {
-            return XCTFail("expected a topology denial, got \(outcome)")
-        }
+        guard case .topologyDenied(let decision) = outcome else { return XCTFail("expected a topology denial, got \(outcome)") }
         XCTAssertEqual(decision, .inactiveHost)
         XCTAssertTrue(probes.contains { $0.hasPrefix("spatialVideoTopology skipped reason=inactiveHost") })
         XCTAssertNil(runtime.rendererConsumerPresentation)
@@ -613,139 +317,60 @@ nonisolated final class PlaybackRealityPresenterTests: XCTestCase {
     @MainActor
     func testAChangedRendererCreatesANewVideoEntityWithinOneRealityView() {
         let store = PlaybackVideoEntityStore()
-        let first = store.entity(for: AVSampleBufferVideoRenderer())
-        let second = store.entity(for: AVSampleBufferVideoRenderer())
-
-        XCTAssertFalse(first === second)
+        XCTAssertFalse(store.entity(for: AVSampleBufferVideoRenderer()) === store.entity(for: AVSampleBufferVideoRenderer()))
     }
 
     @MainActor
     func testRendererTargetBindingWaitsForRealityKitCommitBeforeRestartingDelivery() async {
-        let gate = PlaybackRendererTargetBindingGate(
-            settlementDelay: .milliseconds(50)
-        )
-        var didRestartDelivery = false
-
-        gate.schedule {
-            didRestartDelivery = true
-        }
+        let gate = PlaybackRendererTargetBindingGate(settlementDelay: .milliseconds(50))
+        var didRestart = false
+        gate.schedule { didRestart = true }
         try? await Task.sleep(for: .milliseconds(10))
-        XCTAssertFalse(
-            didRestartDelivery,
-            "A component commit cannot synchronously restart sample delivery."
-        )
-
+        XCTAssertFalse(didRestart, "A component commit cannot synchronously restart sample delivery.")
         try? await Task.sleep(for: .milliseconds(70))
-        XCTAssertTrue(didRestartDelivery)
+        XCTAssertTrue(didRestart)
     }
 
     @MainActor
     func testRendererTargetBindingIsNotPostponedByPanoramaComponentChanges() async {
-        let gate = PlaybackRendererTargetBindingGate(
-            settlementDelay: .milliseconds(50)
-        )
-        var didConfirmTarget = false
-
-        gate.schedule {
-            didConfirmTarget = true
-        }
+        let gate = PlaybackRendererTargetBindingGate(settlementDelay: .milliseconds(50))
+        var didConfirm = false
+        gate.schedule { didConfirm = true }
         for _ in 0..<4 {
             try? await Task.sleep(for: .milliseconds(15))
-            gate.schedule {
-                didConfirmTarget = true
-            }
+            gate.schedule { didConfirm = true }
         }
         try? await Task.sleep(for: .milliseconds(50))
-
-        XCTAssertTrue(
-            didConfirmTarget,
-            "Later VideoPlayerComponent changes must not postpone the first bounded target confirmation."
-        )
+        XCTAssertTrue(didConfirm, "Later VideoPlayerComponent changes must not postpone the first bounded target confirmation.")
     }
 
     @MainActor
     func testNewRendererPreservesDepartingEntityAndCarriesItsRevision() throws {
-        let renderer = AVSampleBufferVideoRenderer()
-        let store = PlaybackVideoEntityStore()
-        let entity = store.entity(
-            for: renderer,
-            presentation: .window,
-            videoComponentRevision: 0
-        )
-        PlaybackRealityPresenter.configure(
-            entity,
-            renderer: renderer,
-            presentation: .window,
-            requestsSpatialVideoMode: false
-        )
+        let renderer = AVSampleBufferVideoRenderer(), store = PlaybackVideoEntityStore()
+        let entity = store.entity(for: renderer, presentation: .window, videoComponentRevision: 0)
+        PlaybackRealityPresenter.configure(entity, renderer: renderer, presentation: .window, requestsSpatialVideoMode: false)
         XCTAssertNotNil(entity.components[VideoPlayerComponent.self])
-
         let replacementRenderer = AVSampleBufferVideoRenderer()
-        let revisedEntity = store.entity(
-            for: replacementRenderer,
-            presentation: .window,
-            videoComponentRevision: 1
-        )
-
+        let revisedEntity = store.entity(for: replacementRenderer, presentation: .window, videoComponentRevision: 1)
         XCTAssertFalse(revisedEntity === entity)
         XCTAssertNotNil(entity.components[VideoPlayerComponent.self])
         XCTAssertTrue(store.departingEntity === entity)
-        XCTAssertTrue(
-            store.hasApplied(
-                videoComponentRevision: 1,
-                to: replacementRenderer,
-                presentation: .window
-            )
-        )
+        XCTAssertTrue(store.hasApplied(videoComponentRevision: 1, to: replacementRenderer, presentation: .window))
     }
 
     @MainActor
     func testRevisionAloneNeverRebindsTheSameRenderer() throws {
-        let renderer = AVSampleBufferVideoRenderer()
-        let store = PlaybackVideoEntityStore()
-        let entity = store.entity(
-            for: renderer,
-            presentation: .window,
-            videoComponentRevision: 0
-        )
-        PlaybackRealityPresenter.configure(
-            entity,
-            renderer: renderer,
-            presentation: .window,
-            requestsSpatialVideoMode: false
-        )
-
-        _ = store.entity(
-            for: renderer,
-            presentation: .window,
-            videoComponentRevision: 1
-        )
-
-        XCTAssertTrue(
-            try XCTUnwrap(entity.components[VideoPlayerComponent.self])
-                .videoRenderer === renderer
-        )
-        XCTAssertTrue(
-            store.hasApplied(
-                videoComponentRevision: 1,
-                to: renderer,
-                presentation: .window
-            )
-        )
+        let renderer = AVSampleBufferVideoRenderer(), store = PlaybackVideoEntityStore()
+        let entity = store.entity(for: renderer, presentation: .window, videoComponentRevision: 0)
+        PlaybackRealityPresenter.configure(entity, renderer: renderer, presentation: .window, requestsSpatialVideoMode: false)
+        _ = store.entity(for: renderer, presentation: .window, videoComponentRevision: 1)
+        XCTAssertTrue(try XCTUnwrap(entity.components[VideoPlayerComponent.self]).videoRenderer === renderer)
+        XCTAssertTrue(store.hasApplied(videoComponentRevision: 1, to: renderer, presentation: .window))
     }
 
     @MainActor
     func testWindowVideoSurfaceOmitsRealityKitHitTargetsSoSwiftUIOwnsTaps() throws {
-        let renderer = AVSampleBufferVideoRenderer()
-        let entity = Entity()
-
-        PlaybackRealityPresenter.configure(
-            entity,
-            renderer: renderer,
-            presentation: .window,
-            requestsSpatialVideoMode: false
-        )
-
+        let (entity, renderer) = configuredWindowEntity()
         XCTAssertNil(entity.components[InputTargetComponent.self])
         XCTAssertNil(entity.components[CollisionComponent.self])
         XCTAssertNil(entity.components[AccessibilityComponent.self])
@@ -759,20 +384,10 @@ nonisolated final class PlaybackRealityPresenterTests: XCTestCase {
 
     @MainActor
     func testDockedVideoSurfaceOmitsRealityKitHitTargets() throws {
-        let renderer = AVSampleBufferVideoRenderer()
-        let entity = Entity()
+        let renderer = AVSampleBufferVideoRenderer(), entity = Entity()
         entity.components.set(InputTargetComponent())
-        entity.components.set(
-            CollisionComponent(shapes: [.generateBox(size: [1.8, 1, 0.01])])
-        )
-
-        PlaybackRealityPresenter.configure(
-            entity,
-            renderer: renderer,
-            presentation: .docked,
-            requestsSpatialVideoMode: false
-        )
-
+        entity.components.set(CollisionComponent(shapes: [.generateBox(size: [1.8, 1, 0.01])]))
+        PlaybackRealityPresenter.configure(entity, renderer: renderer, presentation: .docked, requestsSpatialVideoMode: false)
         XCTAssertNil(entity.components[InputTargetComponent.self])
         XCTAssertNil(entity.components[CollisionComponent.self])
         XCTAssertNil(entity.components[AccessibilityComponent.self])
@@ -783,170 +398,52 @@ nonisolated final class PlaybackRealityPresenterTests: XCTestCase {
     func testWindowUsesInteractionSurfaceSizedFromVideoScreen() throws {
         let videoEntity = Entity()
         videoEntity.scale = .init(repeating: 0.8)
-        let store = PlaybackVideoEntityStore()
-        let interactionSurface = store.windowInteractionSurface
-
-        PlaybackWindowInteractionSurface.install(
-            interactionSurface,
-            on: videoEntity,
-            screenSize: [2.4, 1],
-            verticalFill: 1,
-            occlusion: .none
-        )
-
-        XCTAssertTrue(interactionSurface.parent === videoEntity)
-        XCTAssertTrue(PlaybackWindowInteractionSurface.contains(interactionSurface))
+        let (surface, shape) = try installWindowSurface(on: videoEntity)
+        XCTAssertTrue(surface.parent === videoEntity)
+        XCTAssertTrue(PlaybackWindowInteractionSurface.contains(surface))
         XCTAssertGreaterThan(PlaybackWindowInteractionSurface.frontOffset, 0)
-        XCTAssertEqual(
-            interactionSurface.position,
-            [0, 0, PlaybackWindowInteractionSurface.frontOffset]
-        )
-        XCTAssertNotNil(interactionSurface.components[InputTargetComponent.self])
-        let collision = try XCTUnwrap(
-            interactionSurface.components[CollisionComponent.self]
-        )
-        let shape = try XCTUnwrap(collision.shapes.first)
-        XCTAssertEqual(
-            shape.bounds.extents,
-            [2.4, 1, PlaybackWindowInteractionSurface.thickness]
-        )
+        XCTAssertEqual(surface.position, [0, 0, PlaybackWindowInteractionSurface.frontOffset])
+        XCTAssertNotNil(surface.components[InputTargetComponent.self])
+        XCTAssertEqual(shape.bounds.extents, [2.4, 1, PlaybackWindowInteractionSurface.thickness])
     }
 
     @MainActor
     func testWindowInteractionSurfaceStopsBelowTheTopChrome() throws {
-        let videoEntity = Entity()
-        let store = PlaybackVideoEntityStore()
-        let interactionSurface = store.windowInteractionSurface
-
-        PlaybackWindowInteractionSurface.install(
-            interactionSurface,
-            on: videoEntity,
-            screenSize: [2.4, 1],
-            verticalFill: 1,
-            occlusion: PlaybackWindowChromeOcclusion(topFraction: 0.2)
-        )
-
-        let collision = try XCTUnwrap(
-            interactionSurface.components[CollisionComponent.self]
-        )
-        let shape = try XCTUnwrap(collision.shapes.first)
-        XCTAssertEqual(
-            shape.bounds.extents,
-            [2.4, 0.8, PlaybackWindowInteractionSurface.thickness]
-        )
-        XCTAssertEqual(
-            interactionSurface.position,
-            [0, -0.1, PlaybackWindowInteractionSurface.frontOffset]
-        )
-        XCTAssertEqual(
-            interactionSurface.position.y + shape.bounds.extents.y / 2,
-            0.3,
-            accuracy: 1e-6
-        )
+        let (surface, shape) = try installWindowSurface(occlusion: PlaybackWindowChromeOcclusion(topFraction: 0.2))
+        XCTAssertEqual(shape.bounds.extents, [2.4, 0.8, PlaybackWindowInteractionSurface.thickness])
+        XCTAssertEqual(surface.position, [0, -0.1, PlaybackWindowInteractionSurface.frontOffset])
+        XCTAssertEqual(surface.position.y + shape.bounds.extents.y / 2, 0.3, accuracy: 1e-6)
     }
 
     @MainActor
     func testWindowInteractionSurfaceScalesTheCutoutForALetterboxedVideo() throws {
-        let videoEntity = Entity()
-        let store = PlaybackVideoEntityStore()
-        let interactionSurface = store.windowInteractionSurface
-
-        PlaybackWindowInteractionSurface.install(
-            interactionSurface,
-            on: videoEntity,
-            screenSize: [2.4, 1],
-            verticalFill: 0.5,
-            occlusion: PlaybackWindowChromeOcclusion(topFraction: 0.2)
-        )
-
-        let collision = try XCTUnwrap(
-            interactionSurface.components[CollisionComponent.self]
-        )
-        let shape = try XCTUnwrap(collision.shapes.first)
-        XCTAssertEqual(
-            shape.bounds.extents,
-            [2.4, 0.6, PlaybackWindowInteractionSurface.thickness]
-        )
+        let (_, shape) = try installWindowSurface(verticalFill: 0.5, occlusion: PlaybackWindowChromeOcclusion(topFraction: 0.2))
+        XCTAssertEqual(shape.bounds.extents, [2.4, 0.6, PlaybackWindowInteractionSurface.thickness])
     }
 
     @MainActor
     func testWindowInteractionSurfaceKeepsItsColliderWhileASecondaryMenuIsPresented() throws {
-        let videoEntity = Entity()
-        let store = PlaybackVideoEntityStore()
-        let interactionSurface = store.windowInteractionSurface
-
-        PlaybackWindowInteractionSurface.install(
-            interactionSurface,
-            on: videoEntity,
-            screenSize: [2.4, 1],
-            verticalFill: 1,
-            occlusion: PlaybackWindowChromeOcclusion(
-                topFraction: 0.2,
-                secondaryMenuIsPresented: true
-            )
-        )
-
-        XCTAssertNotNil(interactionSurface.components[InputTargetComponent.self])
-        let collision = try XCTUnwrap(interactionSurface.components[CollisionComponent.self])
-        let shape = try XCTUnwrap(collision.shapes.first)
-        XCTAssertEqual(
-            shape.bounds.extents,
-            [2.4, 0.8, PlaybackWindowInteractionSurface.thickness]
-        )
+        let (surface, shape) = try installWindowSurface(occlusion: PlaybackWindowChromeOcclusion(topFraction: 0.2, secondaryMenuIsPresented: true))
+        XCTAssertNotNil(surface.components[InputTargetComponent.self])
+        XCTAssertEqual(shape.bounds.extents, [2.4, 0.8, PlaybackWindowInteractionSurface.thickness])
     }
 
     @MainActor
     func testWindowInteractionSurfaceRestoresFullCoverageWhenChromeHides() throws {
-        let videoEntity = Entity()
-        let store = PlaybackVideoEntityStore()
-        let interactionSurface = store.windowInteractionSurface
-
-        PlaybackWindowInteractionSurface.install(
-            interactionSurface,
-            on: videoEntity,
-            screenSize: [2.4, 1],
-            verticalFill: 1,
-            occlusion: PlaybackWindowChromeOcclusion(
-                topFraction: 0.2,
-                secondaryMenuIsPresented: true
-            )
-        )
-        PlaybackWindowInteractionSurface.install(
-            interactionSurface,
-            on: videoEntity,
-            screenSize: [2.4, 1],
-            verticalFill: 1,
-            occlusion: .none
-        )
-
-        XCTAssertNotNil(interactionSurface.components[InputTargetComponent.self])
-        let collision = try XCTUnwrap(
-            interactionSurface.components[CollisionComponent.self]
-        )
-        let shape = try XCTUnwrap(collision.shapes.first)
-        XCTAssertEqual(
-            shape.bounds.extents,
-            [2.4, 1, PlaybackWindowInteractionSurface.thickness]
-        )
-        XCTAssertEqual(
-            interactionSurface.position,
-            [0, 0, PlaybackWindowInteractionSurface.frontOffset]
-        )
+        let videoEntity = Entity(), surface = PlaybackVideoEntityStore().windowInteractionSurface
+        let chrome = PlaybackWindowChromeOcclusion(topFraction: 0.2, secondaryMenuIsPresented: true)
+        PlaybackWindowInteractionSurface.install(surface, on: videoEntity, screenSize: [2.4, 1], verticalFill: 1, occlusion: chrome)
+        PlaybackWindowInteractionSurface.install(surface, on: videoEntity, screenSize: [2.4, 1], verticalFill: 1, occlusion: .none)
+        XCTAssertNotNil(surface.components[InputTargetComponent.self])
+        let shape = try XCTUnwrap(try XCTUnwrap(surface.components[CollisionComponent.self]).shapes.first)
+        XCTAssertEqual(shape.bounds.extents, [2.4, 1, PlaybackWindowInteractionSurface.thickness])
+        XCTAssertEqual(surface.position, [0, 0, PlaybackWindowInteractionSurface.frontOffset])
     }
 
     @MainActor
     func testPanoramaUsesAnIndependentInteractionSurfaceOutsideTheViewerOrigin() {
-        let renderer = AVSampleBufferVideoRenderer()
-        let videoEntity = Entity()
-
-        PlaybackRealityPresenter.configure(
-            videoEntity,
-            renderer: renderer,
-            presentation: .panorama,
-            requestsSpatialVideoMode: false
-        )
+        let (videoEntity, _) = configuredWindowEntity(presentation: .panorama)
         let interactionSurface = PlaybackPanoramaInteractionSurface.makeEntity()
-
         XCTAssertNil(videoEntity.components[InputTargetComponent.self])
         XCTAssertNil(videoEntity.components[CollisionComponent.self])
         XCTAssertEqual(interactionSurface.children.count, 6)
@@ -959,129 +456,39 @@ nonisolated final class PlaybackRealityPresenterTests: XCTestCase {
 
     @MainActor
     func testEachPresentationHasExactlyOneDirectSurfaceInputOwner() {
-        XCTAssertEqual(
-            PlaybackSurfaceInputOwnership.owner(
-                for: .window,
-                isStreamingPlayback: false
-            ),
-            .windowInteractionSurface
-        )
-        XCTAssertEqual(
-            PlaybackSurfaceInputOwnership.owner(
-                for: .portal,
-                isStreamingPlayback: false
-            ),
-            .windowInteractionSurface
-        )
-        XCTAssertEqual(
-            PlaybackSurfaceInputOwnership.owner(
-                for: .docked,
-                isStreamingPlayback: false
-            ),
-            .dockedInteractionSurface
-        )
-        XCTAssertNil(
-            PlaybackSurfaceInputOwnership.owner(
-                for: .docked,
-                isStreamingPlayback: true
-            )
-        )
-        XCTAssertEqual(
-            PlaybackSurfaceInputOwnership.owner(
-                for: .panorama,
-                isStreamingPlayback: false
-            ),
-            .panoramaInteractionSurface
-        )
+        let cases: [(PlaybackPresentation, Bool, PlaybackSurfaceInputOwner?)] = [
+            (.window, false, .windowInteractionSurface), (.portal, false, .windowInteractionSurface),
+            (.docked, false, .dockedInteractionSurface), (.docked, true, nil), (.panorama, false, .panoramaInteractionSurface)
+        ]
+        for (presentation, streaming, expected) in cases {
+            XCTAssertEqual(PlaybackSurfaceInputOwnership.owner(for: presentation, isStreamingPlayback: streaming), expected)
+        }
     }
 
     @MainActor
     func testImmersiveGesturesAcceptOnlyTheirPresentationInteractionSurface() throws {
-        let panoramaSurface = PlaybackPanoramaInteractionSurface.makeEntity()
-        let panoramaPanel = try XCTUnwrap(panoramaSurface.children.first)
+        let panoramaPanel = try XCTUnwrap(PlaybackPanoramaInteractionSurface.makeEntity().children.first)
         let windowSurface = PlaybackWindowInteractionSurface.makeEntity()
         let dockedSurface = PlaybackDockedInteractionSurface.makeEntity()
-        let unrelatedEntity = Entity()
-        unrelatedEntity.name = "EnchronHeadInput.probe"
-
-        XCTAssertTrue(
-            PlaybackSurfaceInputOwnership.acceptsSpatialTapTarget(
-                windowSurface,
-                for: .window,
-                isStreamingPlayback: false
-            )
-        )
-        XCTAssertTrue(
-            PlaybackSurfaceInputOwnership.acceptsSpatialTapTarget(
-                windowSurface,
-                for: .portal,
-                isStreamingPlayback: false
-            )
-        )
-        XCTAssertTrue(
-            PlaybackSurfaceInputOwnership.acceptsSpatialTapTarget(
-                dockedSurface,
-                for: .docked,
-                isStreamingPlayback: false
-            )
-        )
-        XCTAssertFalse(
-            PlaybackSurfaceInputOwnership.acceptsSpatialTapTarget(
-                dockedSurface,
-                for: .docked,
-                isStreamingPlayback: true
-            )
-        )
-        XCTAssertFalse(
-            PlaybackSurfaceInputOwnership.acceptsSpatialTapTarget(
-                windowSurface,
-                for: .docked,
-                isStreamingPlayback: false
-            )
-        )
-        XCTAssertFalse(
-            PlaybackSurfaceInputOwnership.acceptsSpatialTapTarget(
-                panoramaPanel,
-                for: .docked,
-                isStreamingPlayback: false
-            )
-        )
-        XCTAssertTrue(
-            PlaybackSurfaceInputOwnership.acceptsSpatialTapTarget(
-                panoramaPanel,
-                for: .panorama,
-                isStreamingPlayback: false
-            )
-        )
+        let unrelated = Entity(); unrelated.name = "EnchronHeadInput.probe"
+        let cases: [(Entity, PlaybackPresentation, Bool, Bool)] = [
+            (windowSurface, .window, false, true), (windowSurface, .portal, false, true),
+            (dockedSurface, .docked, false, true), (dockedSurface, .docked, true, false),
+            (windowSurface, .docked, false, false), (panoramaPanel, .docked, false, false),
+            (panoramaPanel, .panorama, false, true)
+        ]
+        for (entity, presentation, streaming, expected) in cases {
+            XCTAssertEqual(PlaybackSurfaceInputOwnership.acceptsSpatialTapTarget(entity, for: presentation, isStreamingPlayback: streaming), expected)
+        }
         for presentation in PlaybackPresentation.allCases {
-            XCTAssertFalse(
-                PlaybackSurfaceInputOwnership.acceptsSpatialTapTarget(
-                    unrelatedEntity,
-                    for: presentation,
-                    isStreamingPlayback: false
-                )
-            )
+            XCTAssertFalse(PlaybackSurfaceInputOwnership.acceptsSpatialTapTarget(unrelated, for: presentation, isStreamingPlayback: false))
         }
     }
 
     @MainActor
     func testPanoramaMovesTheSameRendererToVideoPlayerComponent() throws {
-        let renderer = AVSampleBufferVideoRenderer()
-        let entity = Entity()
-        PlaybackRealityPresenter.configure(
-            entity,
-            renderer: renderer,
-            presentation: .window,
-            requestsSpatialVideoMode: false
-        )
-
-        PlaybackRealityPresenter.configure(
-            entity,
-            renderer: renderer,
-            presentation: .panorama,
-            requestsSpatialVideoMode: false
-        )
-
+        let (entity, renderer) = configuredWindowEntity()
+        PlaybackRealityPresenter.configure(entity, renderer: renderer, presentation: .panorama, requestsSpatialVideoMode: false)
         XCTAssertTrue(PlaybackRealityPresenter.isBound(entity, to: renderer, presentation: .panorama))
         XCTAssertNil(entity.components[ModelComponent.self])
         let component = try XCTUnwrap(entity.components[VideoPlayerComponent.self])
@@ -1089,23 +496,15 @@ nonisolated final class PlaybackRealityPresenterTests: XCTestCase {
         XCTAssertEqual(component.desiredImmersiveViewingMode, .progressive)
         XCTAssertEqual(component.desiredSpatialVideoMode, .screen)
     }
-
 }
 
 @MainActor
 private final class FakeSurfaceHostContent: PlaybackSurfaceHostContent {
     var hostedRoots: [Entity] = []
     private(set) var removed: [Entity] = []
-
-    func removeHosted(_ entity: Entity) {
-        removed.append(entity)
-        hostedRoots.removeAll { $0 === entity }
-    }
+    func removeHosted(_ entity: Entity) { removed.append(entity); hostedRoots.removeAll { $0 === entity } }
 }
 
 private extension PlaybackVideoSurfaceAcquisition {
-    var wasDenied: Bool {
-        if case .topologyDenied = self { return true }
-        return false
-    }
+    var wasDenied: Bool { if case .topologyDenied = self { return true }; return false }
 }

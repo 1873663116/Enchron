@@ -2,9 +2,9 @@ import XCTest
 
 nonisolated final class MediaLibraryRegressionUITests: XCTestCase {
     override func setUpWithError() throws {
-        #if targetEnvironment(simulator)
+#if targetEnvironment(simulator)
         throw XCTSkip("Media Library visual regression requires a physical Apple Vision Pro.")
-        #endif
+#endif
         continueAfterFailure = true
     }
 
@@ -12,7 +12,6 @@ nonisolated final class MediaLibraryRegressionUITests: XCTestCase {
     func testSingleItemGridGeometryAndVisualComposition() {
         let app = launchLibrary(dataset: "singleItem")
         let card = requireCard("MediaLibrary-grid-video-Only Film.mkv", in: app)
-
         XCTAssertEqual(card.frame.width, 224, accuracy: 4)
         attachScreenshot(from: app, name: "media-library-grid-single-item")
         attachHumanReviewBoundary(
@@ -25,11 +24,10 @@ nonisolated final class MediaLibraryRegressionUITests: XCTestCase {
     func testSparseMixedGridGeometryAndVisualComposition() {
         let app = launchLibrary(dataset: "sparseMixed")
         let cards = [
-            requireCard("MediaLibrary-grid-folder-Series", in: app),
-            requireCard("MediaLibrary-grid-video-Documentary.mov", in: app),
-            requireCard("MediaLibrary-grid-video-Short Film.mp4", in: app)
-        ]
-
+            "MediaLibrary-grid-folder-Series",
+            "MediaLibrary-grid-video-Documentary.mov",
+            "MediaLibrary-grid-video-Short Film.mp4"
+        ].map { requireCard($0, in: app) }
         assertStableGridGeometry(cards)
         attachScreenshot(from: app, name: "media-library-grid-sparse-mixed")
         attachHumanReviewBoundary(
@@ -41,7 +39,7 @@ nonisolated final class MediaLibraryRegressionUITests: XCTestCase {
     @MainActor
     func testLargeMixedGridGeometryScrollingAndVisualComposition() {
         let app = launchLibrary(dataset: "largeMixed")
-        let firstIdentifiers = [
+        let firstCards = [
             "MediaLibrary-grid-folder-Archive",
             "MediaLibrary-grid-folder-Series",
             "MediaLibrary-grid-folder-A Very Long Library Folder Name That Must Not Change Card Geometry",
@@ -50,22 +48,13 @@ nonisolated final class MediaLibraryRegressionUITests: XCTestCase {
             "MediaLibrary-grid-video-Collection Item 03.mkv",
             "MediaLibrary-grid-video-Collection Item 04.mkv",
             "MediaLibrary-grid-video-Collection Item 05.mkv"
-        ]
-        let firstCards = firstIdentifiers.map { requireCard($0, in: app) }
-
+        ].map { requireCard($0, in: app) }
         assertStableGridGeometry(firstCards)
-        XCTAssertEqual(
-            app.descendants(matching: .any)["FileBrowsing-FilesScreen-itemCount"]
-                .firstMatch.label,
-            "21 items"
-        )
+        XCTAssertEqual(anyElement("FileBrowsing-FilesScreen-itemCount", in: app).label, "21 items")
         let firstFrameBeforeScroll = firstCards[0].frame
         attachScreenshot(from: app, name: "media-library-grid-large-top")
 
-        let lastCard = requireCardWhileScrolling(
-            "MediaLibrary-grid-video-Collection Item 18.mkv",
-            in: app
-        )
+        let lastCard = requireCardWhileScrolling("MediaLibrary-grid-video-Collection Item 18.mkv", in: app)
         XCTAssertFalse(lastCard.frame.isEmpty)
         XCTAssertNotEqual(firstCards[0].frame.origin.y, firstFrameBeforeScroll.origin.y)
         attachScreenshot(from: app, name: "media-library-grid-large-after-scroll")
@@ -81,16 +70,13 @@ nonisolated final class MediaLibraryRegressionUITests: XCTestCase {
         let matrix = requireCard("MediaLibrary-grid-video-The Matrix.mkv", in: app)
         let arrival = requireCard("MediaLibrary-grid-video-Arrival.mkv", in: app)
         let series = requireCard("MediaLibrary-grid-folder-Series", in: app)
-        XCTAssertFalse(app.descendants(matching: .any)[
-            "MediaLibrary-grid-video-Hidden Matrix Cut.mkv"
-        ].exists)
+        XCTAssertFalse(anyElement("MediaLibrary-grid-video-Hidden Matrix Cut.mkv", in: app).exists)
 
         app.buttons["FileBrowsing-FilesScreen-search-button"].firstMatch.tap()
         let search = app.textFields["FileBrowsing-FilesScreen-search"].firstMatch
         XCTAssertTrue(search.waitForExistence(timeout: 10))
         search.tap()
         search.typeText("  mAtRiX  ")
-
         XCTAssertTrue(matrix.waitForExistence(timeout: 10))
         XCTAssertFalse(arrival.exists)
         XCTAssertFalse(series.exists)
@@ -110,12 +96,8 @@ nonisolated final class MediaLibraryRegressionUITests: XCTestCase {
     @MainActor
     func testLibraryFolderBreadcrumbBackAndForwardRestoreLocations() {
         let app = launchLibrary(dataset: "hierarchical")
-        let back = app.buttons[
-            "FileBrowsing-FilesScreen-navBackForward-back"
-        ].firstMatch
-        let forward = app.buttons[
-            "FileBrowsing-FilesScreen-navBackForward-forward"
-        ].firstMatch
+        let back = app.buttons["FileBrowsing-FilesScreen-navBackForward-back"].firstMatch
+        let forward = app.buttons["FileBrowsing-FilesScreen-navBackForward-forward"].firstMatch
         XCTAssertTrue(back.waitForExistence(timeout: 10))
         XCTAssertTrue(forward.waitForExistence(timeout: 10))
         XCTAssertFalse(back.isEnabled)
@@ -140,11 +122,8 @@ nonisolated final class MediaLibraryRegressionUITests: XCTestCase {
         XCTAssertTrue(back.isEnabled)
         XCTAssertFalse(forward.isEnabled)
 
-        let breadcrumb = app.descendants(matching: .any)[
-            "MediaLibrary-Breadcrumb-current"
-        ].firstMatch
-        breadcrumb.tap()
-        let ancestor = app.descendants(matching: .any)["Media Library / Series"].firstMatch
+        anyElement("MediaLibrary-Breadcrumb-current", in: app).tap()
+        let ancestor = anyElement("Media Library / Series", in: app)
         XCTAssertTrue(ancestor.waitForExistence(timeout: 5))
         ancestor.tap()
         XCTAssertTrue(requireCard("MediaLibrary-grid-folder-Season 1", in: app).exists)
@@ -163,49 +142,29 @@ nonisolated final class MediaLibraryRegressionUITests: XCTestCase {
         var folder = requireCard("MediaLibrary-grid-folder-Watch Later", in: app)
 
         guard createFolder(named: " series ", in: app) else { return }
-        let duplicateMessage = app.staticTexts[
-            "A library folder with this name already exists here."
-        ].firstMatch
-        XCTAssertTrue(duplicateMessage.waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["A library folder with this name already exists here."].firstMatch.waitForExistence(timeout: 10))
         app.buttons["OK"].firstMatch.tap()
 
-        let matrix = requireCard("MediaLibrary-grid-video-The Matrix.mkv", in: app)
-        matrix.press(forDuration: 1.2)
+        requireCard("MediaLibrary-grid-video-The Matrix.mkv", in: app).press(forDuration: 1.2)
         app.buttons["Move to"].firstMatch.tap()
         app.buttons["Watch Later"].firstMatch.tap()
         folder.tap()
         XCTAssertTrue(requireCard("MediaLibrary-grid-video-The Matrix.mkv", in: app).exists)
 
-        let back = app.buttons[
-            "FileBrowsing-FilesScreen-navBackForward-back"
-        ].firstMatch
+        let back = app.buttons["FileBrowsing-FilesScreen-navBackForward-back"].firstMatch
         XCTAssertTrue(back.waitForExistence(timeout: 10))
         XCTAssertTrue(back.isEnabled)
         back.tap()
         folder = requireCard("MediaLibrary-grid-folder-Watch Later", in: app)
         folder.press(forDuration: 1.2)
         app.buttons["Rename"].firstMatch.tap()
-        guard let renameField = systemAlertTextField(
-            identifier: "MediaLibrary-RenameFolder-name",
-            placeholder: "Folder name",
-            in: app
-        ) else { return }
-        guard let rename = systemAlertButton(
-            identifier: "MediaLibrary-RenameFolder-confirm",
-            label: "Rename",
-            in: app
-        ) else { return }
+        guard let renameField = systemAlertTextField(identifier: "MediaLibrary-RenameFolder-name", placeholder: "Folder name", in: app),
+              let rename = systemAlertButton(identifier: "MediaLibrary-RenameFolder-confirm", label: "Rename", in: app) else { return }
         let cancel = app.buttons["Cancel"].firstMatch
         XCTAssertTrue(cancel.waitForExistence(timeout: 5))
-        XCTAssertLessThan(
-            cancel.frame.midX,
-            rename.frame.midX,
-            "Cancel must appear before the primary Rename action."
-        )
+        XCTAssertLessThan(cancel.frame.midX, rename.frame.midX, "Cancel must appear before the primary Rename action.")
         renameField.tap()
-        renameField.typeText(
-            String(repeating: XCUIKeyboardKey.delete.rawValue, count: 40)
-        )
+        renameField.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 40))
         renameField.typeText("Queue")
         rename.tap()
 
@@ -228,18 +187,13 @@ nonisolated final class MediaLibraryRegressionUITests: XCTestCase {
         let arrival = requireCard("MediaLibrary-grid-video-Arrival.mkv", in: app)
 
         beginMultipleSelection(in: app)
-        matrix.tap()
-        arrival.tap()
+        matrix.tap(); arrival.tap()
         XCTAssertEqual(matrix.value as? String, "Selected")
         XCTAssertEqual(arrival.value as? String, "Selected")
-        XCTAssertEqual(
-            app.descendants(matching: .any)["MediaLibrary-MultiSelect-count"]
-                .firstMatch.label,
-            "2 selected"
-        )
+        XCTAssertEqual(anyElement("MediaLibrary-MultiSelect-count", in: app).label, "2 selected")
         attachScreenshot(from: app, name: "media-library-multi-select-selected-grid")
 
-        app.descendants(matching: .any)["MediaLibrary-MultiSelect-move"].firstMatch.tap()
+        anyElement("MediaLibrary-MultiSelect-move", in: app).tap()
         app.buttons["Archive"].firstMatch.tap()
         XCTAssertFalse(matrix.waitForExistence(timeout: 3))
         XCTAssertFalse(arrival.exists)
@@ -248,17 +202,12 @@ nonisolated final class MediaLibraryRegressionUITests: XCTestCase {
         let movedMatrix = requireCard("MediaLibrary-grid-video-The Matrix.mkv", in: app)
         let movedArrival = requireCard("MediaLibrary-grid-video-Arrival.mkv", in: app)
         beginMultipleSelection(in: app)
-        movedMatrix.tap()
-        movedArrival.tap()
-        app.descendants(matching: .any)["MediaLibrary-MultiSelect-delete"].firstMatch.tap()
-        app.descendants(matching: .any)["MediaLibrary-MultiSelect-confirmDelete"].firstMatch.tap()
-
+        movedMatrix.tap(); movedArrival.tap()
+        anyElement("MediaLibrary-MultiSelect-delete", in: app).tap()
+        anyElement("MediaLibrary-MultiSelect-confirmDelete", in: app).tap()
         XCTAssertFalse(movedMatrix.waitForExistence(timeout: 3))
         XCTAssertFalse(movedArrival.exists)
-        XCTAssertTrue(
-            app.descendants(matching: .any)["FileBrowsing-FilesScreen-emptyState"]
-                .firstMatch.waitForExistence(timeout: 5)
-        )
+        XCTAssertTrue(anyElement("FileBrowsing-FilesScreen-emptyState", in: app).waitForExistence(timeout: 5))
         attachScreenshot(from: app, name: "media-library-multi-select-complete")
         attachHumanReviewBoundary(
             "Confirm selection checkmarks, selected count, Move To, Delete, and Done form one clear management mode without changing the established single-item cards or context menus.",
@@ -272,67 +221,46 @@ nonisolated final class MediaLibraryRegressionUITests: XCTestCase {
         app.launchEnvironment["ENCHRON_UI_TESTING"] = "1"
         app.launchEnvironment["ENCHRON_UI_TEST_LIBRARY_DATASET"] = dataset
         app.launch()
-        XCTAssertTrue(
-            app.descendants(matching: .any)["FileBrowsing-FilesScreen"]
-                .firstMatch.waitForExistence(timeout: 20)
-        )
+        XCTAssertTrue(anyElement("FileBrowsing-FilesScreen", in: app).waitForExistence(timeout: 20))
         return app
     }
 
     @MainActor
     private func beginMultipleSelection(in app: XCUIApplication) {
-        let manage = app.descendants(matching: .any)["FileBrowsing-Manage-button"].firstMatch
+        let manage = anyElement("FileBrowsing-Manage-button", in: app)
         XCTAssertTrue(manage.waitForExistence(timeout: 10))
         manage.tap()
         let selectMultiple = app.buttons["Select Multiple"].firstMatch
         XCTAssertTrue(selectMultiple.waitForExistence(timeout: 5))
         selectMultiple.tap()
-        XCTAssertTrue(
-            app.descendants(matching: .any)["MediaLibrary-MultiSelect-count"]
-                .firstMatch.waitForExistence(timeout: 5)
-        )
+        XCTAssertTrue(anyElement("MediaLibrary-MultiSelect-count", in: app).waitForExistence(timeout: 5))
     }
 
     @MainActor
     private func requireCard(_ identifier: String, in app: XCUIApplication) -> XCUIElement {
-        let card = app.descendants(matching: .any)[identifier].firstMatch
+        let card = anyElement(identifier, in: app)
         XCTAssertTrue(card.waitForExistence(timeout: 15), "Missing card: \(identifier)")
         return card
     }
 
     @MainActor
-    private func requireCardWhileScrolling(
-        _ identifier: String,
-        in app: XCUIApplication
-    ) -> XCUIElement {
-        let card = app.descendants(matching: .any)[identifier].firstMatch
+    private func requireCardWhileScrolling(_ identifier: String, in app: XCUIApplication) -> XCUIElement {
+        let card = anyElement(identifier, in: app)
         guard let scrollView = largestMediaLibraryScrollView(in: app) else {
             XCTFail("The Media Library did not expose its content scroll view.")
             return card
         }
         for _ in 0..<8 {
-            if card.exists, card.isHittable {
-                return card
-            }
+            if card.exists, card.isHittable { return card }
             scrollView.swipeUp()
         }
-        XCTAssertTrue(
-            card.waitForExistence(timeout: 5),
-            "Missing card after scrolling: \(identifier)"
-        )
+        XCTAssertTrue(card.waitForExistence(timeout: 5), "Missing card after scrolling: \(identifier)")
         return card
     }
 
     @MainActor
-    private func assertStableGridGeometry(
-        _ cards: [XCUIElement],
-        file: StaticString = #filePath,
-        line: UInt = #line
-    ) {
-        guard let first = cards.first else {
-            XCTFail("Grid assertion requires cards.", file: file, line: line)
-            return
-        }
+    private func assertStableGridGeometry(_ cards: [XCUIElement], file: StaticString = #filePath, line: UInt = #line) {
+        guard let first = cards.first else { XCTFail("Grid assertion requires cards.", file: file, line: line); return }
         for card in cards {
             XCTAssertEqual(card.frame.width, 224, accuracy: 4, file: file, line: line)
             XCTAssertEqual(card.frame.height, first.frame.height, accuracy: 2, file: file, line: line)
@@ -340,28 +268,13 @@ nonisolated final class MediaLibraryRegressionUITests: XCTestCase {
         for leftIndex in cards.indices {
             for rightIndex in cards.indices where rightIndex > leftIndex {
                 let overlap = cards[leftIndex].frame.intersection(cards[rightIndex].frame)
-                XCTAssertTrue(
-                    overlap.isNull || overlap.isEmpty,
-                    "Grid cards overlap: \(cards[leftIndex].identifier) and \(cards[rightIndex].identifier)",
-                    file: file,
-                    line: line
-                )
+                XCTAssertTrue(overlap.isNull || overlap.isEmpty, "Grid cards overlap: \(cards[leftIndex].identifier) and \(cards[rightIndex].identifier)", file: file, line: line)
             }
         }
-
-        var orderedFrames = cards.map { card in card.frame }
-        orderedFrames.sort { lhs, rhs in
-            if abs(lhs.minY - rhs.minY) < 4 {
-                return lhs.minX < rhs.minX
-            }
-            return lhs.minY < rhs.minY
-        }
-
+        let orderedFrames = cards.map(\.frame).sorted { abs($0.minY - $1.minY) < 4 ? $0.minX < $1.minX : $0.minY < $1.minY }
         var rows: [[CGRect]] = []
         for frame in orderedFrames {
-            if let rowIndex = rows.firstIndex(where: {
-                abs(($0.first?.minY ?? frame.minY) - frame.minY) < 4
-            }) {
+            if let rowIndex = rows.firstIndex(where: { abs(($0.first?.minY ?? frame.minY) - frame.minY) < 4 }) {
                 rows[rowIndex].append(frame)
             } else {
                 rows.append([frame])
@@ -370,44 +283,21 @@ nonisolated final class MediaLibraryRegressionUITests: XCTestCase {
         for row in rows {
             let ordered = row.sorted { $0.minX < $1.minX }
             for index in ordered.indices.dropFirst() {
-                XCTAssertEqual(
-                    ordered[index].minX - ordered[index - 1].maxX,
-                    20,
-                    accuracy: 4,
-                    file: file,
-                    line: line
-                )
+                XCTAssertEqual(ordered[index].minX - ordered[index - 1].maxX, 20, accuracy: 4, file: file, line: line)
             }
         }
         for index in rows.indices.dropFirst() {
-            guard let previous = rows[index - 1].first,
-                  let current = rows[index].first else { continue }
-            XCTAssertEqual(
-                current.minY - previous.maxY,
-                20,
-                accuracy: 4,
-                file: file,
-                line: line
-            )
-            for (expected, actual) in zip(
-                rows[0].sorted { $0.minX < $1.minX },
-                rows[index].sorted { $0.minX < $1.minX }
-            ) {
+            guard let previous = rows[index - 1].first, let current = rows[index].first else { continue }
+            XCTAssertEqual(current.minY - previous.maxY, 20, accuracy: 4, file: file, line: line)
+            for (expected, actual) in zip(rows[0].sorted { $0.minX < $1.minX }, rows[index].sorted { $0.minX < $1.minX }) {
                 XCTAssertEqual(actual.minX, expected.minX, accuracy: 4, file: file, line: line)
             }
         }
     }
 
     @MainActor
-    private func assertBreadcrumb(
-        _ expected: String,
-        in app: XCUIApplication,
-        file: StaticString = #filePath,
-        line: UInt = #line
-    ) {
-        let breadcrumb = app.descendants(matching: .any)[
-            "MediaLibrary-Breadcrumb-current"
-        ].firstMatch
+    private func assertBreadcrumb(_ expected: String, in app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) {
+        let breadcrumb = anyElement("MediaLibrary-Breadcrumb-current", in: app)
         XCTAssertTrue(breadcrumb.waitForExistence(timeout: 10), file: file, line: line)
         XCTAssertEqual(breadcrumb.label, expected, file: file, line: line)
     }
@@ -415,37 +305,16 @@ nonisolated final class MediaLibraryRegressionUITests: XCTestCase {
     @MainActor
     private func createFolder(named name: String, in app: XCUIApplication) -> Bool {
         let manage = app.buttons["Manage media library"].firstMatch
-        guard manage.waitForExistence(timeout: 10), manage.isEnabled else {
-            XCTFail("Manage media library did not become available.")
-            return false
-        }
+        guard manage.waitForExistence(timeout: 10), manage.isEnabled else { XCTFail("Manage media library did not become available."); return false }
         manage.tap()
         let newFolder = app.buttons["New Library Folder"].firstMatch
-        guard newFolder.waitForExistence(timeout: 5), newFolder.isEnabled else {
-            XCTFail("New Library Folder did not become available.")
-            return false
-        }
+        guard newFolder.waitForExistence(timeout: 5), newFolder.isEnabled else { XCTFail("New Library Folder did not become available."); return false }
         newFolder.tap()
-        guard let field = systemAlertTextField(
-            identifier: "MediaLibrary-NewFolder-name",
-            placeholder: "Folder name",
-            in: app
-        ) else { return false }
-        guard let create = systemAlertButton(
-            identifier: "MediaLibrary-NewFolder-create",
-            label: "Create",
-            in: app
-        ) else { return false }
+        guard let field = systemAlertTextField(identifier: "MediaLibrary-NewFolder-name", placeholder: "Folder name", in: app),
+              let create = systemAlertButton(identifier: "MediaLibrary-NewFolder-create", label: "Create", in: app) else { return false }
         let cancel = app.buttons["Cancel"].firstMatch
-        guard cancel.waitForExistence(timeout: 5) else {
-            XCTFail("The New Library Folder alert did not expose Cancel.")
-            return false
-        }
-        XCTAssertLessThan(
-            cancel.frame.midX,
-            create.frame.midX,
-            "Cancel must appear before the primary Create action."
-        )
+        guard cancel.waitForExistence(timeout: 5) else { XCTFail("The New Library Folder alert did not expose Cancel."); return false }
+        XCTAssertLessThan(cancel.frame.midX, create.frame.midX, "Cancel must appear before the primary Create action.")
         field.tap()
         field.typeText(name)
         create.tap()
@@ -453,41 +322,22 @@ nonisolated final class MediaLibraryRegressionUITests: XCTestCase {
     }
 
     @MainActor
-    private func systemAlertTextField(
-        identifier: String,
-        placeholder: String,
-        in app: XCUIApplication
-    ) -> XCUIElement? {
+    private func systemAlertTextField(identifier: String, placeholder: String, in app: XCUIApplication) -> XCUIElement? {
         let alert = app.alerts.firstMatch
-        guard alert.waitForExistence(timeout: 5) else {
-            XCTFail("The expected system alert did not appear.")
-            return nil
+        guard alert.waitForExistence(timeout: 5) else { XCTFail("The expected system alert did not appear."); return nil }
+        for candidate in [app.textFields[identifier].firstMatch, app.textFields[placeholder].firstMatch, alert.textFields.firstMatch] where candidate.exists {
+            return candidate
         }
-        let identified = app.textFields[identifier].firstMatch
-        if identified.exists { return identified }
-        let labeled = app.textFields[placeholder].firstMatch
-        if labeled.exists { return labeled }
-        let field = alert.textFields.firstMatch
-        guard field.exists else {
-            XCTFail("The system alert did not expose its text field.")
-            return nil
-        }
-        return field
+        XCTFail("The system alert did not expose its text field.")
+        return nil
     }
 
     @MainActor
-    private func systemAlertButton(
-        identifier: String,
-        label: String,
-        in app: XCUIApplication
-    ) -> XCUIElement? {
+    private func systemAlertButton(identifier: String, label: String, in app: XCUIApplication) -> XCUIElement? {
         let identified = app.buttons[identifier].firstMatch
         if identified.waitForExistence(timeout: 1) { return identified }
         let labeled = app.buttons[label].firstMatch
-        guard labeled.waitForExistence(timeout: 5) else {
-            XCTFail("The system alert did not expose \(label).")
-            return nil
-        }
+        guard labeled.waitForExistence(timeout: 5) else { XCTFail("The system alert did not expose \(label)."); return nil }
         return labeled
     }
 }
