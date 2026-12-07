@@ -13,7 +13,6 @@ final class StreamControllerHaptics: @unchecked Sendable {
         case highFrequency
         case leftTrigger
         case rightTrigger
-
         var locality: GCHapticsLocality {
             switch self {
             case .lowFrequency: GCHapticsLocality.leftHandle
@@ -23,19 +22,13 @@ final class StreamControllerHaptics: @unchecked Sendable {
             }
         }
     }
-
     private struct Channel {
         var engine: CHHapticEngine
         var player: (any CHHapticPatternPlayer)?
         var isPlaying = false
     }
-
     private var channels: [Motor: Channel] = [:]
-
-    var supportedMotors: Set<Motor> {
-        Set(channels.keys)
-    }
-
+    var supportedMotors: Set<Motor> { Set(channels.keys) }
     func attach(to controller: GCController) {
         detach()
         guard let haptics = controller.haptics else { return }
@@ -43,100 +36,56 @@ final class StreamControllerHaptics: @unchecked Sendable {
             guard let engine = haptics.createEngine(withLocality: motor.locality) else { continue }
             do {
                 try engine.start()
-            } catch {
-                continue
-            }
+            } catch { continue }
             engine.stoppedHandler = { [weak self] _ in
-                DispatchQueue.main.async {
-                    self?.channels[motor] = nil
-                }
+                DispatchQueue.main.async { self?.channels[motor] = nil }
             }
             engine.resetHandler = { [weak self] in
-                DispatchQueue.main.async {
-                    self?.restart(motor)
-                }
+                DispatchQueue.main.async { self?.restart(motor) }
             }
             channels[motor] = Channel(engine: engine)
         }
     }
-
     func detach() {
-        for channel in channels.values {
-            try? channel.player?.stop(atTime: CHHapticTimeImmediate)
-            channel.engine.stop()
-        }
+        for channel in channels.values { try? channel.player?.stop(atTime: CHHapticTimeImmediate); channel.engine.stop() }
         channels.removeAll()
     }
-
     func setAmplitude(_ amplitude: UInt16, for motor: Motor) {
         guard var channel = channels[motor] else { return }
-
         if amplitude == 0 {
-            if channel.isPlaying {
-                try? channel.player?.stop(atTime: CHHapticTimeImmediate)
-                channel.isPlaying = false
-            }
+            if channel.isPlaying { try? channel.player?.stop(atTime: CHHapticTimeImmediate); channel.isPlaying = false }
             channels[motor] = channel
             return
         }
-
-        if channel.player == nil {
-            channel.player = makePlayer(engine: channel.engine)
-        }
-        guard let player = channel.player else {
-            channels[motor] = channel
-            return
-        }
-
-        let parameter = CHHapticDynamicParameter(
-            parameterID: .hapticIntensityControl,
-            value: Float(amplitude) / 65535.0,
-            relativeTime: 0
-        )
+        if channel.player == nil { channel.player = makePlayer(engine: channel.engine) }
+        guard let player = channel.player else { channels[motor] = channel; return }
+        let parameter = CHHapticDynamicParameter(parameterID: .hapticIntensityControl, value: Float(amplitude) / 65535.0, relativeTime: 0)
         do {
             try player.sendParameters([parameter], atTime: CHHapticTimeImmediate)
-        } catch {
-            channels[motor] = channel
-            return
-        }
-
+        } catch { channels[motor] = channel; return }
         if !channel.isPlaying {
             do {
                 try player.start(atTime: CHHapticTimeImmediate)
                 channel.isPlaying = true
-            } catch {
-                channel.player = nil
-            }
+            } catch { channel.player = nil }
         }
         channels[motor] = channel
     }
-
     private func restart(_ motor: Motor) {
         guard var channel = channels[motor] else { return }
         do {
             try channel.engine.start()
-        } catch {
-            channels[motor] = nil
-            return
-        }
+        } catch { channels[motor] = nil; return }
         channel.player = nil
         channel.isPlaying = false
         channels[motor] = channel
     }
-
     private func makePlayer(engine: CHHapticEngine) -> (any CHHapticPatternPlayer)? {
         let intensity = CHHapticEventParameter(parameterID: .hapticIntensity, value: 1)
-        let event = CHHapticEvent(
-            eventType: .hapticContinuous,
-            parameters: [intensity],
-            relativeTime: 0,
-            duration: TimeInterval(GCHapticDurationInfinite)
-        )
+        let event = CHHapticEvent(eventType: .hapticContinuous, parameters: [intensity], relativeTime: 0, duration: TimeInterval(GCHapticDurationInfinite))
         do {
             let pattern = try CHHapticPattern(events: [event], parameters: [])
             return try engine.makePlayer(with: pattern)
-        } catch {
-            return nil
-        }
+        } catch { return nil }
     }
 }

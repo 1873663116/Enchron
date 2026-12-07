@@ -3,12 +3,9 @@ import GameController
 
 public struct StreamMouseMotion: Equatable, Sendable {
     private static let speedDivisor: Float = 1.25
-
     private var pendingX: Float = 0
     private var pendingY: Float = 0
-
     public init() {}
-
     public mutating func screenDelta(rawX: Float, rawY: Float) -> (x: Int32, y: Int32) {
         pendingX += rawX / Self.speedDivisor
         pendingY += -rawY / Self.speedDivisor
@@ -26,9 +23,7 @@ public struct StreamMouseMotion: Equatable, Sendable {
 /// twenty high resolution units.
 public struct StreamHighResScrollAccumulator: Equatable, Sendable {
     private var pending: Float = 0
-
     public init() {}
-
     public mutating func units(for axisValue: Float) -> Int32 {
         pending += axisValue
         let whole = pending.rounded(.towardZero)
@@ -40,9 +35,7 @@ public struct StreamHighResScrollAccumulator: Equatable, Sendable {
 
 public struct StreamScrollAccumulator: Equatable, Sendable {
     private var pending: Float = 0
-
     public init() {}
-
     public mutating func clicks(for axisValue: Float) -> Int32 {
         pending += axisValue
         let whole = pending.rounded(.towardZero)
@@ -59,27 +52,18 @@ public struct StreamScrollAccumulator: Equatable, Sendable {
 /// picture and clamped to it.
 public struct StreamAbsoluteCursor: Equatable, Sendable {
     private static let speedDivisor: Float = 1.25
-
     private var pendingX: Float = 0
     private var pendingY: Float = 0
     private var x: Float = 0.5
     private var y: Float = 0.5
-
     public init() {}
-
     public mutating func reset() {
         pendingX = 0
         pendingY = 0
         x = 0.5
         y = 0.5
     }
-
-    public mutating func position(
-        rawDeltaX: Float,
-        rawDeltaY: Float,
-        width: Int,
-        height: Int
-    ) -> (x: Float, y: Float)? {
+    public mutating func position(rawDeltaX: Float, rawDeltaY: Float, width: Int, height: Int) -> (x: Float, y: Float)? {
         guard width > 0, height > 0 else { return nil }
         pendingX += rawDeltaX / Self.speedDivisor
         pendingY += rawDeltaY / Self.speedDivisor
@@ -113,7 +97,6 @@ public final class StreamMouseInput: NSObject {
     public static let rightButtonCode: Int32 = 0x03
     public static let x1ButtonCode: Int32 = 0x04
     public static let x2ButtonCode: Int32 = 0x05
-
     private var mouse: GCMouse?
     private var motion = StreamMouseMotion()
     private var absoluteCursor = StreamAbsoluteCursor()
@@ -128,15 +111,10 @@ public final class StreamMouseInput: NSObject {
     private var onButton: (@Sendable (Int32, Bool) -> Void)?
     private var onHighResScroll: (@Sendable (Int32, Int32) -> Void)?
     private var onPresence: (@Sendable (Bool) -> Void)?
-
-    public override init() {
-        super.init()
-    }
-
+    public override init() { super.init() }
     public static func connected() -> Bool {
         GCMouse.mice().contains { $0.mouseInput != nil }
     }
-
     public func start(
         trackingMode: StreamMouseTrackingMode,
         streamWidth: Int,
@@ -150,27 +128,11 @@ public final class StreamMouseInput: NSObject {
         stop()
         self.trackingMode = trackingMode
         self.streamWidth = streamWidth
-        self.streamHeight = streamHeight
-        self.onMove = onMove
-        self.onPosition = onPosition
-        self.onButton = onButton
-        self.onHighResScroll = onHighResScroll
-        self.onPresence = onPresence
-        NotificationCenter.default.addObserver(
-            self,
-            selector: #selector(mouseDidConnect(_:)),
-            name: .GCMouseDidConnect,
-            object: nil
-        )
-        NotificationCenter.default.addObserver(
-            self,
-            selector: #selector(mouseDidDisconnect(_:)),
-            name: .GCMouseDidDisconnect,
-            object: nil
-        )
+        self.streamHeight = streamHeight; self.onMove = onMove; self.onPosition = onPosition; self.onButton = onButton; self.onHighResScroll = onHighResScroll; self.onPresence = onPresence
+        NotificationCenter.default.addObserver(self, selector: #selector(mouseDidConnect(_:)), name: .GCMouseDidConnect, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(mouseDidDisconnect(_:)), name: .GCMouseDidDisconnect, object: nil)
         attachCurrentMouse(reportPresence: true)
     }
-
     public func stop() {
         NotificationCenter.default.removeObserver(self, name: .GCMouseDidConnect, object: nil)
         NotificationCenter.default.removeObserver(self, name: .GCMouseDidDisconnect, object: nil)
@@ -181,25 +143,19 @@ public final class StreamMouseInput: NSObject {
         onHighResScroll = nil
         onPresence = nil
     }
-
     @objc private func mouseDidConnect(_ notification: Notification) {
         guard mouse == nil, let connected = notification.object as? GCMouse else { return }
         attach(connected)
     }
-
     @objc private func mouseDidDisconnect(_ notification: Notification) {
         guard let departing = notification.object as? GCMouse, departing === mouse else { return }
         detach(reportPresence: true)
         attachCurrentMouse(reportPresence: true)
     }
-
     private func attachCurrentMouse(reportPresence: Bool) {
-        guard mouse == nil, let candidate = GCMouse.mice().first(where: { $0.mouseInput != nil }) else {
-            return
-        }
+        guard mouse == nil, let candidate = GCMouse.mice().first(where: { $0.mouseInput != nil }) else { return }
         attach(candidate, reportPresence: reportPresence)
     }
-
     private func attach(_ candidate: GCMouse, reportPresence: Bool = true) {
         guard let input = candidate.mouseInput else { return }
         mouse = candidate
@@ -237,20 +193,15 @@ public final class StreamMouseInput: NSObject {
         input.scroll.xAxis.valueChangedHandler = { [weak self] _, value in
             self?.handleScroll(horizontal: value)
         }
-        if reportPresence {
-            onPresence?(true)
-        }
+        if reportPresence { onPresence?(true) }
     }
-
     private func detach(reportPresence: Bool) {
         if let input = mouse?.mouseInput {
             input.mouseMovedHandler = nil
             input.leftButton.pressedChangedHandler = nil
             input.rightButton?.pressedChangedHandler = nil
             input.middleButton?.pressedChangedHandler = nil
-            for button in input.auxiliaryButtons ?? [] {
-                button.pressedChangedHandler = nil
-            }
+            for button in input.auxiliaryButtons ?? [] { button.pressedChangedHandler = nil }
             input.scroll.yAxis.valueChangedHandler = nil
             input.scroll.xAxis.valueChangedHandler = nil
         }
@@ -258,11 +209,8 @@ public final class StreamMouseInput: NSObject {
         mouse = nil
         verticalScroll = StreamHighResScrollAccumulator()
         horizontalScroll = StreamHighResScrollAccumulator()
-        if reportPresence, wasAttached {
-            onPresence?(false)
-        }
+        if reportPresence, wasAttached { onPresence?(false) }
     }
-
     private func handleMove(deltaX: Float, deltaY: Float) {
         switch trackingMode {
         case .relative:
@@ -271,40 +219,22 @@ public final class StreamMouseInput: NSObject {
             guard delta.x != 0 || delta.y != 0 else { return }
             onMove?(delta.x, delta.y)
         case .absolute:
-            guard let position = absoluteCursor.position(
-                rawDeltaX: deltaX,
-                rawDeltaY: deltaY,
-                width: streamWidth,
-                height: streamHeight
-            ) else {
-                return
-            }
-            recordDeltaProbe(
-                rawX: deltaX,
-                rawY: deltaY,
-                sent: String(format: "%.4f,%.4f", position.x, position.y)
-            )
+            guard let position = absoluteCursor.position(rawDeltaX: deltaX, rawDeltaY: deltaY, width: streamWidth, height: streamHeight) else { return }
+            recordDeltaProbe(rawX: deltaX, rawY: deltaY, sent: String(format: "%.4f,%.4f", position.x, position.y))
             onPosition?(position.x, position.y)
         }
     }
-
     private func recordDeltaProbe(rawX: Float, rawY: Float, sent: String) {
         let now = Date()
         guard now.timeIntervalSince(lastDeltaProbe) >= 0.25 else { return }
         lastDeltaProbe = now
-        StreamSessionProbes.record(
-            "mouse delta raw=\(String(format: "%.2f", rawX)),\(String(format: "%.2f", rawY))"
-                + " sent=\(sent) mode=\(trackingMode.rawValue)",
-            retention: .evidence
-        )
+        StreamSessionProbes.record("mouse delta raw=\(String(format: "%.2f", rawX)),\(String(format: "%.2f", rawY))" + " sent=\(sent) mode=\(trackingMode.rawValue)", retention: .evidence)
     }
-
     private func handleScroll(vertical: Float) {
         let units = verticalScroll.units(for: vertical)
         guard units != 0 else { return }
         onHighResScroll?(units, 0)
     }
-
     private func handleScroll(horizontal: Float) {
         let units = horizontalScroll.units(for: -horizontal)
         guard units != 0 else { return }

@@ -10,32 +10,21 @@ public enum StreamResolution: String, Sendable, Codable, CaseIterable {
     case r5120x1440
     case r3840x2160
     case custom
-
     public static let customWidthRange = 320...7680
     public static let customHeightRange = 240...4320
-
     public static let maximumPixelCount = 7680 * 4320
-
     /// The display spelling of a resolution, e.g. `2560x1440`.
-    public var displayValue: String {
-        "\(width)x\(height)"
-    }
-
+    public var displayValue: String { "\(width)x\(height)" }
     /// Reads a resolution from either its case name or its display spelling.
     public static func parsed(_ raw: String) -> StreamResolution? {
-        if let value = StreamResolution(rawValue: raw) {
-            return value
-        }
-        if let match = allCases.first(where: { $0 != .custom && $0.displayValue == raw }) {
-            return match
-        }
+        if let value = StreamResolution(rawValue: raw) { return value }
+        if let match = allCases.first(where: { $0 != .custom && $0.displayValue == raw }) { return match }
         let parts = raw.split(separator: "x")
         guard parts.count == 2,
               let width = Int(parts[0]),
               let height = Int(parts[1]) else { return nil }
         return .custom
     }
-
     public var width: Int {
         switch self {
         case .r1280x720: 1280
@@ -47,17 +36,10 @@ public enum StreamResolution: String, Sendable, Codable, CaseIterable {
         case .custom: 2560
         }
     }
-
     /// Pixels a preset asks the decoder for. `custom` reports its maximum so it
     /// is only offered when the device budget covers anything it could request.
-    public var pixelCount: Int {
-        self == .custom ? Self.maximumPixelCount : width * height
-    }
-
-    public func fits(pixelBudget: Int) -> Bool {
-        pixelCount <= pixelBudget
-    }
-
+    public var pixelCount: Int { self == .custom ? Self.maximumPixelCount : width * height }
+    public func fits(pixelBudget: Int) -> Bool { pixelCount <= pixelBudget }
     public var height: Int {
         switch self {
         case .r1280x720: 720
@@ -69,18 +51,12 @@ public enum StreamResolution: String, Sendable, Codable, CaseIterable {
         case .custom: 1440
         }
     }
-
     public var label: String {
-        if self == .custom {
-            return "自定义"
-        }
+        if self == .custom { return "自定义" }
         return "\(width) × \(height)"
     }
-
     public static func isCustomDimensionsValid(width: Int, height: Int) -> Bool {
-        guard customWidthRange.contains(width), customHeightRange.contains(height) else {
-            return false
-        }
+        guard customWidthRange.contains(width), customHeightRange.contains(height) else { return false }
         return width * height <= maximumPixelCount
     }
 }
@@ -90,7 +66,6 @@ public enum StreamCodecPreference: String, Sendable, Codable, CaseIterable {
     case hevc
     case h264
     case av1
-
     public var label: String {
         switch self {
         case .auto: "自动"
@@ -104,14 +79,12 @@ public enum StreamCodecPreference: String, Sendable, Codable, CaseIterable {
 public enum StreamMouseTrackingMode: String, Sendable, Codable, CaseIterable {
     case relative
     case absolute
-
     public var label: String {
         switch self {
         case .relative: "相对"
         case .absolute: "绝对"
         }
     }
-
     public var explanation: String {
         switch self {
         case .relative: "转发鼠标的相对位移。适合射击与转视角。"
@@ -136,19 +109,14 @@ public struct StreamOptions: Sendable, Equatable, Codable {
     public var optimizeGameSettings: Bool
     public var audioLayout: StreamAudioLayout
     public var showPerformanceOverlay: Bool
-
     public static let defaultFrameRates = [30, 60, 90, 120]
-
     /// Non-uniform so the low end stays fine grained where bandwidth is tight,
     /// matching how Moonlight lays out its bitrate ladder.
     public static let bitrateLadderMbps: [Int] = [
         5, 8, 10, 12, 15, 18, 20, 25, 30, 35, 40, 50, 60, 70, 80, 100, 120, 150, 200
     ]
-
     public static let bitrateRangeMbps = 5...200
-
     public static let customBitrateKbpsRange = 1_000...500_000
-
     public init(
         resolution: StreamResolution = .r2560x1440,
         customWidth: Int = 2560,
@@ -177,35 +145,20 @@ public struct StreamOptions: Sendable, Equatable, Codable {
         self.customBitrateEnabled = customBitrateEnabled
         self.swapABXYButtons = swapABXYButtons
         self.playAudioOnPC = playAudioOnPC
-        self.mouseTrackingMode = mouseTrackingMode
-        self.optimizeGameSettings = optimizeGameSettings
-        self.audioLayout = audioLayout
-        self.showPerformanceOverlay = showPerformanceOverlay
+        self.mouseTrackingMode = mouseTrackingMode; self.optimizeGameSettings = optimizeGameSettings; self.audioLayout = audioLayout; self.showPerformanceOverlay = showPerformanceOverlay
     }
-
-    public var streamWidth: Int {
-        resolution == .custom ? customWidth : resolution.width
-    }
-
-    public var streamHeight: Int {
-        resolution == .custom ? customHeight : resolution.height
-    }
-
-    public var playsAudioLocally: Bool {
-        !playAudioOnPC
-    }
-
+    public var streamWidth: Int { resolution == .custom ? customWidth : resolution.width }
+    public var streamHeight: Int { resolution == .custom ? customHeight : resolution.height }
+    public var playsAudioLocally: Bool { !playAudioOnPC }
     private enum CodingKeys: String, CodingKey {
         case resolution, customWidth, customHeight, frameRate, bitrateKbps
         case codec, hdrEnabled, frameBuffer, customBitrateEnabled
         case swapABXYButtons, playAudioOnPC, mouseTrackingMode, optimizeGameSettings
         case audioLayout, showPerformanceOverlay
     }
-
     private enum LegacyCodingKeys: String, CodingKey {
         case framePacing
     }
-
     /// Older stored settings predate custom resolutions, so a missing pair
     /// decodes to the default size instead of failing the whole record.
     public init(from decoder: Decoder) throws {
@@ -226,19 +179,12 @@ public struct StreamOptions: Sendable, Equatable, Codable {
         customBitrateEnabled = try container.decodeIfPresent(Bool.self, forKey: .customBitrateEnabled) ?? false
         swapABXYButtons = try container.decodeIfPresent(Bool.self, forKey: .swapABXYButtons) ?? false
         playAudioOnPC = try container.decodeIfPresent(Bool.self, forKey: .playAudioOnPC) ?? false
-        mouseTrackingMode = try container.decodeIfPresent(
-            StreamMouseTrackingMode.self,
-            forKey: .mouseTrackingMode
-        ) ?? .relative
+        mouseTrackingMode = try container.decodeIfPresent(StreamMouseTrackingMode.self, forKey: .mouseTrackingMode) ?? .relative
         optimizeGameSettings = try container.decodeIfPresent(Bool.self, forKey: .optimizeGameSettings) ?? false
         audioLayout = (try? container.decodeIfPresent(StreamAudioLayout.self, forKey: .audioLayout))
             ?? .stereo
-        showPerformanceOverlay = try container.decodeIfPresent(
-            Bool.self,
-            forKey: .showPerformanceOverlay
-        ) ?? false
+        showPerformanceOverlay = try container.decodeIfPresent(Bool.self, forKey: .showPerformanceOverlay) ?? false
     }
-
     public var readableValue: String {
         var parts: [String] = []
         parts.append("resolution=\(streamWidth)x\(streamHeight)")
@@ -264,7 +210,6 @@ public enum StreamAudioLayout: String, Sendable, CaseIterable, Codable {
     case stereo
     case surround51
     case surround71
-
     public var channelCount: Int {
         switch self {
         case .stereo: 2
@@ -272,7 +217,6 @@ public enum StreamAudioLayout: String, Sendable, CaseIterable, Codable {
         case .surround71: 8
         }
     }
-
     public var label: String {
         switch self {
         case .stereo: "立体声"
@@ -280,7 +224,6 @@ public enum StreamAudioLayout: String, Sendable, CaseIterable, Codable {
         case .surround71: "7.1 环绕"
         }
     }
-
     public var readableValue: String { rawValue }
 }
 
@@ -294,17 +237,10 @@ public enum StreamCodecAvailability {
         MoonlightService.isAV1PlaybackSupported
             && VTIsHardwareDecodeSupported(kCMVideoCodecType_AV1)
     }
-
     /// HDR travels as HEVC Main10, so a device that cannot decode HEVC in
     /// hardware cannot show an HDR stream whatever the host offers.
-    public static var hdrOutputSupported: Bool {
-        VTIsHardwareDecodeSupported(kCMVideoCodecType_HEVC)
-    }
-
-    public static var hevcDecodeSupported: Bool {
-        VTIsHardwareDecodeSupported(kCMVideoCodecType_HEVC)
-    }
-
+    public static var hdrOutputSupported: Bool { VTIsHardwareDecodeSupported(kCMVideoCodecType_HEVC) }
+    public static var hevcDecodeSupported: Bool { VTIsHardwareDecodeSupported(kCMVideoCodecType_HEVC) }
     /// Above 1080p the stream needs a hardware decoder that can keep up; without
     /// one the choice is hidden instead of producing a session that stutters.
     public static var maximumStreamPixelCount: Int {
@@ -323,33 +259,25 @@ public struct StreamHostCapabilities: Sendable, Equatable {
     public var declaresHEVC: Bool
     public var declaresHDR: Bool
     public var declaresAV1: Bool
-
     public init(serverCodecModeSupport: UInt32) {
         declaresHEVC = serverCodecModeSupport & 0x01 != 0
         declaresHDR = serverCodecModeSupport & 0x02 != 0
         declaresAV1 = serverCodecModeSupport & 0x04 != 0
     }
-
-    public var hasAnyDeclaration: Bool {
-        declaresHEVC || declaresHDR || declaresAV1
-    }
+    public var hasAnyDeclaration: Bool { declaresHEVC || declaresHDR || declaresAV1 }
 }
 
 extension StreamOptions {
     /// The host ignores HDR on an H.264 stream, so a stored combination of the
     /// two would show HDR as enabled on a picture that never carries it.
     public mutating func resolveHDRSupport() {
-        if codec == .h264 {
-            hdrEnabled = false
-        }
+        if codec == .h264 { hdrEnabled = false }
     }
-
     public mutating func normalize() {
         resolveHDRSupport()
         clampBitrate()
         clampCustomDimensions()
     }
-
     public mutating func clampCustomDimensions() {
         customWidth = min(max(customWidth, StreamResolution.customWidthRange.lowerBound),
                           StreamResolution.customWidthRange.upperBound)
@@ -357,12 +285,8 @@ extension StreamOptions {
                            StreamResolution.customHeightRange.upperBound)
         let maximum = StreamResolution.maximumPixelCount
         guard customWidth * customHeight > maximum else { return }
-        customHeight = max(
-            StreamResolution.customHeightRange.lowerBound,
-            maximum / max(customWidth, 1)
-        )
+        customHeight = max(StreamResolution.customHeightRange.lowerBound, maximum / max(customWidth, 1))
     }
-
     public mutating func clampBitrate() {
         guard customBitrateEnabled == false else {
             bitrateKbps = min(max(bitrateKbps, Self.customBitrateKbpsRange.lowerBound),
@@ -371,7 +295,6 @@ extension StreamOptions {
         }
         bitrateKbps = Self.nearestLadderMbps(bitrateKbps) * 1000
     }
-
     /// Moonlight's own suggestion, so the wearer does not have to guess which
     /// bitrate belongs to a resolution and frame rate.
     public func suggestedBitrateKbps() -> Int {
@@ -379,7 +302,6 @@ extension StreamOptions {
         let resolutionFactor = Self.resolutionFactor(pixels: streamWidth * streamHeight)
         return min(Int((resolutionFactor * frameRateFactor).rounded()) * 1000, 200_000)
     }
-
     private static func resolutionFactor(pixels: Int) -> Double {
         let table: [(pixels: Int, factor: Double)] = [
             (640 * 360, 1),
@@ -390,9 +312,7 @@ extension StreamOptions {
             (3840 * 2160, 40)
         ]
         guard let first = table.first else { return 10 }
-        if pixels <= first.pixels {
-            return first.factor
-        }
+        if pixels <= first.pixels { return first.factor }
         for index in 1..<table.count where pixels < table[index].pixels {
             let low = table[index - 1]
             let high = table[index]
@@ -401,7 +321,6 @@ extension StreamOptions {
         }
         return table[table.count - 1].factor
     }
-
     /// Snaps a bitrate onto the ladder entry a slider can actually reach.
     public static func nearestLadderMbps(_ kbps: Int) -> Int {
         let target = Double(kbps) / 1000
@@ -413,27 +332,18 @@ extension StreamOptions {
 public final class StreamSettingsStore: @unchecked Sendable {
     private let defaults: UserDefaults
     private let key = "enchron.streaming.settings"
-
-    public init(defaults: UserDefaults = .standard) {
-        self.defaults = defaults
-    }
-
+    public init(defaults: UserDefaults = .standard) { self.defaults = defaults }
     public func load() -> StreamOptions {
         guard
             let data = defaults.data(forKey: key),
             var options = try? JSONDecoder().decode(StreamOptions.self, from: data)
-        else {
-            return StreamOptions()
-        }
+        else { return StreamOptions() }
         options.normalize()
         save(options)
         return options
     }
-
     public func save(_ options: StreamOptions) {
-        guard let data = try? JSONEncoder().encode(options) else {
-            return
-        }
+        guard let data = try? JSONEncoder().encode(options) else { return }
         defaults.set(data, forKey: key)
     }
 }

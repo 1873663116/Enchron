@@ -6,7 +6,6 @@ public enum StreamSessionState: Sendable, Equatable {
     case interrupted(reason: String)
     case stopping
     case ended(reason: String)
-
     public var readableValue: String {
         switch self {
         case .connecting(let stage): "connecting(stage=\(stage))"
@@ -25,7 +24,6 @@ public enum StreamSessionActivity: String, Sendable, Equatable {
     case requestingKeyframe
     case buffering
     case streaming
-
     public var title: String {
         switch self {
         case .connecting: "Connecting"
@@ -36,17 +34,13 @@ public enum StreamSessionActivity: String, Sendable, Equatable {
         case .streaming: "Streaming"
         }
     }
-
-    public var showsLoading: Bool {
-        self != .streaming
-    }
+    public var showsLoading: Bool { self != .streaming }
 }
 
 public enum StreamVideoCodec: String, Sendable, Equatable {
     case h264
     case hevc
     case av1
-
     public var displayName: String {
         switch self {
         case .h264: "H.264"
@@ -64,25 +58,9 @@ public struct NegotiatedStreamConfiguration: Sendable, Equatable {
     public var codec: StreamVideoCodec
     public var hostHdrActive: Bool
     public var audioChannels: Int
-
-    public init(
-        width: Int,
-        height: Int,
-        frameRate: Int,
-        bitrateKbps: Int,
-        codec: StreamVideoCodec,
-        hostHdrActive: Bool,
-        audioChannels: Int
-    ) {
-        self.width = width
-        self.height = height
-        self.frameRate = frameRate
-        self.bitrateKbps = bitrateKbps
-        self.codec = codec
-        self.hostHdrActive = hostHdrActive
-        self.audioChannels = audioChannels
+    public init(width: Int, height: Int, frameRate: Int, bitrateKbps: Int, codec: StreamVideoCodec, hostHdrActive: Bool, audioChannels: Int) {
+        self.width = width; self.height = height; self.frameRate = frameRate; self.bitrateKbps = bitrateKbps; self.codec = codec; self.hostHdrActive = hostHdrActive; self.audioChannels = audioChannels
     }
-
     public var readableValue: String {
         "\(width)x\(height)@\(frameRate);bitrate=\(bitrateKbps);codec=\(codec.rawValue);hdr=\(hostHdrActive)"
     }
@@ -159,30 +137,15 @@ public struct StreamFailure: LocalizedError, Sendable, Equatable {
     public var message: String
     public var recovery: StreamRecoveryAction
     public var upstreamDetail: String?
-
-    public init(
-        stage: StreamFailureStage,
-        kind: StreamFailureKind,
-        message: String,
-        recovery: StreamRecoveryAction,
-        upstreamDetail: String? = nil
-    ) {
-        self.stage = stage
-        self.kind = kind
-        self.message = message
-        self.recovery = recovery
-        self.upstreamDetail = upstreamDetail
+    public init(stage: StreamFailureStage, kind: StreamFailureKind, message: String, recovery: StreamRecoveryAction, upstreamDetail: String? = nil) {
+        self.stage = stage; self.kind = kind; self.message = message; self.recovery = recovery; self.upstreamDetail = upstreamDetail
     }
-
     public var readableValue: String {
         "stage=\(stage.rawValue);kind=\(kind.rawValue);recovery=\(recovery.rawValue);message=\(message)"
     }
-
     public var errorDescription: String? {
         var description = "\(message)（\(stage.rawValue)/\(kind.rawValue)）"
-        if let upstreamDetail {
-            description += " [\(upstreamDetail)]"
-        }
+        if let upstreamDetail { description += " [\(upstreamDetail)]" }
         return description
     }
 }
@@ -195,9 +158,7 @@ public struct StreamInputDiagnostics: Sendable, Equatable {
     public var hardwareMouse = false
     public var pressedKeyCount: Int = 0
     public var pressedButtonCount: Int = 0
-
     public init() {}
-
     public var readableValue: String {
         var parts: [String] = []
         parts.append("mouse=\(mouseEventsSent)")
@@ -231,27 +192,19 @@ public struct StreamDiagnostics: Sendable, Equatable {
     public var audioFramesEnqueued: Int64 = 0
     public var audioFramesDropped: Int64 = 0
     public var connectionQuality: Int32 = 0
-
     public init() {}
-
     public var readableSummary: String {
         var parts: [String] = []
         parts.append("quality=\(connectionQuality)")
         parts.append("packets=\(packetsReceived)")
         parts.append("presented=\(framesPresented)")
-        if let framesDecoded {
-            parts.append("decoded=\(framesDecoded)")
-        }
-        if let lastPresentedTimestampMs {
-            parts.append("lastPresented=\(lastPresentedTimestampMs)")
-        }
+        if let framesDecoded { parts.append("decoded=\(framesDecoded)") }
+        if let lastPresentedTimestampMs { parts.append("lastPresented=\(lastPresentedTimestampMs)") }
         parts.append("dropped=\(networkDroppedFrames)")
         parts.append("decodeRecoveries=\(decodeRecoveries)")
         parts.append("idrRequests=\(idrRequests)")
         parts.append("queue=\(queueDepth)")
-        if let estimatedRttMs {
-            parts.append("netRttMs=\(estimatedRttMs)")
-        }
+        if let estimatedRttMs { parts.append("netRttMs=\(estimatedRttMs)") }
         parts.append("hostAudio=\(hostAudioPlaying)")
         parts.append("clientAudio=\(clientAudioOutput)")
         if framesPresented > 0 || audioFramesReceived > 0 {
@@ -266,11 +219,7 @@ public struct StreamDiagnostics: Sendable, Equatable {
 public struct StreamAdjustmentNotice: Sendable, Equatable {
     public var summary: String
     public var detail: String
-
-    public init(summary: String, detail: String) {
-        self.summary = summary
-        self.detail = detail
-    }
+    public init(summary: String, detail: String) { self.summary = summary; self.detail = detail }
 }
 
 public struct SessionSnapshot: Sendable, Identifiable {
@@ -288,7 +237,6 @@ public struct SessionSnapshot: Sendable, Identifiable {
     public var failure: StreamFailure?
     public var adjustments: [StreamAdjustmentNotice]
     public var hdrModeReported: Bool
-
     public init(
         id: SessionID,
         hostID: HostID,
@@ -313,14 +261,8 @@ public struct SessionSnapshot: Sendable, Identifiable {
         self.state = state
         self.activity = activity
         self.requested = requested
-        self.negotiated = negotiated
-        self.input = input
-        self.diagnostics = diagnostics
-        self.failure = failure
-        self.adjustments = adjustments
-        self.hdrModeReported = hdrModeReported
+        self.negotiated = negotiated; self.input = input; self.diagnostics = diagnostics; self.failure = failure; self.adjustments = adjustments; self.hdrModeReported = hdrModeReported
     }
-
     public var readableValue: String {
         var parts: [String] = []
         parts.append("session=\(state.readableValue)")
@@ -330,14 +272,10 @@ public struct SessionSnapshot: Sendable, Identifiable {
         parts.append("requested=\(requested.readableValue)")
         if let negotiated {
             parts.append("negotiated=\(negotiated.readableValue)")
-        } else {
-            parts.append("negotiated=unavailable")
-        }
+        } else { parts.append("negotiated=unavailable") }
         parts.append(diagnostics.readableSummary)
         parts.append("input:\(input.readableValue)")
-        if let failure {
-            parts.append("failure=\(failure.readableValue)")
-        }
+        if let failure { parts.append("failure=\(failure.readableValue)") }
         parts.append("adjustments=\(adjustments.count)")
         return parts.joined(separator: ";")
     }

@@ -10,32 +10,22 @@ public struct StreamingHomeView: View {
     @State private var pendingRemovalHostID: HostID?
     @State private var isSidebarVisible = true
     @State private var pendingSwitchHostID: HostID?
-
     public init() {}
-
     private var launchFailure: (hostID: HostID, failure: StreamFailure)? {
         for host in model.hosts {
-            guard let failure = model.failure(for: host.id), failure.stage == .launch else {
-                continue
-            }
+            guard let failure = model.failure(for: host.id), failure.stage == .launch else { continue }
             return (host.id, failure)
         }
         return nil
     }
-
     private func dismissLaunchFailure() {
         guard let launchFailure else { return }
         model.clearFailure(hostID: launchFailure.hostID)
     }
-
     public var body: some View {
-        SidebarSplitLayout(
-            sidebarIsVisible: model.emptyStateVisible == false && isSidebarVisible
-        ) {
+        SidebarSplitLayout(sidebarIsVisible: model.emptyStateVisible == false && isSidebarVisible) {
             sidebar
-        } content: {
-            contentColumn
-        }
+        } content: { contentColumn }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .accessibilityElement(children: .contain)
         .alert(
@@ -58,12 +48,7 @@ public struct StreamingHomeView: View {
                             model.recordFailure(failure, hostID: item.hostID)
                         } catch {
                             model.recordFailure(
-                                StreamFailure(
-                                    stage: .launch,
-                                    kind: .unknown,
-                                    message: "重试启动失败",
-                                    recovery: .retry
-                                ),
+                                StreamFailure(stage: .launch, kind: .unknown, message: "重试启动失败", recovery: .retry),
                                 hostID: item.hostID
                             )
                         }
@@ -79,13 +64,9 @@ public struct StreamingHomeView: View {
         .onAppear { model.startHomePresence() }
         .onDisappear { model.stopHomePresence() }
         .task {
-            if model.selectedHostID == nil, let firstHostID = model.hosts.first?.id {
-                model.selectHost(firstHostID)
-            }
+            if model.selectedHostID == nil, let firstHostID = model.hosts.first?.id { model.selectHost(firstHostID) }
         }
-        .sheet(isPresented: $isAddingHost) {
-            StreamAddHostView()
-        }
+        .sheet(isPresented: $isAddingHost) { StreamAddHostView() }
         .confirmationDialog(
             "结束正在运行的应用？",
             isPresented: Binding(
@@ -98,16 +79,13 @@ public struct StreamingHomeView: View {
         ) { hostID in
             Button("结束并启动", role: .destructive) {
                 pendingSwitchHostID = nil
-                if let host = model.hosts.first(where: { $0.id == hostID }) {
-                    performReplaceOccupyingApplication(host)
-                }
+                if let host = model.hosts.first(where: { $0.id == hostID }) { performReplaceOccupyingApplication(host) }
             }
             Button("取消", role: .cancel) { pendingSwitchHostID = nil }
         } message: { hostID in
             Text("将结束主机上正在运行的「\(occupyingApplicationName(hostID))」，该会话会被中断。")
         }
     }
-
     @ViewBuilder
     private var contentColumn: some View {
         if model.emptyStateVisible {
@@ -115,9 +93,7 @@ public struct StreamingHomeView: View {
         } else if let host = model.selectedHost {
             if host.pairing.isPaired {
                 hostDetail(host)
-            } else {
-                StreamPairingView(hostID: host.id)
-            }
+            } else { StreamPairingView(hostID: host.id) }
         } else {
             Text("从左侧选择主机")
                 .font(DesignTokens.Typography.metadata)
@@ -125,7 +101,6 @@ public struct StreamingHomeView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
     }
-
     private var emptyState: some View {
         VStack(spacing: DesignTokens.Spacing.lg) {
             Spacer(minLength: 0)
@@ -152,7 +127,6 @@ public struct StreamingHomeView: View {
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("Stream-EmptyState")
     }
-
     private var sidebar: some View {
         StreamHostSidebar(
             hosts: model.hosts,
@@ -165,14 +139,10 @@ public struct StreamingHomeView: View {
             }
         )
     }
-
     private func hostDetail(_ host: HostSnapshot) -> some View {
         VStack(alignment: .leading, spacing: DesignTokens.Spacing.xxl) {
             HStack(spacing: DesignTokens.Spacing.lg) {
-                SidebarToggleButton(
-                    isVisible: $isSidebarVisible,
-                    accessibilityIdentifier: "Stream-Sidebar-Toggle"
-                )
+                SidebarToggleButton(isVisible: $isSidebarVisible, accessibilityIdentifier: "Stream-Sidebar-Toggle")
                 Text(host.name)
                     .font(DesignTokens.Typography.title)
                     .lineLimit(1)
@@ -189,9 +159,7 @@ public struct StreamingHomeView: View {
                     )
                 }
             }
-
             failureLine(host)
-
             StreamAppGridView(
                 state: host.applications,
                 artworkURL: { appID in
@@ -206,31 +174,18 @@ public struct StreamingHomeView: View {
                 }
             )
             .task(id: host.applications) {
-                StreamSessionProbes.record(
-                    "home grid task host=\(host.id.rawValue) state=\(String(describing: host.applications))",
-                    retention: .evidence
-                )
-                for application in host.applications.applications ?? [] {
-                    _ = await model.artworkFileURL(hostID: host.id, appID: application.id)
-                }
+                StreamSessionProbes.record("home grid task host=\(host.id.rawValue) state=\(String(describing: host.applications))", retention: .evidence)
+                for application in host.applications.applications ?? [] { _ = await model.artworkFileURL(hostID: host.id, appID: application.id) }
             }
             .onChange(of: host.applications) { _, next in
-                StreamSessionProbes.record(
-                    "home grid changed host=\(host.id.rawValue) state=\(String(describing: next))",
-                    retention: .evidence
-                )
+                StreamSessionProbes.record("home grid changed host=\(host.id.rawValue) state=\(String(describing: next))", retention: .evidence)
             }
         }
         .padding(DesignTokens.Spacing.xl)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("Stream-HostDetail")
-        .enchronDestructiveConfirmation(
-            "移除主机？",
-            message: "移除后可以重新添加该主机。主机上正在运行的游戏不会退出。",
-            confirmTitle: "移除",
-            isPresented: $isConfirmingRemoval
-        ) {
+        .enchronDestructiveConfirmation("移除主机？", message: "移除后可以重新添加该主机。主机上正在运行的游戏不会退出。", confirmTitle: "移除", isPresented: $isConfirmingRemoval) {
             if let pendingRemovalHostID,
                let target = model.hosts.first(where: { $0.id == pendingRemovalHostID }) {
                 forget(target)
@@ -238,7 +193,6 @@ public struct StreamingHomeView: View {
             pendingRemovalHostID = nil
         }
     }
-
     @ViewBuilder
     private func failureLine(_ host: HostSnapshot) -> some View {
         Group {
@@ -253,14 +207,11 @@ public struct StreamingHomeView: View {
                         .font(DesignTokens.Typography.metadata)
                         .foregroundStyle(DesignTokens.Surface.supportingText)
                         .accessibilityIdentifier("Stream-HostDetail-help")
-                    if failure.kind == .hostBusy {
-                        hostBusyActions(host)
-                    }
+                    if failure.kind == .hostBusy { hostBusyActions(host) }
                 }
             }
         }
     }
-
     @ViewBuilder
     private func hostBusyActions(_ host: HostSnapshot) -> some View {
         HStack(spacing: DesignTokens.Spacing.sm) {
@@ -284,7 +235,6 @@ public struct StreamingHomeView: View {
             }
         }
     }
-
     private func resumeRunningApplication(_ host: HostSnapshot) {
         Task {
             do {
@@ -293,35 +243,19 @@ public struct StreamingHomeView: View {
                 model.recordFailure(failure, hostID: host.id)
             } catch {
                 model.recordFailure(
-                    StreamFailure(
-                        stage: .launch,
-                        kind: .unknown,
-                        message: "恢复运行中的应用失败",
-                        recovery: .retry
-                    ),
+                    StreamFailure(stage: .launch, kind: .unknown, message: "恢复运行中的应用失败", recovery: .retry),
                     hostID: host.id
                 )
             }
         }
     }
-
     private func occupyingApplicationName(_ hostID: HostID) -> String {
-        guard let host = model.hosts.first(where: { $0.id == hostID }) else {
-            return String(localized: "未知应用")
-        }
-        guard let running = host.remoteSession?.currentGame, !running.isEmpty, running != "0" else {
-            return host.name
-        }
-        if let match = host.applications.applications?.first(where: { $0.id.rawValue == running }) {
-            return match.name
-        }
+        guard let host = model.hosts.first(where: { $0.id == hostID }) else { return String(localized: "未知应用") }
+        guard let running = host.remoteSession?.currentGame, !running.isEmpty, running != "0" else { return host.name }
+        if let match = host.applications.applications?.first(where: { $0.id.rawValue == running }) { return match.name }
         return running
     }
-
-    private func replaceOccupyingApplication(_ host: HostSnapshot) {
-        pendingSwitchHostID = host.id
-    }
-
+    private func replaceOccupyingApplication(_ host: HostSnapshot) { pendingSwitchHostID = host.id }
     private func performReplaceOccupyingApplication(_ host: HostSnapshot) {
         Task {
             do {
@@ -330,18 +264,12 @@ public struct StreamingHomeView: View {
                 model.recordFailure(failure, hostID: host.id)
             } catch {
                 model.recordFailure(
-                    StreamFailure(
-                        stage: .launch,
-                        kind: .unknown,
-                        message: "结束占用后启动失败",
-                        recovery: .retry
-                    ),
+                    StreamFailure(stage: .launch, kind: .unknown, message: "结束占用后启动失败", recovery: .retry),
                     hostID: host.id
                 )
             }
         }
     }
-
     private func forget(_ host: HostSnapshot) {
         do {
             try model.forgetHost(host.id)
@@ -349,55 +277,29 @@ public struct StreamingHomeView: View {
             model.recordFailure(failure, hostID: host.id)
         } catch {
             model.recordFailure(
-                StreamFailure(
-                    stage: .teardown,
-                    kind: .unknown,
-                    message: "移除主机失败",
-                    recovery: .none
-                ),
+                StreamFailure(stage: .teardown, kind: .unknown, message: "移除主机失败", recovery: .none),
                 hostID: host.id
             )
         }
     }
-
     private func launch(_ host: HostSnapshot, _ application: HostApplication) {
         model.clearFailure(hostID: host.id)
         guard playbackRuntime.currentLaunchRequest == nil else {
             model.recordFailure(
-                StreamFailure(
-                    stage: .launch,
-                    kind: .unknown,
-                    message: "播放窗口正在播放媒体文件，先结束播放再开始串流",
-                    recovery: .retry
-                ),
+                StreamFailure(stage: .launch, kind: .unknown, message: "播放窗口正在播放媒体文件，先结束播放再开始串流", recovery: .retry),
                 hostID: host.id
             )
             return
         }
         Task {
             do {
-                try await model.launch(
-                    hostID: host.id,
-                    appID: application.id,
-                    appName: application.name
-                )
+                try await model.launch(hostID: host.id, appID: application.id, appName: application.name)
             } catch let failure as StreamFailure {
                 model.recordFailure(failure, hostID: host.id)
-                if failure.kind == .hostBusy {
-                    model.rememberBlockedApplication(
-                        hostID: host.id,
-                        appID: application.id,
-                        appName: application.name
-                    )
-                }
+                if failure.kind == .hostBusy { model.rememberBlockedApplication(hostID: host.id, appID: application.id, appName: application.name) }
             } catch {
                 model.recordFailure(
-                    StreamFailure(
-                        stage: .launch,
-                        kind: .unknown,
-                        message: "启动串流失败",
-                        recovery: .retry
-                    ),
+                    StreamFailure(stage: .launch, kind: .unknown, message: "启动串流失败", recovery: .retry),
                     hostID: host.id
                 )
             }
@@ -412,7 +314,6 @@ private struct StreamHostSidebar: View {
     let onSelect: (HostSnapshot) -> Void
     let onRemove: (HostSnapshot) -> Void
     @State private var expandedHostID: HostID?
-
     var body: some View {
         VStack(alignment: .leading, spacing: DesignTokens.Spacing.lg) {
             VStack(alignment: .leading, spacing: DesignTokens.SourceSidebar.headerContentGap) {
@@ -422,15 +323,9 @@ private struct StreamHostSidebar: View {
                         .foregroundStyle(.secondary)
                         .textCase(.uppercase)
                     Spacer(minLength: 0)
-                    CircleIconButton(
-                        systemName: "plus",
-                        accessibilityLabel: String(localized: "添加主机"),
-                        action: onAdd,
-                        accessibilityIdentifier: "Stream-HostSidebar-addButton"
-                    )
+                    CircleIconButton(systemName: "plus", accessibilityLabel: String(localized: "添加主机"), action: onAdd, accessibilityIdentifier: "Stream-HostSidebar-addButton")
                 }
                 .padding(.horizontal, DesignTokens.SourceSidebar.contentPaddingH)
-
                 VStack(spacing: DesignTokens.SourceSidebar.rowSpacing) {
                     ForEach(hosts) { host in
                         row(host)
@@ -438,7 +333,6 @@ private struct StreamHostSidebar: View {
                 }
                 .padding(.horizontal, DesignTokens.SourceSidebar.listPaddingH)
             }
-
             Spacer(minLength: 0)
         }
         .padding(.vertical, DesignTokens.SourceSidebar.contentPaddingV)
@@ -448,7 +342,6 @@ private struct StreamHostSidebar: View {
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("Stream-HostSidebar")
     }
-
     private func row(_ host: HostSnapshot) -> some View {
         EditableSourceSidebarRow(
             icon: "desktopcomputer",
@@ -481,7 +374,6 @@ private struct StreamHostSidebar: View {
         .accessibilityAddTraits(host.id == selectedHostID ? .isSelected : [])
         .accessibilityIdentifier("Stream-HostRow-\(host.name)")
     }
-
     private func color(for light: HostStatusLight) -> Color {
         switch light {
         case .green: .green

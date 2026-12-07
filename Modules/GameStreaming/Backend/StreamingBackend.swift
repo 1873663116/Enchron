@@ -5,22 +5,15 @@ public struct DiscoveredHost: Sendable, Equatable {
     public var instanceName: String
     public var address: HostAddress
     public var mac: String?
-
     public init(instanceName: String, address: HostAddress, mac: String? = nil) {
-        self.instanceName = instanceName
-        self.address = address
-        self.mac = mac
+        self.instanceName = instanceName; self.address = address; self.mac = mac
     }
 }
 
 public struct BackendCredentials: Sendable {
     public var address: HostAddress
     public var serverCert: Data?
-
-    public init(address: HostAddress, serverCert: Data? = nil) {
-        self.address = address
-        self.serverCert = serverCert
-    }
+    public init(address: HostAddress, serverCert: Data? = nil) { self.address = address; self.serverCert = serverCert }
 }
 
 public struct BackendServerInfo: Sendable {
@@ -35,7 +28,6 @@ public struct BackendServerInfo: Sendable {
     public var currentGame: String?
     public var localAddress: String?
     public var externalAddress: String?
-
     public init(
         name: String,
         uniqueID: String,
@@ -55,11 +47,7 @@ public struct BackendServerInfo: Sendable {
         self.httpsPort = httpsPort
         self.appVersion = appVersion
         self.gfeVersion = gfeVersion
-        self.serverCodecModeSupport = serverCodecModeSupport
-        self.state = state
-        self.currentGame = currentGame
-        self.localAddress = localAddress
-        self.externalAddress = externalAddress
+        self.serverCodecModeSupport = serverCodecModeSupport; self.state = state; self.currentGame = currentGame; self.localAddress = localAddress; self.externalAddress = externalAddress
     }
 }
 
@@ -80,12 +68,8 @@ public struct BackendSessionRequest: Sendable {
     public var appID: AppID
     public var appName: String
     public var options: StreamOptions
-
     public init(credentials: BackendCredentials, appID: AppID, appName: String, options: StreamOptions) {
-        self.credentials = credentials
-        self.appID = appID
-        self.appName = appName
-        self.options = options
+        self.credentials = credentials; self.appID = appID; self.appName = appName; self.options = options
     }
 }
 
@@ -113,12 +97,8 @@ public struct BackendAudioFrame: Sendable {
     public var channels: UInt32
     public var sampleRate: UInt32
     public var frameCount: UInt32
-
     public init(pcm: Data, channels: UInt32, sampleRate: UInt32, frameCount: UInt32) {
-        self.pcm = pcm
-        self.channels = channels
-        self.sampleRate = sampleRate
-        self.frameCount = frameCount
+        self.pcm = pcm; self.channels = channels; self.sampleRate = sampleRate; self.frameCount = frameCount
     }
 }
 
@@ -138,7 +118,6 @@ public struct BackendVideoStats: Sendable {
     public var framesWithHostProcessingLatency: Int
     public var averageHostProcessingLatencyMs: Double?
     public var measuredIntervalSeconds: Double
-
     public init(
         receivedFrames: Int,
         networkDroppedFrames: Int,
@@ -169,8 +148,7 @@ public struct BackendVideoStats: Sendable {
         self.pendingMax = pendingMax
         self.decoderQos = decoderQos
         self.framesWithHostProcessingLatency = framesWithHostProcessingLatency
-        self.averageHostProcessingLatencyMs = averageHostProcessingLatencyMs
-        self.measuredIntervalSeconds = measuredIntervalSeconds
+        self.averageHostProcessingLatencyMs = averageHostProcessingLatencyMs; self.measuredIntervalSeconds = measuredIntervalSeconds
     }
 }
 
@@ -179,50 +157,25 @@ public protocol BackendSession: AnyObject, Sendable {
     var audioFrameHandler: (@Sendable (BackendAudioFrame) -> Void)? { get set }
     var eventHandler: (@Sendable (BackendSessionEvent) -> Void)? { get set }
     var controllerFeedbackHandler: (@Sendable (StreamControllerFeedback) -> Void)? { get set }
-
     var streamWidth: Int { get }
     var streamHeight: Int { get }
     var streamFrameRate: Int { get }
-
     func start()
     func stop()
-
     func sendMousePosition(normalizedX: Float, normalizedY: Float)
     func sendMouseMove(dx: Int32, dy: Int32)
     func sendMouseButton(code: Int32, down: Bool)
     func sendScroll(amount: Int32)
     func sendHighResScroll(vertical: Int16, horizontal: Int16)
-    func sendControllerTouch(
-        controllerNumber: UInt8,
-        eventType: UInt8,
-        pointerId: UInt32,
-        x: Float,
-        y: Float,
-        pressure: Float
-    )
+    func sendControllerTouch(controllerNumber: UInt8, eventType: UInt8, pointerId: UInt32, x: Float, y: Float, pressure: Float)
     func sendKey(hidUsage: UInt32, down: Bool, modifierFlags: UInt32)
-    func sendControllerState(
-        buttonFlags: Int32,
-        leftTrigger: UInt8,
-        rightTrigger: UInt8,
-        leftStickX: Int16,
-        leftStickY: Int16,
-        rightStickX: Int16,
-        rightStickY: Int16
-    )
+    func sendControllerState(buttonFlags: Int32, leftTrigger: UInt8, rightTrigger: UInt8, leftStickX: Int16, leftStickY: Int16, rightStickX: Int16, rightStickY: Int16)
     func sendControllerArrival(_ arrival: StreamControllerArrival)
     func sendControllerRemoval(controllerNumber: UInt8)
-    func sendControllerMotion(
-        controllerNumber: UInt8,
-        motionType: UInt8,
-        x: Float,
-        y: Float,
-        z: Float
-    )
+    func sendControllerMotion(controllerNumber: UInt8, motionType: UInt8, x: Float, y: Float, z: Float)
     func sendControllerBattery(controllerNumber: UInt8, state: UInt8, percentage: UInt8)
     func releaseAllInput()
     func requestIdrFrame()
-
     func estimatedRTT() -> (milliseconds: UInt32, variance: UInt32)?
     func videoStats() -> BackendVideoStats?
     func audioPendingPeakMs() -> Int
