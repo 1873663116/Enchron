@@ -94,12 +94,15 @@ extension SampleBufferPlaybackSession {
         startsProvider: Bool = true,
         overlappingDemuxSeekTarget: Double? = nil
     ) async throws -> VideoAttachmentResult {
-        let epochBefore = demuxSession?.currentEpoch()
+        var epochBefore = overlappingDemuxSeekTarget == nil ? demuxSession?.currentEpoch() : nil
         let reset = try await resetVideoLane(
             removingDisplayedImage: removingDisplayedImage,
             reason: reason,
             overlappingDemuxSeekTarget: overlappingDemuxSeekTarget
         )
+        if overlappingDemuxSeekTarget != nil {
+            epochBefore = demuxSession?.currentEpoch()
+        }
         let reopenStarted = ContinuousClock.now
         try await provider.prepare(
             url: url,

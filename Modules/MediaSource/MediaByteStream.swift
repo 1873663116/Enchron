@@ -356,16 +356,31 @@ private final class ContainerIndexSession: @unchecked Sendable {
     private var authoritativeContentLength: Int64?
     private var recordsReads = true
 
+    private static let boundedFileThresholdBytes: Int64 = 2 * 1_024 * 1_024
+    private static let boundedWindowBytes: Int64 = 512 * 1_024
+
+    private static func isContainerIndexRange(
+        offset: Int64,
+        byteCount: Int64,
+        contentLength: Int64?
+    ) -> Bool {
+        guard let contentLength, contentLength > boundedFileThresholdBytes else { return true }
+        let end = offset + byteCount
+        return offset < boundedWindowBytes || end > contentLength - boundedWindowBytes
+    }
+
     init(directoryURL: URL, queue: DispatchQueue) {
         self.directoryURL = directoryURL
         self.queue = queue
         let urls = (try? FileManager.default.contentsOfDirectory(at: directoryURL, includingPropertiesForKeys: nil)) ?? []
+        let length = try? Int64(String(contentsOf: directoryURL.appending(path: "length.txt"), encoding: .utf8))
+        authoritativeContentLength = length
         storedRanges = urls.compactMap { url in
             guard url.lastPathComponent != "length.txt",
-                  let parsed = ContainerIndexCache.parseRangeFilename(url.deletingPathExtension().lastPathComponent) else { return nil }
+                  let parsed = ContainerIndexCache.parseRangeFilename(url.deletingPathExtension().lastPathComponent),
+                  Self.isContainerIndexRange(offset: parsed.offset, byteCount: parsed.length, contentLength: length) else { return nil }
             return StoredRange(range: parsed.offset..<(parsed.offset + parsed.length), url: url)
         }
-        authoritativeContentLength = try? Int64(String(contentsOf: directoryURL.appending(path: "length.txt"), encoding: .utf8))
     }
 
     func data(in range: Range<Int64>) -> (data: Data, contentLength: Int64?)? {
@@ -383,8 +398,16 @@ private final class ContainerIndexSession: @unchecked Sendable {
     func record(_ data: Data, at offset: Int64, contentLength: Int64?) -> Bool {
         lock.withLock {
             guard recordsReads, !data.isEmpty else { return false }
-            pending[offset] = data
+            let effectiveLength = contentLength ?? authoritativeContentLength
             if let contentLength { authoritativeContentLength = contentLength }
+            guard Self.isContainerIndexRange(
+                offset: offset,
+                byteCount: Int64(data.count),
+                contentLength: effectiveLength
+            ) else {
+                return false
+            }
+            pending[offset] = data
             return true
         }
     }

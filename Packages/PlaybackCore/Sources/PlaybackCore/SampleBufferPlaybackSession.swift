@@ -371,6 +371,7 @@ public final class SampleBufferPlaybackSession: @unchecked Sendable {
     }
     var didRecordFormat = false
     var timelineStartRate: Float = 1
+    var wantsPlaybackStartOnReady: Bool { deliveryQueue.sync { timelineStartRate > 0 } }
     public private(set) var preferredPlaybackRate: Float = 1
     var sourceURL: URL?
     var sourceAsset: PlaybackAsset?

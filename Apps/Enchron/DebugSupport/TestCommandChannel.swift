@@ -765,7 +765,7 @@ final class TestCommandChannel {
         case "probeStatus":
             return probeStatus(request)
         case "armTransitionTrace":
-            return try armTransitionTrace(request)
+            return try await armTransitionTrace(request)
         case "disarmTransitionTrace":
             let requestedGeneration = request.args["generation"].flatMap(UInt64.init) ?? playbackSwitchStateRing.snapshot().generation
             let disarmed = playbackSwitchStateRing.disarm(generation: requestedGeneration)
@@ -1312,7 +1312,7 @@ final class TestCommandChannel {
         )
     }
 
-    private func armTransitionTrace(_ request: Request) throws -> Response {
+    private func armTransitionTrace(_ request: Request) async throws -> Response {
         guard let logicalSessionID = playbackRuntime.activeSessionID else {
             throw CommandError(message: "armTransitionTrace requires active playback.")
         }
@@ -1321,6 +1321,12 @@ final class TestCommandChannel {
                 throw CommandError(message: "armTransitionTrace received an unsupported fault.")
             }
             return fault
+        }
+        if settlementFault != nil, playbackSession.presentationTransition != nil {
+            let deadline = Date().addingTimeInterval(5)
+            while playbackSession.presentationTransition != nil, Date() < deadline {
+                try? await Task.sleep(for: .milliseconds(20))
+            }
         }
         let generation = playbackSwitchStateRing.arm(
             context: PlaybackSwitchTraceContext(

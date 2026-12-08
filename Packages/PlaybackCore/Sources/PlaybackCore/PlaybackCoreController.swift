@@ -514,7 +514,11 @@ public final class PlaybackCoreController {
             throw PlaybackControlError.seekSuperseded(time.seconds.isFinite ? time.seconds : 0)
         }
         guard activeSession === session else { throw PlaybackControlError.noActiveMediaSession }
-        let paused = behavior.resolvesStartsPaused(for: status)
+        let paused: Bool = if behavior == .preserveCurrentPauseState, status == .ready {
+            !session.wantsPlaybackStartOnReady
+        } else {
+            behavior.resolvesStartsPaused(for: status)
+        }
         let task = Task {
             try await session.seek(
                 to: time,

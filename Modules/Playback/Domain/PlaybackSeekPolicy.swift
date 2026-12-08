@@ -29,9 +29,9 @@ public enum PlaybackSeekPolicy {
             return .pause
         case .progressBar, .skip:
             switch lifecycle {
-            case .playing, .paused:
+            case .playing, .paused, .ready:
                 return .preserveCurrentPlaybackIntent
-            case .ended, .ready, .idle, .loading, .failed:
+            case .ended, .idle, .loading, .failed:
                 return .pause
             }
         }

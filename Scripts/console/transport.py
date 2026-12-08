@@ -353,10 +353,27 @@ def _close_runner_tcp_client(device: str) -> None:
 
 
 def stage_identity(device: str, bundle_id: str, source: Path) -> dict[str, Any] | None:
-    container = simulator_container(device, bundle_id)
-    if container is None or not source.is_file():
+    if not source.is_file():
         return None
     data = source.read_bytes()
+    if not is_simulator(device):
+        remote_path = "Documents/Regression/emby-runtime-identity.json"
+        if not copy_to_device(
+            device=device,
+            runner_bundle_id=bundle_id,
+            local_path=source,
+            remote_path=remote_path,
+        ):
+            return None
+        return {
+            "source": str(source),
+            "target": remote_path,
+            "digest": "sha256:" + hashlib.sha256(data).hexdigest(),
+            "bytes": len(data),
+        }
+    container = simulator_container(device, bundle_id)
+    if container is None:
+        return None
     target = container / "Documents" / "Regression" / "emby-runtime-identity.json"
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_bytes(data)

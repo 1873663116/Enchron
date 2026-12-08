@@ -297,14 +297,37 @@ final class FFmpegAudioSampleProvider: AudioSampleProvider, @unchecked Sendable 
     }
 }
 
-final class FFmpegAudioMetadataBox: NSObject, @unchecked Sendable {
-    let metadata: PBFFmpegAudioSampleMetadata
+enum FFmpegAudioMetadataCodec {
+    static let attachmentKey: CFString = "com.enchron.playbackcore.ffmpegAudioMetadata" as CFString
 
-    init(_ metadata: PBFFmpegAudioSampleMetadata) {
-        self.metadata = metadata
+    static func encode(_ metadata: PBFFmpegAudioSampleMetadata) -> CFData {
+        var value = metadata
+        return withUnsafeBytes(of: &value) { bytes in
+            CFDataCreate(kCFAllocatorDefault, bytes.bindMemory(to: UInt8.self).baseAddress, bytes.count)
+        }
     }
 
-    var cookieSourceLabel: String {
+    static func decode(_ attachment: CFTypeRef?) -> PBFFmpegAudioSampleMetadata? {
+        guard let data = attachment as? Data,
+              data.count == MemoryLayout<PBFFmpegAudioSampleMetadata>.size else {
+            return nil
+        }
+        return data.withUnsafeBytes { bytes in
+            bytes.loadUnaligned(as: PBFFmpegAudioSampleMetadata.self)
+        }
+    }
+
+    static func decodeAttachment(from sample: CMSampleBuffer) -> PBFFmpegAudioSampleMetadata? {
+        decode(
+            CMGetAttachment(
+                sample,
+                key: attachmentKey,
+                attachmentModeOut: nil
+            )
+        )
+    }
+
+    static func cookieSourceLabel(for metadata: PBFFmpegAudioSampleMetadata) -> String {
         switch metadata.cookieSource {
         case PBFFmpegAudioCookieSourceExtradata: "extradata"
         case PBFFmpegAudioCookieSourceSynthesized: "synthesized"
@@ -317,8 +340,8 @@ final class FFmpegAudioMetadataBox: NSObject, @unchecked Sendable {
 private func attachFFmpegAudioDiagnosticMetadata(_ metadata: PBFFmpegAudioSampleMetadata, to sample: CMSampleBuffer) {
     CMSetAttachment(
         sample,
-        key: "com.enchron.playbackcore.ffmpegAudioMetadata" as CFString,
-        value: FFmpegAudioMetadataBox(metadata),
+        key: FFmpegAudioMetadataCodec.attachmentKey,
+        value: FFmpegAudioMetadataCodec.encode(metadata),
         attachmentMode: kCMAttachmentMode_ShouldNotPropagate
     )
 }

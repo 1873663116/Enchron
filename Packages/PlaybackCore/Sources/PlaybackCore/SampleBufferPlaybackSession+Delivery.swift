@@ -1024,6 +1024,7 @@ extension SampleBufferPlaybackSession {
                 let timestampObservation = recordAudioDeliveryPresentationTime(
                     presentationTime
                 )
+                let ffmpegMetadata = FFmpegAudioMetadataCodec.decodeAttachment(from: sample)
                 let record = AudioSampleRecord(
                     mediaSessionID: traceID,
                     audioTrackID: trackID,
@@ -1039,9 +1040,11 @@ extension SampleBufferPlaybackSession {
                         for: sample,
                         providerInfo: audioInfo,
                         timestampsMonotonic: timestampObservation.monotonic,
-                        timestampObservationCount: timestampObservation.count
+                        timestampObservationCount: timestampObservation.count,
+                        ffmpegMetadata: ffmpegMetadata
                     )
                 )
+                CMRemoveAttachment(sample, key: FFmpegAudioMetadataCodec.attachmentKey)
                 emitAttachFirstUnit(
                     lane: "audio",
                     epoch: audioStreamEpoch,
@@ -1141,7 +1144,7 @@ extension SampleBufferPlaybackSession {
                     publishDiagnostics(at: activationTime, force: true)
                 }
                 if audioSampleBufferCount == 1 {
-                    var details = audioSampleFormatDetails(sample)
+                    var details = audioSampleFormatDetails(sample, ffmpegMetadata: ffmpegMetadata)
                     details["audioTrackID"] = trackID
                     details["streamEpoch"] = String(audioStreamEpoch)
                     details["timelineOffsetSeconds"] = String(audioTimestampOffset.seconds)
@@ -2203,7 +2206,10 @@ extension SampleBufferPlaybackSession {
         }
     }
 
-    func audioSampleFormatDetails(_ sample: CMSampleBuffer) -> [String: String] {
+    func audioSampleFormatDetails(
+        _ sample: CMSampleBuffer,
+        ffmpegMetadata: PBFFmpegAudioSampleMetadata? = nil
+    ) -> [String: String] {
         var details: [String: String] = [
             "sampleCount": String(CMSampleBufferGetNumSamples(sample)),
             "dataReady": String(CMSampleBufferDataIsReady(sample))
@@ -2256,29 +2262,26 @@ extension SampleBufferPlaybackSession {
                 channelLayout.pointee.mNumberChannelDescriptions
             )
         }
-        if let attachment = CMGetAttachment(
+        if let meta = ffmpegMetadata ?? FFmpegAudioMetadataCodec.decodeAttachment(from: sample) {
+            details["ffmpeg.packetPTS"] = String(meta.packetPTS)
+            details["ffmpeg.packetDTS"] = String(meta.packetDTS)
+            details["ffmpeg.packetDuration"] = String(meta.packetDuration)
+            details["ffmpeg.timeBaseNumerator"] = String(meta.timeBaseNumerator)
+            details["ffmpeg.timeBaseDenominator"] = String(meta.timeBaseDenominator)
+            details["ffmpeg.payloadByteCount"] = String(meta.payloadByteCount)
+            details["ffmpeg.cookieSource"] = FFmpegAudioMetadataCodec.cookieSourceLabel(for: meta)
+            details["ffmpeg.trueHDDecoderInputPacketCount"] = String(meta.trueHDDecoderInputPacketCount)
+            details["ffmpeg.trueHDDecoderBatchCount"] = String(meta.trueHDDecoderBatchCount)
+            details["ffmpeg.trueHDAggregatedDecoderBatchCount"] = String(meta.trueHDAggregatedDecoderBatchCount)
+            details["ffmpeg.trueHDOutputSampleBufferCount"] = String(meta.trueHDOutputSampleBufferCount)
+            details["ffmpeg.trueHDLastDecoderBatchInputPacketCount"] = String(meta.trueHDLastDecoderBatchInputPacketCount)
+        } else if let attachment = CMGetAttachment(
             sample,
-            key: "com.enchron.playbackcore.ffmpegAudioMetadata" as CFString,
+            key: FFmpegAudioMetadataCodec.attachmentKey,
             attachmentModeOut: nil
-        ) {
-            if let box = attachment as? FFmpegAudioMetadataBox {
-                let meta = box.metadata
-                details["ffmpeg.packetPTS"] = String(meta.packetPTS)
-                details["ffmpeg.packetDTS"] = String(meta.packetDTS)
-                details["ffmpeg.packetDuration"] = String(meta.packetDuration)
-                details["ffmpeg.timeBaseNumerator"] = String(meta.timeBaseNumerator)
-                details["ffmpeg.timeBaseDenominator"] = String(meta.timeBaseDenominator)
-                details["ffmpeg.payloadByteCount"] = String(meta.payloadByteCount)
-                details["ffmpeg.cookieSource"] = box.cookieSourceLabel
-                details["ffmpeg.trueHDDecoderInputPacketCount"] = String(meta.trueHDDecoderInputPacketCount)
-                details["ffmpeg.trueHDDecoderBatchCount"] = String(meta.trueHDDecoderBatchCount)
-                details["ffmpeg.trueHDAggregatedDecoderBatchCount"] = String(meta.trueHDAggregatedDecoderBatchCount)
-                details["ffmpeg.trueHDOutputSampleBufferCount"] = String(meta.trueHDOutputSampleBufferCount)
-                details["ffmpeg.trueHDLastDecoderBatchInputPacketCount"] = String(meta.trueHDLastDecoderBatchInputPacketCount)
-            } else if let metadata = attachment as? [String: Any] {
-                for (key, value) in metadata {
-                    details["ffmpeg.\(key)"] = String(describing: value)
-                }
+        ), let metadata = attachment as? [String: Any] {
+            for (key, value) in metadata {
+                details["ffmpeg.\(key)"] = String(describing: value)
             }
         }
         details["presentationTime.value"] = String(CMSampleBufferGetPresentationTimeStamp(sample).value)
@@ -2321,7 +2324,8 @@ extension SampleBufferPlaybackSession {
         for sample: CMSampleBuffer,
         providerInfo: AudioSampleProviderInfo?,
         timestampsMonotonic: Bool,
-        timestampObservationCount: UInt64
+        timestampObservationCount: UInt64,
+        ffmpegMetadata: PBFFmpegAudioSampleMetadata? = nil
     ) -> AudioDeliveryObservation? {
         guard let format = CMSampleBufferGetFormatDescription(sample),
               let stream = CMAudioFormatDescriptionGetStreamBasicDescription(format) else {
@@ -2334,29 +2338,27 @@ extension SampleBufferPlaybackSession {
             sizeOut: &channelLayoutSize
         )
         let isLinearPCM = value.mFormatID == kAudioFormatLinearPCM
-        let rawAttachment = CMGetAttachment(
-            sample,
-            key: "com.enchron.playbackcore.ffmpegAudioMetadata" as CFString,
-            attachmentModeOut: nil
-        )
         let trueHDInputPackets: UInt64?
         let trueHDBatches: UInt64?
         let trueHDAggregatedBatches: UInt64?
         let trueHDOutputBuffers: UInt64?
         let trueHDLastBatchPackets: UInt32?
-        if let box = rawAttachment as? FFmpegAudioMetadataBox {
-            let meta = box.metadata
+        if let meta = ffmpegMetadata ?? FFmpegAudioMetadataCodec.decodeAttachment(from: sample) {
             trueHDInputPackets = meta.trueHDDecoderInputPacketCount
             trueHDBatches = meta.trueHDDecoderBatchCount
             trueHDAggregatedBatches = meta.trueHDAggregatedDecoderBatchCount
             trueHDOutputBuffers = meta.trueHDOutputSampleBufferCount
             trueHDLastBatchPackets = meta.trueHDLastDecoderBatchInputPacketCount
-        } else if let ffmpegMetadata = rawAttachment as? [String: Any] {
-            trueHDInputPackets = (ffmpegMetadata["trueHDDecoderInputPacketCount"] as? NSNumber)?.uint64Value
-            trueHDBatches = (ffmpegMetadata["trueHDDecoderBatchCount"] as? NSNumber)?.uint64Value
-            trueHDAggregatedBatches = (ffmpegMetadata["trueHDAggregatedDecoderBatchCount"] as? NSNumber)?.uint64Value
-            trueHDOutputBuffers = (ffmpegMetadata["trueHDOutputSampleBufferCount"] as? NSNumber)?.uint64Value
-            trueHDLastBatchPackets = (ffmpegMetadata["trueHDLastDecoderBatchInputPacketCount"] as? NSNumber)?.uint32Value
+        } else if let rawAttachment = CMGetAttachment(
+            sample,
+            key: FFmpegAudioMetadataCodec.attachmentKey,
+            attachmentModeOut: nil
+        ), let metadata = rawAttachment as? [String: Any] {
+            trueHDInputPackets = (metadata["trueHDDecoderInputPacketCount"] as? NSNumber)?.uint64Value
+            trueHDBatches = (metadata["trueHDDecoderBatchCount"] as? NSNumber)?.uint64Value
+            trueHDAggregatedBatches = (metadata["trueHDAggregatedDecoderBatchCount"] as? NSNumber)?.uint64Value
+            trueHDOutputBuffers = (metadata["trueHDOutputSampleBufferCount"] as? NSNumber)?.uint64Value
+            trueHDLastBatchPackets = (metadata["trueHDLastDecoderBatchInputPacketCount"] as? NSNumber)?.uint32Value
         } else {
             trueHDInputPackets = nil
             trueHDBatches = nil

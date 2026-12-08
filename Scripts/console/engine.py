@@ -1432,14 +1432,21 @@ def _structural_commands() -> dict[str, tuple[str, ...]]:
 STRUCTURAL_PREFETCH: dict[tuple[str, int], subprocess.Popen[str]] = {}
 
 
+def _structural_environment() -> dict[str, str]:
+    environment = dict(os.environ)
+    for key in ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy", "ALL_PROXY", "all_proxy"):
+        environment.pop(key, None)
+    environment.setdefault(
+        "DEVELOPER_DIR", "/Volumes/Cortisol/Applications/Xcode27.2RC.app/Contents/Developer"
+    )
+    return environment
+
+
 def _prefetch_structural(
     plan: Plan, root: Path
 ) -> dict[tuple[str, int], subprocess.Popen[str]]:
     commands = _structural_commands()
-    environment = dict(os.environ)
-    environment.setdefault(
-        "DEVELOPER_DIR", "/Volumes/Cortisol/Applications/Xcode27.2RC.app/Contents/Developer"
-    )
+    environment = _structural_environment()
     started: dict[tuple[str, int], subprocess.Popen[str]] = {}
     for step in plan.steps:
         if step.verb != "static.structural-test":
@@ -1482,10 +1489,7 @@ def _run_structural_test(
     command = commands.get(check)
     if command is None:
         return {"check": check}, False, f"{check} is not a known structural check"
-    environment = dict(os.environ)
-    environment.setdefault(
-        "DEVELOPER_DIR", "/Volumes/Cortisol/Applications/Xcode27.2RC.app/Contents/Developer"
-    )
+    environment = _structural_environment()
     process = None
     if plan is not None:
         process = STRUCTURAL_PREFETCH.get((plan.digest, step.index))
