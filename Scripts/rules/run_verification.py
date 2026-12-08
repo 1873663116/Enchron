@@ -675,44 +675,118 @@ def skipped_tooling_self_tests(
 
 SHARED_LEXER_GROUPS = (
     ("media-discovery-admission", "playback-issue-ownership"),
+    ("hover-region-clipping", "design-source-architecture"),
+    ("product-source-comments", "test-service-identities"),
 )
 
 
-UNBATCHED_CHECKS = frozenset({"vision-test-suite-coverage", "no-literal-rfc1918"})
+UNBATCHED_CHECKS = frozenset(
+    {
+        "vision-test-suite-coverage",
+        "no-literal-rfc1918",
+        "test-regression-remote-source",
+        "test-fixture-registry",
+        "test-console-merge-gate",
+        "test-console-daemon",
+        "test-transport-arguments",
+        "test-product-source-comments",
+        "test-test-service-identities",
+    }
+)
+
+
+CHECK_WEIGHT_MS = {
+    "test-regression-remote-source": 1600,
+    "vision-test-suite-coverage": 800,
+    "test-fixture-registry": 400,
+    "no-literal-rfc1918": 320,
+    "test-console-merge-gate": 300,
+    "test-product-source-comments": 260,
+    "product-source-comments": 240,
+    "documentation-references": 220,
+    "scripts-inventory": 220,
+    "design-source-architecture": 200,
+    "test-test-service-identities": 180,
+    "test-service-identities": 160,
+    "hover-region-clipping": 140,
+    "media-discovery-admission": 130,
+    "test-design-source-architecture": 120,
+    "test-console-compiler": 100,
+}
+
+
+def check_weight(check: StructureCheck) -> int:
+    return CHECK_WEIGHT_MS.get(check.identifier, 30)
+
+
+def _batch_domain(check: StructureCheck) -> str:
+    if check.filename.startswith("../console/tests/"):
+        return "console-tests"
+    if check.filename.startswith("../verification/tests/"):
+        return "verification-tests"
+    if check.filename.startswith("tests/"):
+        return "rule-tests"
+    return "rules"
+
+
+def _pack_lpt(
+    items: list[tuple[int, tuple[StructureCheck, ...]]],
+    bucket_count: int,
+) -> list[tuple[StructureCheck, ...]]:
+    if not items:
+        return []
+    count = max(1, min(bucket_count, len(items)))
+    buckets: list[list[StructureCheck]] = [[] for _ in range(count)]
+    loads = [0] * count
+    for weight, bundle in sorted(items, key=lambda entry: entry[0], reverse=True):
+        target = min(range(count), key=lambda idx: loads[idx])
+        buckets[target].extend(bundle)
+        loads[target] += weight
+    return [tuple(bucket) for bucket in buckets if bucket]
 
 
 def structure_groups(
     checks: tuple[StructureCheck, ...], workers: int
 ) -> list[tuple[StructureCheck, ...]]:
     batched = tuple(check for check in checks if bundled(check))
-    groups: list[tuple[StructureCheck, ...]] = [
-        tuple(batched[index::workers])
-        for index in range(workers)
-        if batched[index::workers]
-    ]
-    for partners in SHARED_LEXER_GROUPS:
-        holders = [
-            group for group in groups if any(check.identifier in partners for check in group)
-        ]
-        if len(holders) < 2:
-            continue
-        gathered = tuple(
-            check for group in holders for check in group if check.identifier in partners
-        )
-        others = tuple(
-            check for group in holders for check in group if check.identifier not in partners
-        )
-        groups = [group for group in groups if group not in holders]
-        groups.append(gathered + others)
+    by_domain: dict[str, list[StructureCheck]] = {}
+    for check in batched:
+        by_domain.setdefault(_batch_domain(check), []).append(check)
+
+    groups: list[tuple[StructureCheck, ...]] = []
+    for domain, members in by_domain.items():
+        if domain == "rules":
+            member_by_id = {check.identifier: check for check in members}
+            claimed: set[str] = set()
+            items: list[tuple[int, tuple[StructureCheck, ...]]] = []
+            for partners in SHARED_LEXER_GROUPS:
+                present = tuple(
+                    member_by_id[name] for name in partners if name in member_by_id
+                )
+                if present:
+                    claimed.update(check.identifier for check in present)
+                    items.append((sum(check_weight(c) for c in present), present))
+            for check in members:
+                if check.identifier not in claimed:
+                    items.append((check_weight(check), (check,)))
+            groups.extend(_pack_lpt(items, max(1, min(workers, 4))))
+        elif domain == "rule-tests":
+            items = [(check_weight(check), (check,)) for check in members]
+            groups.extend(_pack_lpt(items, max(1, min(workers, 3))))
+        else:
+            groups.append(tuple(members))
+
+    groups.sort(
+        key=lambda group: sum(check_weight(check) for check in group),
+        reverse=True,
+    )
     return groups
 
 
 def bundled(check: StructureCheck) -> bool:
     if check.identifier in UNBATCHED_CHECKS:
         return False
-    return not check.filename.startswith(
-        ("tests/", "../verification/tests/", "../console/tests/")
-    )
+    return check.filename.endswith(".py")
 
 
 def run_batch(
@@ -748,8 +822,17 @@ def run_batch(
     found: dict[str, tuple[int, float, Path]] = {}
     for check in checks:
         name = Path(check.filename).name
-        code = outcomes.get(name, 1)
-        found[check.identifier] = (code, elapsed, log_root / f"{Path(name).stem}.log")
+        entry = outcomes.get(name)
+        if isinstance(entry, dict):
+            code = int(entry.get("code", 1))
+            seconds = float(entry.get("seconds", elapsed))
+        elif isinstance(entry, int):
+            code = entry
+            seconds = elapsed
+        else:
+            code = 1
+            seconds = elapsed
+        found[check.identifier] = (code, seconds, log_root / f"{Path(name).stem}.log")
     return found
 
 
@@ -780,14 +863,27 @@ def run_structure_checks(
         )
     unevaluated = tuple(check for check in everything if check not in checks)
     workers = structure_worker_count(len(checks))
-    separate = tuple(check for check in checks if not bundled(check))
+    separate = sorted(
+        (check for check in checks if not bundled(check)),
+        key=check_weight,
+        reverse=True,
+    )
     groups = structure_groups(checks, workers)
+    tasks: list[tuple[int, str, object]] = [
+        (check_weight(check), "single", check) for check in separate
+    ]
+    tasks.extend(
+        (sum(check_weight(check) for check in group), "batch", group)
+        for group in groups
+    )
+    tasks.sort(key=lambda item: item[0], reverse=True)
     with ThreadPoolExecutor(max_workers=workers) as pool:
-        futures = [pool.submit(run_batch, group, run_directory, environment) for group in groups]
-        futures.extend(
-            pool.submit(run_one_check, check, run_directory, environment)
-            for check in separate
-        )
+        futures = [
+            pool.submit(run_one_check, payload, run_directory, environment)
+            if kind == "single"
+            else pool.submit(run_batch, payload, run_directory, environment)
+            for _, kind, payload in tasks
+        ]
         outcomes: list[tuple[StructureCheck, int, float, Path]] = []
         for future in as_completed(futures):
             result = future.result()

@@ -16,6 +16,7 @@ import importlib.util
 import io
 import json
 import sys
+import time
 import traceback
 from pathlib import Path
 
@@ -84,6 +85,10 @@ def install_read_cache() -> None:
     Path.read_text = cached_read_text
 
 
+def uninstall_read_cache() -> None:
+    Path.read_text = _ORIGINAL_READ_TEXT
+
+
 def run_test_module(path: Path, log_path: Path) -> int:
     import unittest
 
@@ -91,6 +96,7 @@ def run_test_module(path: Path, log_path: Path) -> int:
     buffer = io.StringIO()
     saved_argv = sys.argv
     code = 0
+    uninstall_read_cache()
     try:
         sys.argv = [str(path)]
         module = load(path)
@@ -104,6 +110,7 @@ def run_test_module(path: Path, log_path: Path) -> int:
         code = 1
     finally:
         sys.argv = saved_argv
+        install_read_cache()
     log_path.write_text(buffer.getvalue(), encoding="utf-8")
     return code
 
@@ -112,12 +119,15 @@ def main() -> int:
     install_read_cache()
     log_root = Path(sys.argv[1])
     report = Path(sys.argv[2])
-    outcomes = {}
+    outcomes: dict[str, dict[str, object]] = {}
     for name in sys.argv[3:]:
         path = Path(name)
         log = log_root / f"{path.stem}.log"
         runner = run_test_module if path.name.startswith("test_") else run_one
-        outcomes[path.name] = runner(path, log)
+        started = time.monotonic()
+        code = runner(path, log)
+        elapsed = time.monotonic() - started
+        outcomes[path.name] = {"code": code, "seconds": round(elapsed, 4)}
     report.write_text(json.dumps(outcomes), encoding="utf-8")
     return 0
 
