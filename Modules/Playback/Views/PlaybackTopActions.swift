@@ -1,6 +1,95 @@
 import DesignSystem
 import OSLog
 import SwiftUI
+#if canImport(UIKit)
+import UIKit
+#endif
+
+@MainActor
+private final class DockMenuThumbnailCache {
+    static let shared = DockMenuThumbnailCache()
+    private static let pixelSize = CGSize(width: 96, height: 96)
+
+#if canImport(UIKit)
+    private var images: [String: UIImage] = [:]
+    private var inFlight: [String: Task<UIImage?, Never>] = [:]
+
+    func cachedImage(named name: String) -> UIImage? {
+        images[name]
+    }
+
+    func load(named name: String) async -> UIImage? {
+        if let existing = images[name] { return existing }
+        if let task = inFlight[name] { return await task.value }
+        let task = Task.detached(priority: .utility) { () -> UIImage? in
+            guard let source = UIImage(named: name) else { return nil }
+            return await source.byPreparingThumbnail(ofSize: Self.pixelSize) ?? source
+        }
+        inFlight[name] = task
+        let decoded = await task.value
+        inFlight[name] = nil
+        if let decoded {
+            images[name] = decoded
+        }
+        return decoded
+    }
+
+    func prewarm(for cardEnvironment: SpatialSceneDomain.CinemaEnvironment) {
+        let entry = FeaturedEnvironment.catalogEntry(for: cardEnvironment) ?? FeaturedEnvironment.catalog[0]
+        let names = [
+            FeaturedEnvironment.quietRoomThumbnailName,
+            entry.imageName(for: .light),
+            entry.imageName(for: .dark)
+        ]
+        for name in names where images[name] == nil && inFlight[name] == nil {
+            Task(priority: .utility) {
+                _ = await load(named: name)
+            }
+        }
+    }
+#else
+    func prewarm(for cardEnvironment: SpatialSceneDomain.CinemaEnvironment) {}
+#endif
+}
+
+private struct DockMenuThumbnailView: View {
+    let name: String
+#if canImport(UIKit)
+    @State private var image: UIImage?
+#endif
+
+    var body: some View {
+#if canImport(UIKit)
+        Group {
+            if let resolved = image ?? DockMenuThumbnailCache.shared.cachedImage(named: name) {
+                Image(uiImage: resolved)
+                    .resizable()
+                    .scaledToFill()
+            } else {
+                Circle()
+                    .fill(DesignTokens.Surface.selected)
+            }
+        }
+        .frame(width: DesignTokens.Spacing.xxxl, height: DesignTokens.Spacing.xxxl)
+        .clipped()
+        .clipShape(Circle())
+        .task(id: name) {
+            if let cached = DockMenuThumbnailCache.shared.cachedImage(named: name) {
+                image = cached
+                return
+            }
+            image = await DockMenuThumbnailCache.shared.load(named: name)
+        }
+#else
+        Image(name)
+            .resizable()
+            .scaledToFill()
+            .frame(width: DesignTokens.Spacing.xxxl, height: DesignTokens.Spacing.xxxl)
+            .clipped()
+            .clipShape(Circle())
+#endif
+    }
+}
 public enum PlaybackTopSecondaryMenu: String {
     case dock
     case videoFormat
@@ -388,6 +477,9 @@ public struct PlaybackTopActions: View { private let controlsVisible: Bool
                 state.synchronizeDockTarget( environment: cardEnvironment, effect: effect
                 )
             }
+            .task(id: dockCardEnvironment) {
+                DockMenuThumbnailCache.shared.prewarm(for: dockCardEnvironment)
+            }
     }
     private var topButtonRow: some View { WindowPlaybackSpatialActions { if topActionsComposition.showsPanoramaEntry { PlaybackChromeGlassButton( systemName: "rectangle.arrowtriangle.2.outward",
                     accessibilityLabel: String(localized: "Enter Panorama"), action: { onReachabilityAction("enterPanorama")
@@ -496,7 +588,11 @@ struct PlaybackDockMenuContent: View { let cardEnvironment: SpatialSceneDomain.C
         .fixedSize(horizontal: false, vertical: true)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("PlayerUI-DockMenu")
-        .onAppear { EnvironmentSceneMapping.prefetch([.quietRoom, cardEnvironment], owner: .views) }
+        .task(id: cardEnvironment) {
+            try? await Task.sleep(for: .milliseconds(240))
+            guard !Task.isCancelled else { return }
+            EnvironmentSceneMapping.prefetch([.quietRoom, cardEnvironment], owner: .views)
+        }
     }
     private func thumbnailName(
                                for effect: SpatialSceneDomain.EnvironmentEffect
@@ -512,12 +608,7 @@ struct PlaybackDockMenuContent: View { let cardEnvironment: SpatialSceneDomain.C
         let isSelected = selectedEnvironment == environment
             && (effect == nil || selectedEffect == effect)
         return Button { onSelect(environment, effect)
-        } label: { HStack(spacing: DesignTokens.Spacing.md) { Image(thumbnailName)
-                    .resizable()
-                    .scaledToFill()
-                    .frame(width: 48, height: 48)
-                    .clipped()
-                    .clipShape(Circle())
+        } label: { HStack(spacing: DesignTokens.Spacing.md) { DockMenuThumbnailView(name: thumbnailName)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(environment.displayName)
                         .font(DesignTokens.Typography.selectionHeader)
@@ -572,6 +663,9 @@ struct PlaybackDockMenuTrigger<Label: View>: View { private let logger = Logger(
     @State private var selectedEffect: SpatialSceneDomain.EnvironmentEffect?
     let label: (Binding<Bool>) -> Label
     var body: some View { label(menuIsPresented)
+            .task(id: cardEnvironment) {
+                DockMenuThumbnailCache.shared.prewarm(for: cardEnvironment)
+            }
             .anchoredMenu( isPresented: menuIsPresented, key: "playback.environment", width: DesignTokens.Layout.environmentMenuWidth
             ) { PlaybackDockMenuContent( cardEnvironment: cardEnvironment, selectedEnvironment: selectedEnvironment ?? cardEnvironment, selectedEffect: selectedEnvironment == nil
                         ? appModel.currentEnvironmentEffect
@@ -616,6 +710,9 @@ public struct PlaybackDockMenuAnchor: View { private let logger = Logger(subsyst
     public init(isPresented: Binding<Bool>) { _isMenuPresented = isPresented }
     public var body: some View { Color.clear
             .frame(width: 1, height: 1)
+            .task(id: cardEnvironment) {
+                DockMenuThumbnailCache.shared.prewarm(for: cardEnvironment)
+            }
             .anchoredMenu( isPresented: $isMenuPresented, key: "playback.environment", width: DesignTokens.Layout.environmentMenuWidth, sourceAnchor: UnitPoint(x: 0.5, y: 1)
             ) { PlaybackDockMenuContent( cardEnvironment: cardEnvironment, selectedEnvironment: selectedEnvironment ?? cardEnvironment, selectedEffect: selectedEnvironment == nil
                         ? appModel.currentEnvironmentEffect

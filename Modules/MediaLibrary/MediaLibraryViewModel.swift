@@ -21,7 +21,7 @@ final class MediaReferenceResolver {
     public var resolveSourceItem: (@MainActor (UUID, String, FileBrowsingDomain.MediaReference) async throws -> ResolvedMediaSource)?
     var resolveSourceBluRayDisc: (@MainActor (UUID, String, FileBrowsingDomain.MediaReference) async throws -> BluRayDiscSource)?
     var makeExternalSubtitleDiscovery: (@MainActor (UUID, String, FileBrowsingDomain.MediaReference) throws -> ExternalSubtitleDiscovery)?
-    private let fileResolver = SecurityScopedFileReferenceResolver()
+    fileprivate let fileResolver = SecurityScopedFileReferenceResolver()
 
     fileprivate func resolve(_ reference: FileBrowsingDomain.MediaReference) async throws -> ResolvedMediaSource {
         switch reference.locator {
@@ -102,6 +102,12 @@ final class MediaReferenceResolver {
     }
 }
 
+private struct ViewingStateBatch: Sendable {
+    let identities: [UUID: MediaIdentity]
+    let states: [UUID: VideoCardViewingState]
+    let artworkURLs: [UUID: URL]
+}
+
 @MainActor
 @Observable
 public final class MediaLibraryViewModel {
@@ -127,6 +133,7 @@ public final class MediaLibraryViewModel {
     private var forwardBluRayGroup: BluRayContentGroupKind?
     private var bluRayOpenGeneration: UInt64 = 0
     private var referenceIdentities: [UUID: MediaIdentity] = [:]
+    private var viewingStatesTask: Task<Void, Never>?
     private let store: MediaLibraryStoring
     private let resolver: MediaReferenceResolver
     private let viewingStateProvider: MediaViewingStateProvider
@@ -170,7 +177,7 @@ public final class MediaLibraryViewModel {
         self.artworkStore = artworkStore
         self.onPlay = onPlay
         self.library = initialLibrary ?? (try? store.load()) ?? .init()
-        Task { [weak self] in await self?.loadViewingStatesForCurrentFolder() }
+        scheduleViewingStatesLoad()
     }
 
     public func bluRaySearchResults(query: String) -> [BluRayTitleItem] {
@@ -233,7 +240,7 @@ public final class MediaLibraryViewModel {
             candidate = library.folder(id: parentID)
         }
         folderPath = ancestors.reversed()
-        Task { [weak self] in await self?.loadViewingStatesForCurrentFolder() }
+        scheduleViewingStatesLoad()
     }
 
     public func addFiles(_ urls: [URL]) {
@@ -405,7 +412,7 @@ public final class MediaLibraryViewModel {
         }
     }
 
-    private static func remoteMediaIdentity(for reference: FileBrowsingDomain.MediaReference, dataSourceID: UUID, path: String) -> MediaIdentity {
+    private nonisolated static func remoteMediaIdentity(for reference: FileBrowsingDomain.MediaReference, dataSourceID: UUID, path: String) -> MediaIdentity {
         let canonical = reference.fileExtension.caseInsensitiveCompare("bdmv") == .orderedSame
             && (path as NSString).lastPathComponent.caseInsensitiveCompare("BDMV") == .orderedSame
             ? (path as NSString).deletingLastPathComponent : path
@@ -477,56 +484,87 @@ public final class MediaLibraryViewModel {
         )
     }
 
+    private func scheduleViewingStatesLoad() {
+        viewingStatesTask?.cancel()
+        viewingStatesTask = Task { [weak self] in
+            await self?.loadViewingStatesForCurrentFolder()
+        }
+    }
+
     func loadViewingStatesForCurrentFolder() async {
         let snapshot = references
-        var states: [UUID: VideoCardViewingState] = [:]
-        var artworkURLs: [UUID: URL] = [:]
-        for reference in snapshot {
-            guard let identity = await mediaIdentity(for: reference) else { continue }
-            artworkURLs[reference.id] = artworkStore.fileURL(for: ArtworkKey(mediaStorageKey: identity.storageKey))
-            if let state = await viewingStateProvider(identity) { states[reference.id] = state }
+        let snapshotIDs = Set(snapshot.map(\.id))
+        let knownIdentities = referenceIdentities
+        let fileResolver = resolver.fileResolver
+        let artworkStore = self.artworkStore
+        let viewingStateProvider = self.viewingStateProvider
+        let batchWork = Task.detached(priority: .utility) { () -> ViewingStateBatch in
+            var resolvedIdentities: [UUID: MediaIdentity] = [:]
+            var states: [UUID: VideoCardViewingState] = [:]
+            var artworkURLs: [UUID: URL] = [:]
+            for reference in snapshot {
+                if Task.isCancelled { break }
+                let identity: MediaIdentity?
+                if let known = knownIdentities[reference.id] {
+                    identity = known
+                } else {
+                    switch reference.locator {
+                    case .file(let bookmark, let relativePath):
+                        if let resolved = try? fileResolver.resolve(bookmark: bookmark, relativePath: relativePath) {
+                            let canonical = reference.fileExtension.caseInsensitiveCompare("bdmv") == .orderedSame
+                                && resolved.url.lastPathComponent.caseInsensitiveCompare("BDMV") == .orderedSame
+                                ? resolved.url.deletingLastPathComponent() : resolved.url
+                            identity = VersionedMediaIdentity.localIdentity(canonical)
+                            resolved.access?.release()
+                        } else {
+                            identity = nil
+                        }
+                    case .sourceItem(let dataSourceID, let path):
+                        identity = Self.remoteMediaIdentity(for: reference, dataSourceID: dataSourceID, path: path)
+                    }
+                    if let identity {
+                        resolvedIdentities[reference.id] = identity
+                    }
+                }
+                guard let identity else { continue }
+                if let url = await artworkStore.loadFileURL(for: ArtworkKey(mediaStorageKey: identity.storageKey)) {
+                    artworkURLs[reference.id] = url
+                }
+                if Task.isCancelled { break }
+                if let state = await viewingStateProvider(identity) {
+                    states[reference.id] = state
+                }
+            }
+            return ViewingStateBatch(identities: resolvedIdentities, states: states, artworkURLs: artworkURLs)
         }
-        guard snapshot.map(\.id) == references.map(\.id) else { return }
-        referenceViewingStates = states
+        let batch = await withTaskCancellationHandler {
+            await batchWork.value
+        } onCancel: {
+            batchWork.cancel()
+        }
+        guard !Task.isCancelled, Set(references.map(\.id)) == snapshotIDs else { return }
+        for (id, identity) in batch.identities {
+            referenceIdentities[id] = identity
+        }
+        referenceViewingStates = batch.states
         var retained = referenceArtworkURLs
-        for reference in snapshot { retained[reference.id] = artworkURLs[reference.id] }
+        for reference in snapshot { retained[reference.id] = batch.artworkURLs[reference.id] }
         referenceArtworkURLs = retained
         guard let durationProbe else { return }
-        for reference in snapshot where states[reference.id] == nil && reference.content == .mediaFile {
-            guard snapshot.map(\.id) == references.map(\.id) else { return }
+        for reference in snapshot where batch.states[reference.id] == nil && reference.content == .mediaFile {
+            guard !Task.isCancelled, Set(references.map(\.id)) == snapshotIDs else { return }
             guard let source = try? await resolver.resolve(reference) else { continue }
             let duration: Double? = await {
                 defer { source.byteStreamHandle?.release() }
                 guard let identity = versionedIdentity(for: reference, resolved: source) else { return nil }
                 return await durationProbe(source, identity)
             }()
-            guard let duration, snapshot.map(\.id) == references.map(\.id), referenceViewingStates[reference.id] == nil else { continue }
+            guard let duration, !Task.isCancelled, Set(references.map(\.id)) == snapshotIDs, referenceViewingStates[reference.id] == nil else { continue }
             referenceViewingStates[reference.id] = VideoCardViewingState(positionSeconds: 0, durationSeconds: duration, isCompleted: false)
         }
     }
 
-    private func mediaIdentity(for reference: FileBrowsingDomain.MediaReference) async -> MediaIdentity? {
-        if let known = referenceIdentities[reference.id] { return known }
-        let identity: MediaIdentity?
-        switch reference.locator {
-        case .file:
-            if let source = try? await resolver.resolve(reference) {
-                let canonical = reference.fileExtension.caseInsensitiveCompare("bdmv") == .orderedSame
-                    && source.url.lastPathComponent.caseInsensitiveCompare("BDMV") == .orderedSame
-                    ? source.url.deletingLastPathComponent() : source.url
-                identity = VersionedMediaIdentity.localIdentity(canonical)
-                source.accessLease?.release()
-            } else {
-                identity = nil
-            }
-        case .sourceItem(let dataSourceID, let path):
-            identity = Self.remoteMediaIdentity(for: reference, dataSourceID: dataSourceID, path: path)
-        }
-        if let identity { referenceIdentities[reference.id] = identity }
-        return identity
-    }
-
-    public func refreshViewingStates() { Task { await loadViewingStatesForCurrentFolder() } }
+    public func refreshViewingStates() { scheduleViewingStatesLoad() }
     public func forgetArtwork() { referenceArtworkURLs = [:]; refreshViewingStates() }
     public func artworkURL(for reference: FileBrowsingDomain.MediaReference) -> URL? { referenceArtworkURLs[reference.id] }
 

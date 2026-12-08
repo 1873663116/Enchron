@@ -179,8 +179,48 @@ def mentioners() -> dict[str, set[Path]]:
     return found
 
 
+def cited_paths(targets: list[Path]) -> set[Path]:
+    if not targets:
+        return set()
+    remaining_by_name: dict[str, set[Path]] = {}
+    for target in targets:
+        remaining_by_name.setdefault(target.name, set()).add(target)
+    found: set[Path] = set()
+    skip = {".git", ".build", ".swiftpm", "DerivedData", "node_modules", ".scratch", "TestEvidence"}
+    for directory, subdirectories, names in os.walk(REPOSITORY_ROOT):
+        subdirectories[:] = [
+            name for name in subdirectories
+            if name not in skip and (not name.startswith(".") or name in (".agents", ".github"))
+        ]
+        rel_dir_parts = Path(directory).relative_to(REPOSITORY_ROOT).parts
+        in_allowed_hidden = ".agents" in rel_dir_parts or ".github" in rel_dir_parts
+        for name in names:
+            if name.startswith(".") and not in_allowed_hidden:
+                continue
+            dot = name.rfind(".")
+            if dot <= 0 or name[dot:] not in (".py", ".sh", ".zsh", ".md", ".yml", ".json"):
+                continue
+            candidate = Path(directory) / name
+            try:
+                text = candidate.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                continue
+            for target_name in list(remaining_by_name):
+                if target_name not in text:
+                    continue
+                for target in list(remaining_by_name[target_name]):
+                    if candidate != target:
+                        found.add(target)
+                        remaining_by_name[target_name].discard(target)
+                if not remaining_by_name[target_name]:
+                    del remaining_by_name[target_name]
+            if not remaining_by_name:
+                return found
+    return found
+
+
 def cited(path: Path) -> bool:
-    return any(other != path for other in mentioners().get(path.name, ()))
+    return path in cited_paths([path])
 
 
 def discover() -> list[Script]:
@@ -194,6 +234,8 @@ def discover() -> list[Script]:
 
 def violations(scripts: list[Script], registered: set[str]) -> list[str]:
     found: list[str] = []
+    parameterised_scripts = [script for script in scripts if script.kind == "parameterised"]
+    cited_parameterised = cited_paths([script.path for script in parameterised_scripts])
     for script in scripts:
         named_test = script.path.name.startswith(TEST_PREFIX)
         if script.kind == "unparseable":
@@ -213,7 +255,7 @@ def violations(scripts: list[Script], registered: set[str]) -> list[str]:
                 f"{script.relative}: is a checker that no verification layer runs; "
                 "register it in STRUCTURE_CHECKS or delete it"
             )
-        elif script.kind == "parameterised" and not cited(script.path):
+        elif script.kind == "parameterised" and script.path not in cited_parameterised:
             found.append(
                 f"{script.relative}: takes an input so no layer can run it, and "
                 "nothing in the repository names it; cite it or delete it"

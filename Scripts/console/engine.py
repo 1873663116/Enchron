@@ -40,6 +40,7 @@ def run_plan(
     budget_scale: float,
     assumed_preconditions: tuple[dict[str, Any], ...] | set[str] = frozenset(),
     capture_logs: bool = False,
+    product_digest: str | None = None,
 ) -> Report:
     run_directory = _run_directory(evidence_root, plan.unit)
     steps_directory = run_directory / "steps"
@@ -112,7 +113,11 @@ def run_plan(
     report = Report(
         unit=plan.unit,
         digest=plan.digest,
-        product_digest=reuse_module.product_digest(root),
+        product_digest=(
+            product_digest
+            if product_digest is not None
+            else reuse_module.product_digest(root)
+        ),
         verdict=verdict,
         tier=plan.tier,
         duration_ms=duration_ms,
@@ -137,7 +142,7 @@ def _capture_device_logs(
     timeout_error: type[BaseException] | None = None,
 ) -> None:
     udid = _device_target()
-    if not udid:
+    if not udid or (runner is None and not _is_simulator_target(udid)):
         return
     command = [
         "xcrun",
@@ -441,15 +446,17 @@ def _safe_name(value: Any) -> str:
 
 def _run_directory(evidence_root: Path, unit: str) -> Path:
     stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
-    base = evidence_root / _safe_name(unit) / stamp
-    if not base.exists():
-        return base
-    index = 1
+    parent = evidence_root / _safe_name(unit)
+    parent.mkdir(parents=True, exist_ok=True)
+    base = parent / stamp
+    index = 0
     while True:
-        candidate = base.with_name(f"{base.name}-{index}")
-        if not candidate.exists():
+        candidate = base if index == 0 else base.with_name(f"{base.name}-{index}")
+        try:
+            candidate.mkdir(exist_ok=False)
             return candidate
-        index += 1
+        except FileExistsError:
+            index += 1
 
 
 def _plan_snapshot(plan: Plan) -> dict[str, Any]:
@@ -689,21 +696,50 @@ def _wait_for_hierarchy(root: Path, target: str, seconds: float = 15.0) -> None:
 
 
 def _clear_session_state(root: Path, target: str) -> None:
-    for verb in ("exitSpatial", "leavePlayback", "resetMediaNavigation"):
+    try:
+        answer = _daemon_request(
+            root,
+            {
+                "op": "invoke",
+                "action": "app-command",
+                "verb": "clearSessionState",
+                "arguments": {},
+            },
+            target,
+            timeout=60,
+        )
+    except OSError:
+        answer = {}
+    value = answer.get("value") if answer.get("kind") == "result" else None
+    if isinstance(value, dict) and value.get("ok"):
+        payload = _with_fields(value.get("payload") or {})
+        fields = payload.get("fields") or {}
+        has_modal = fields.get("hasModal")
+        scene_count_raw = fields.get("sceneCount")
         try:
-            _daemon_request(
-                root,
-                {
-                    "op": "invoke",
-                    "action": "app-command",
-                    "verb": verb,
-                    "arguments": {},
-                },
-                target,
-                timeout=60,
-            )
-        except OSError:
-            pass
+            scene_count = int(scene_count_raw) if scene_count_raw is not None else 0
+        except ValueError:
+            scene_count = 0
+        if has_modal == "false" and scene_count >= 1:
+            return
+    else:
+        detail = str((value or {}).get("detail") or "")
+        if "Unknown app command verb" in detail or not value:
+            for verb in ("exitSpatial", "leavePlayback", "resetMediaNavigation"):
+                try:
+                    _daemon_request(
+                        root,
+                        {
+                            "op": "invoke",
+                            "action": "app-command",
+                            "verb": verb,
+                            "arguments": {},
+                        },
+                        target,
+                        timeout=60,
+                    )
+                except OSError:
+                    pass
     if _hierarchy_ready(root, target, seconds=3.0, reject_modals=True):
         return
     try:
@@ -716,11 +752,6 @@ def _clear_session_state(root: Path, target: str) -> None:
 def _dispatch_daemon(
     step: Step, root: Path, target: str, steps_directory: Path
 ) -> tuple[dict[str, Any] | None, bool, str]:
-    import daemon as daemon_module
-
-    if _daemon_request(root, {"op": "ping"}, target, timeout=2).get("kind") != "result":
-        daemon_module.ensure_running(root, target)
-
     if step.verb == "device.session.ensure":
         answer = _daemon_request(
             root, {"op": "ensure", "lane": step.args.get("lane", "simulator")}, target
@@ -834,12 +865,12 @@ def _dispatch_daemon(
             }
     elif step.verb == "device.capture-frames":
         answer: dict[str, Any] | None = None
+        host_error = ""
         if _is_simulator_target(target):
             count = max(1, int(step.args.get("count") or 1))
             interval = max(0.0, float(step.args.get("intervalMs") or 0) / 1000.0)
             captured = time.monotonic()
             written: list[str] = []
-            host_error = ""
             staging = Path(tempfile.mkdtemp(prefix="enchron-frames-"))
             try:
                 for index in range(count):
@@ -906,7 +937,7 @@ def _dispatch_daemon(
         expected = step.args.get("equals")
         mode = str(step.args.get("mode") or "equals")
         deadline = float(step.args.get("timeoutMs", 30_000)) / 1000.0
-        interval = float(step.args.get("intervalMs", 250)) / 1000.0
+        interval = float(step.args.get("intervalMs", 50)) / 1000.0
         started = time.monotonic()
         attempts = 0
         observed: dict[str, str] = {}
@@ -914,16 +945,6 @@ def _dispatch_daemon(
         reached = False
         while True:
             attempts += 1
-            answer = _daemon_request(
-                root,
-                {
-                    "op": "invoke",
-                    "action": "snapshot",
-                    "identifier": None if probe == "element" else probe,
-                    "hierarchy": True,
-                },
-                target,
-            )
             if probe == "viewing-storage":
                 answer = _daemon_request(
                     root,
@@ -968,56 +989,67 @@ def _dispatch_daemon(
                 if _await_matches(observed, field, expected, mode):
                     reached = True
                     break
-            elif answer.get("kind") == "result" and probe == "element":
-                value = answer.get("value", {})
-                payload = value.get("payload") or {}
-                hierarchy = payload.get("hierarchy")
-                if isinstance(hierarchy, str) and field == "identifierPrefix":
-                    if re.search(rf"identifier: '{re.escape(str(expected))}", hierarchy):
-                        reached = True
-                        break
-                elif isinstance(hierarchy, str):
-                    wanted = (
-                        {str(name): str(value) for name, value in expected.items()}
-                        if isinstance(expected, dict)
-                        else {field: str(expected)}
-                    )
-                    observed = {
-                        name: value
-                        for name, value in wanted.items()
-                        if re.search(
-                            rf"{name}: '{re.escape(value)}'",
-                            hierarchy,
+            else:
+                answer = _daemon_request(
+                    root,
+                    {
+                        "op": "invoke",
+                        "action": "snapshot",
+                        "identifier": None if probe == "element" else probe,
+                        "hierarchy": probe == "element",
+                    },
+                    target,
+                )
+                if answer.get("kind") == "result" and probe == "element":
+                    value = answer.get("value", {})
+                    payload = value.get("payload") or {}
+                    hierarchy = payload.get("hierarchy")
+                    if isinstance(hierarchy, str) and field == "identifierPrefix":
+                        if re.search(rf"identifier: '{re.escape(str(expected))}", hierarchy):
+                            reached = True
+                            break
+                    elif isinstance(hierarchy, str):
+                        wanted = (
+                            {str(name): str(value) for name, value in expected.items()}
+                            if isinstance(expected, dict)
+                            else {field: str(expected)}
                         )
-                        is not None
-                    }
-                    matched = len(observed) == len(wanted)
-                    if (mode == "absent" and not matched) or (
-                        mode != "absent" and matched
-                    ):
+                        observed = {
+                            name: value
+                            for name, value in wanted.items()
+                            if re.search(
+                                rf"{name}: '{re.escape(value)}'",
+                                hierarchy,
+                            )
+                            is not None
+                        }
+                        matched = len(observed) == len(wanted)
+                        if (mode == "absent" and not matched) or (
+                            mode != "absent" and matched
+                        ):
+                            reached = True
+                            break
+                elif answer.get("kind") == "result":
+                    value = answer.get("value", {})
+                    payload = value.get("payload") or {}
+                    element = payload.get("matchedElement") or {}
+                    raw = element.get("value") if isinstance(element, dict) else None
+                    if isinstance(raw, str):
+                        last_value = raw
+                        observed = dict(
+                            part.split("=", 1) for part in raw.split(";") if "=" in part
+                        )
+                    if isinstance(expected, dict):
+                        if _await_matches(observed, "", expected, mode):
+                            reached = True
+                            break
+                    elif not field and isinstance(raw, str):
+                        if _await_matches({"": raw}, "", expected, mode):
+                            reached = True
+                            break
+                    elif _await_matches(observed, field, expected, mode):
                         reached = True
                         break
-            elif answer.get("kind") == "result":
-                value = answer.get("value", {})
-                payload = value.get("payload") or {}
-                element = payload.get("matchedElement") or {}
-                raw = element.get("value") if isinstance(element, dict) else None
-                if isinstance(raw, str):
-                    last_value = raw
-                    observed = dict(
-                        part.split("=", 1) for part in raw.split(";") if "=" in part
-                    )
-                if isinstance(expected, dict):
-                    if _await_matches(observed, "", expected, mode):
-                        reached = True
-                        break
-                elif not field and isinstance(raw, str):
-                    if _await_matches({"": raw}, "", expected, mode):
-                        reached = True
-                        break
-                elif _await_matches(observed, field, expected, mode):
-                    reached = True
-                    break
             if time.monotonic() - started >= deadline:
                 break
             time.sleep(max(interval, 0.01))
@@ -1056,7 +1088,12 @@ def _dispatch_daemon(
         probe = step.args.get("probe")
         answer = _daemon_request(
             root,
-            {"op": "invoke", "action": "snapshot", "identifier": probe, "hierarchy": True},
+            {
+                "op": "invoke",
+                "action": "snapshot",
+                "identifier": probe,
+                "hierarchy": not bool(probe),
+            },
             target,
         )
         if (
@@ -1096,7 +1133,10 @@ def _daemon_request(
     import daemon as daemon_module
 
     answer = daemon_module.request(root, payload, target, timeout)
-    if answer.get("kind") == "error" and answer.get("message") == "no daemon socket":
+    if answer.get("kind") == "error" and (
+        answer.get("message") == "no daemon socket"
+        or answer.get("socketUnavailable")
+    ):
         daemon_module.ensure_running(root, target)
         answer = daemon_module.request(root, payload, target, timeout)
     return answer
@@ -1279,10 +1319,6 @@ def _trust_certificate(
 ) -> None:
     fingerprint = _display_fingerprint(fingerprint)
     hosts = _address_hosts(address)
-    if hosts and all(
-        _certificate_already_trusted(device, host, fingerprint) for host in hosts
-    ):
-        return
     if hosts:
         answer = _daemon_request(
             root,
@@ -1299,6 +1335,12 @@ def _trust_certificate(
         )
         if answer.get("kind") == "result" and (answer.get("value") or {}).get("ok"):
             return
+    if not _is_simulator_target(device):
+        return
+    if hosts and all(
+        _certificate_already_trusted(device, host, fingerprint) for host in hosts
+    ):
+        return
     for host in hosts:
         subprocess.run(
             [
@@ -1390,14 +1432,21 @@ def _structural_commands() -> dict[str, tuple[str, ...]]:
 STRUCTURAL_PREFETCH: dict[tuple[str, int], subprocess.Popen[str]] = {}
 
 
+def _structural_environment() -> dict[str, str]:
+    environment = dict(os.environ)
+    for key in ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy", "ALL_PROXY", "all_proxy"):
+        environment.pop(key, None)
+    environment.setdefault(
+        "DEVELOPER_DIR", "/Volumes/Cortisol/Applications/Xcode27.2RC.app/Contents/Developer"
+    )
+    return environment
+
+
 def _prefetch_structural(
     plan: Plan, root: Path
 ) -> dict[tuple[str, int], subprocess.Popen[str]]:
     commands = _structural_commands()
-    environment = dict(os.environ)
-    environment.setdefault(
-        "DEVELOPER_DIR", "/Volumes/Cortisol/Applications/Xcode27.2RC.app/Contents/Developer"
-    )
+    environment = _structural_environment()
     started: dict[tuple[str, int], subprocess.Popen[str]] = {}
     for step in plan.steps:
         if step.verb != "static.structural-test":
@@ -1440,10 +1489,7 @@ def _run_structural_test(
     command = commands.get(check)
     if command is None:
         return {"check": check}, False, f"{check} is not a known structural check"
-    environment = dict(os.environ)
-    environment.setdefault(
-        "DEVELOPER_DIR", "/Volumes/Cortisol/Applications/Xcode27.2RC.app/Contents/Developer"
-    )
+    environment = _structural_environment()
     process = None
     if plan is not None:
         process = STRUCTURAL_PREFETCH.get((plan.digest, step.index))
@@ -1664,6 +1710,8 @@ def _invoke_channel(
     if target is None:
         return None, False, "no booted simulator answers this machine"
     argv = [action, "--device", target]
+    if action == "snapshot":
+        argv.append("--hierarchy")
     if identifier is not None:
         argv.extend(["--identifier", identifier])
     if text is not None:

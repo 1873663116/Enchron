@@ -68,7 +68,8 @@ enum PlayerWindowGlassPolicy {
     static func showsGlass(
         presentationState: PlaybackRuntime.PresentationState,
         isRevealingPlayerWindow: Bool,
-        hasActiveSession: Bool
+        hasActiveSession: Bool,
+        showsLoadingIndicator: Bool = false
     ) -> Bool {
         guard isRevealingPlayerWindow == false else { return false }
         switch presentationState {
@@ -77,7 +78,7 @@ enum PlayerWindowGlassPolicy {
         case .audioVisible:
             return true
         case .hidden, .placeholder:
-            return hasActiveSession == false
+            return hasActiveSession == false || showsLoadingIndicator
         }
     }
 }
@@ -109,11 +110,22 @@ public struct PlayerView: View {
             .isRevealingMainWindow(transition: playbackSession.presentationTransition)
     }
 
+    private var showsPlaybackLoadingSpinner: Bool {
+        let showsLoadingChrome = WindowPlaybackLoadingVisibility.shouldShow(
+            hasPlaybackError: windowPlaybackIssue?.interruptsPlayback == true,
+            loadingVisibility: playbackRuntime.loadingState.visibility,
+            isPresentationTransitionActive: playbackSession.presentationTransition != nil
+        )
+        return (showsLoadingChrome || streamingLoadingVisible)
+            && playbackLauncher.pendingResumeDecision == nil
+    }
+
     private var showsWindowGlass: Bool {
         PlayerWindowGlassPolicy.showsGlass(
             presentationState: playbackRuntime.presentationState,
             isRevealingPlayerWindow: isRevealingPlayerWindow,
-            hasActiveSession: playbackRuntime.activeSessionID != nil
+            hasActiveSession: playbackRuntime.activeSessionID != nil,
+            showsLoadingIndicator: showsPlaybackLoadingSpinner
         )
     }
 
@@ -440,11 +452,6 @@ public struct PlayerView: View {
     }
 
     private var playbackLoadingChrome: some View {
-        let showsLoadingChrome = WindowPlaybackLoadingVisibility.shouldShow(
-            hasPlaybackError: windowPlaybackIssue?.interruptsPlayback == true,
-            loadingVisibility: playbackRuntime.loadingState.visibility,
-            isPresentationTransitionActive: playbackSession.presentationTransition != nil
-        )
         let streamingLoading = streamingLoadingVisible
         let rateProvider: (@MainActor @Sendable () -> UInt64)? = streamingLoading
             ? nil
@@ -460,8 +467,7 @@ public struct PlayerView: View {
             ? { @MainActor in streamingStatusLines }
             : nil
         return Group {
-            if showsLoadingChrome || streamingLoading,
-               playbackLauncher.pendingResumeDecision == nil {
+            if showsPlaybackLoadingSpinner {
                 LoadingSpinner(
                     sourceReadBytesPerSecond: rateProvider,
                     sourceReadPendingSeconds: pendingProvider,

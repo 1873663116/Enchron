@@ -70,6 +70,10 @@ final class FFmpegSubtitleFrameRenderer: SubtitleFrameRendering, @unchecked Send
     private let demuxSession: FFmpegDemuxSession?
     private let boundEpoch: UInt64?
     private var exportedTextCueCount = 0
+    private var lastFrame: PlaybackSubtitleFrame?
+    private var lastViewportWidth = 0
+    private var lastViewportHeight = 0
+    private var errorBuffer = [CChar](repeating: 0, count: 512)
 
     init(
         url: URL,
@@ -137,28 +141,30 @@ final class FFmpegSubtitleFrameRenderer: SubtitleFrameRendering, @unchecked Send
         return try lock.withLock {
             var data: Unmanaged<CFData>?
             var info = PBSubtitleFrameInfo()
-            var error = [CChar](repeating: 0, count: 512)
-            let result = PBSubtitleFrameRendererCopyFrame(
+            let knownChangeIdentifier = (
+                lastViewportWidth == viewportWidth && lastViewportHeight == viewportHeight
+            ) ? (lastFrame?.changeIdentifier ?? 0) : 0
+            errorBuffer[0] = 0
+            let result = PBSubtitleFrameRendererCopyFrameIfChanged(
                 renderer,
                 time.seconds,
                 Int32(viewportWidth),
                 Int32(viewportHeight),
+                knownChangeIdentifier,
                 &data,
                 &info,
-                &error,
-                error.count
+                &errorBuffer,
+                errorBuffer.count
             )
             switch result {
+            case PBSubtitleFrameResultUnchanged:
+                return lastFrame
             case PBSubtitleFrameResultFrame:
                 guard let data else {
                     throw SubtitleProviderError.read("Subtitle frame data is unavailable")
                 }
                 let bytes = data.takeRetainedValue() as Data
-                let produced = "subtitle.frame.produced at="
-                    + String(format: "%.3f", time.seconds)
-                    + " range=" + String(format: "%.3f-%.3f", info.startSeconds, info.endSeconds)
-                logger.info("\(produced, privacy: .public)")
-                return PlaybackSubtitleFrame(
+                let producedFrame = PlaybackSubtitleFrame(
                     kind: info.kind == PBSubtitleFrameKindBitmap ? .bitmap : .libass,
                     canvasWidth: Int(info.canvasWidth),
                     canvasHeight: Int(info.canvasHeight),
@@ -170,10 +176,19 @@ final class FFmpegSubtitleFrameRenderer: SubtitleFrameRendering, @unchecked Send
                     premultipliedBGRA: bytes,
                     changeIdentifier: info.changeIdentifier
                 )
+                lastFrame = producedFrame
+                lastViewportWidth = viewportWidth
+                lastViewportHeight = viewportHeight
+                let produced = "subtitle.frame.produced at="
+                    + String(format: "%.3f", time.seconds)
+                    + " range=" + String(format: "%.3f-%.3f", info.startSeconds, info.endSeconds)
+                logger.info("\(produced, privacy: .public)")
+                return producedFrame
             case PBSubtitleFrameResultEmpty:
+                lastFrame = nil
                 return nil
             default:
-                throw SubtitleProviderError.read(Self.errorMessage(error))
+                throw SubtitleProviderError.read(Self.errorMessage(errorBuffer))
             }
         }
     }
@@ -239,13 +254,13 @@ final class FFmpegSubtitleFrameRenderer: SubtitleFrameRendering, @unchecked Send
         guard demuxSession != nil else { return [] }
         try requireCurrentEpoch()
         return try lock.withLock {
-            var error = [CChar](repeating: 0, count: 512)
+            errorBuffer[0] = 0
             guard PBSubtitleFrameRendererIngestAvailablePackets(
                 renderer,
-                &error,
-                error.count
+                &errorBuffer,
+                errorBuffer.count
             ) >= 0 else {
-                throw SubtitleProviderError.read(Self.errorMessage(error))
+                throw SubtitleProviderError.read(Self.errorMessage(errorBuffer))
             }
             let count = Int(PBSubtitleFrameRendererGetTextCueCount(renderer))
             guard count > exportedTextCueCount else { return [] }

@@ -459,9 +459,12 @@ struct PlaybackPresentationStateTests {
         }
         for s: PlaybackRuntime.PresentationState in [.hidden, .placeholder] {
             #expect(!PlayerWindowGlassPolicy.showsGlass(presentationState: s, isRevealingPlayerWindow: false, hasActiveSession: true))
+            #expect(PlayerWindowGlassPolicy.showsGlass(presentationState: s, isRevealingPlayerWindow: false, hasActiveSession: true, showsLoadingIndicator: true))
+            #expect(!PlayerWindowGlassPolicy.showsGlass(presentationState: s, isRevealingPlayerWindow: true, hasActiveSession: true, showsLoadingIndicator: true))
         }
         #expect(PlayerWindowGlassPolicy.showsGlass(presentationState: .audioVisible, isRevealingPlayerWindow: false, hasActiveSession: true))
         #expect(!PlayerWindowGlassPolicy.showsGlass(presentationState: .videoVisible, isRevealingPlayerWindow: false, hasActiveSession: true))
+        #expect(!PlayerWindowGlassPolicy.showsGlass(presentationState: .videoVisible, isRevealingPlayerWindow: false, hasActiveSession: true, showsLoadingIndicator: true))
 
         let rt = PlaybackRuntime()
         #expect(await rt.waitUntilPresentationSettled(to: .panorama, allowsPendingSessionStart: true, deadline: .milliseconds(120)) == false)

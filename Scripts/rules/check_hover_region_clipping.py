@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 from dataclasses import asdict, dataclass
+from functools import lru_cache
 import json
 from pathlib import Path
 import re
@@ -113,63 +114,54 @@ class Finding:
     reason: str
 
 
+_HOVER_SIMPLE_MASK = re.compile(r'//[^\n]*|"(?:\\[^\n]|[^"\\\n])*(?:"|(?=\n)|$)')
+_HOVER_TOKEN = re.compile(r'//[^\n]*|/\*|"(?:\\[^\n]|[^"\\\n])*(?:"|(?=\n)|$)')
+_HOVER_BLOCK_TOKEN = re.compile(r"/\*|\*/")
+
+
+def _mask_newlines(segment: str) -> str:
+    if "\n" not in segment:
+        return " " * len(segment)
+    return "\n".join(" " * len(line) for line in segment.split("\n"))
+
+
+@lru_cache(maxsize=None)
 def mask_comments_and_strings(source: str) -> str:
-    characters = list(source)
-    index = 0
-    block_depth = 0
-    in_string = False
-    escaped = False
-    while index < len(characters):
-        current = characters[index]
-        following = characters[index + 1] if index + 1 < len(characters) else ""
-
-        if block_depth:
-            if current == "/" and following == "*":
-                characters[index] = characters[index + 1] = " "
-                block_depth += 1
-                index += 2
-                continue
-            if current == "*" and following == "/":
-                characters[index] = characters[index + 1] = " "
-                block_depth -= 1
-                index += 2
-                continue
-            if current != "\n":
-                characters[index] = " "
-            index += 1
-            continue
-
-        if in_string:
-            if current == "\n":
-                in_string = False
-            elif escaped:
-                escaped = False
-            elif current == "\\":
-                escaped = True
-            elif current == '"':
-                in_string = False
-            if current != "\n":
-                characters[index] = " "
-            index += 1
-            continue
-
-        if current == '"':
-            characters[index] = " "
-            in_string = True
-            index += 1
-            continue
-        if current == "/" and following == "/":
-            while index < len(characters) and characters[index] != "\n":
-                characters[index] = " "
-                index += 1
-            continue
-        if current == "/" and following == "*":
-            characters[index] = characters[index + 1] = " "
-            block_depth = 1
-            index += 2
-            continue
-        index += 1
-    return "".join(characters)
+    if "/*" not in source:
+        if "//" not in source and '"' not in source:
+            return source
+        return _HOVER_SIMPLE_MASK.sub(lambda m: " " * len(m.group(0)), source)
+    chunks: list[str] = []
+    cursor = 0
+    length = len(source)
+    while cursor < length:
+        match = _HOVER_TOKEN.search(source, cursor)
+        if match is None:
+            chunks.append(source[cursor:])
+            break
+        start = match.start()
+        if start > cursor:
+            chunks.append(source[cursor:start])
+        token = match.group(0)
+        if token == "/*":
+            depth = 1
+            pos = match.end()
+            while depth and pos < length:
+                bm = _HOVER_BLOCK_TOKEN.search(source, pos)
+                if bm is None:
+                    pos = length
+                    break
+                if bm.group(0) == "/*":
+                    depth += 1
+                else:
+                    depth -= 1
+                pos = bm.end()
+            chunks.append(_mask_newlines(source[start:pos]))
+            cursor = pos
+        else:
+            chunks.append(" " * len(token))
+            cursor = match.end()
+    return "".join(chunks)
 
 
 def matching_brace(masked: str, opening: int) -> int | None:
@@ -187,6 +179,8 @@ def matching_brace(masked: str, opening: int) -> int | None:
 def hover_carrier_names(sources: dict[Path, str]) -> set[str]:
     names: set[str] = set()
     for source in sources.values():
+        if "enchronHover" not in source and "enchronGlass" not in source:
+            continue
         masked = mask_comments_and_strings(source)
         for match in TYPE_PATTERN.finditer(masked):
             opening = masked.find("{", match.start())
@@ -203,8 +197,13 @@ def hover_carrier_names(sources: dict[Path, str]) -> set[str]:
 
 
 def control_regions(source: str, pattern: re.Pattern = CONTROL_PATTERN) -> list[tuple[str, int, str]]:
+    if pattern is CONTROL_PATTERN and "Button" not in source and "Menu" not in source:
+        return []
+    masked = mask_comments_and_strings(source)
+    if pattern.search(masked) is None:
+        return []
     lines = source.splitlines()
-    masked_lines = mask_comments_and_strings(source).splitlines()
+    masked_lines = masked.splitlines()
     regions: list[tuple[str, int, str]] = []
 
     for start_index, masked_line in enumerate(masked_lines):

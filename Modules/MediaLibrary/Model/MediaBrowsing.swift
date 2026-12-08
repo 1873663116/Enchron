@@ -146,6 +146,7 @@ public enum MediaLibraryImportError: LocalizedError, Equatable, Sendable {
 
 public nonisolated protocol FileProviding: Sendable {
     func listFiles(in folder: FileBrowsingDomain.MediaFolder, sortBy: FileBrowsingDomain.SortCriteria) async throws -> [FileBrowsingDomain.MediaFile]
+    func listDirectory(at path: String) async throws -> (files: [FileBrowsingDomain.MediaFile], folders: [FileBrowsingDomain.MediaFolder])
     func resolvePlayableSource(for file: FileBrowsingDomain.MediaFile) async throws -> ResolvedMediaSource
     func listSubtitleFiles(at path: String) async throws -> [FileBrowsingDomain.MediaFile]
     func resolveSubtitleSource(for file: FileBrowsingDomain.MediaFile) async throws -> ResolvedMediaSource
@@ -158,6 +159,14 @@ public nonisolated extension FileProviding {
     }
 
     func bluRayDiscSource(for folder: FileBrowsingDomain.MediaFolder) async throws -> BluRayDiscSource? { nil }
+}
+
+public nonisolated extension FileProviding where Self: DataSourceConnecting {
+    func listDirectory(at path: String) async throws -> (files: [FileBrowsingDomain.MediaFile], folders: [FileBrowsingDomain.MediaFolder]) {
+        let files = try await listContents(at: path)
+        let folders = try await listFolders(at: path)
+        return (files, folders)
+    }
 }
 
 public nonisolated protocol DataSourceConnecting: Sendable {

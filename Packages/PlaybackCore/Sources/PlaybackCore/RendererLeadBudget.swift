@@ -114,23 +114,49 @@ enum ProcessMemory {
 }
 
 struct RendererFramesInFlight {
-    private var presentationEnds: [Double] = []
+    private var heap: [Double] = []
 
     mutating func record(presentationEnd: Double) {
         guard presentationEnd.isFinite else { return }
-        presentationEnds.append(presentationEnd)
+        var index = heap.count
+        heap.append(presentationEnd)
+        while index > 0 {
+            let parent = (index - 1) >> 1
+            if heap[parent] <= presentationEnd { break }
+            heap[index] = heap[parent]
+            index = parent
+        }
+        heap[index] = presentationEnd
     }
 
     mutating func count(timelineSeconds: Double) -> Int {
-        presentationEnds.removeAll { $0 <= timelineSeconds }
-        return presentationEnds.count
+        while let first = heap.first, first <= timelineSeconds {
+            popMin()
+        }
+        return heap.count
     }
 
     func earliestRetirement() -> Double? {
-        presentationEnds.min()
+        heap.first
     }
 
     mutating func removeAll() {
-        presentationEnds.removeAll()
+        heap.removeAll(keepingCapacity: true)
+    }
+
+    private mutating func popMin() {
+        guard let last = heap.popLast(), !heap.isEmpty else { return }
+        var index = 0
+        let count = heap.count
+        while true {
+            let left = (index << 1) + 1
+            if left >= count { break }
+            let right = left + 1
+            let smallest = (right < count && heap[right] < heap[left]) ? right : left
+            if last <= heap[smallest] { break }
+            heap[index] = heap[smallest]
+            index = smallest
+        }
+        heap[index] = last
     }
 }

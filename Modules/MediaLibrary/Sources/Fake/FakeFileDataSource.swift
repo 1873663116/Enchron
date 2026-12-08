@@ -33,6 +33,15 @@ nonisolated final class FakeFileDataSource: LocalFileSource, @unchecked Sendable
         try await listFiltered(at: path, filter: .playable)
     }
 
+    public func listDirectory(at path: String) async throws -> (files: [FileBrowsingDomain.MediaFile], folders: [FileBrowsingDomain.MediaFolder]) {
+        try await applyLatency()
+        try throwIfFailing()
+        let normalized = Self.normalize(path)
+        let files = catalog.files(at: normalized, ownerDataSourceID: ownerDataSourceID).filter { FileBrowsingDomain.FileFilter.playable.matches(fileURL: $0.url) }
+        let folders = catalog.folders(at: normalized, ownerDataSourceID: ownerDataSourceID)
+        return (files: files, folders: folders)
+    }
+
     public func listSubtitleFiles(at path: String) async throws -> [FileBrowsingDomain.MediaFile] {
         try await listFiltered(at: path, filter: .externalSubtitles)
     }

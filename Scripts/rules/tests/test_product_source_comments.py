@@ -12,6 +12,20 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import verify_product_source_comments as comments
 
 
+_CACHED_ENTRIES: list[tuple[Path, str]] | None = None
+
+
+def _first_party_entries() -> list[tuple[Path, str]]:
+    global _CACHED_ENTRIES
+    if _CACHED_ENTRIES is None:
+        _CACHED_ENTRIES = comments.read_first_party_files()
+    return _CACHED_ENTRIES
+
+
+def _first_party_paths() -> tuple[Path, ...]:
+    return tuple(path for path, _ in _first_party_entries())
+
+
 class SwiftCommentScannerTests(unittest.TestCase):
     def test_finds_line_and_nested_block_comments(self) -> None:
         source = "let a = 1 // narration\n/* outer /* nested */ end */\n"
@@ -35,12 +49,23 @@ let multiline = \"\"\"
         self.assertEqual(comments.swift_comments(source)[0].line, 4)
 
     def test_current_first_party_files_are_comment_free(self) -> None:
-        paths = comments.first_party_files()
-        self.assertGreater(len(paths), 1000)
-        self.assertEqual(comments.violations(paths), [])
+        entries = _first_party_entries()
+        self.assertGreater(len(entries), 1000)
+        found = [
+            f"{path.relative_to(comments.REPOSITORY_ROOT)}:{comment.line}:{comment.column}: "
+            f"source comment {comment.token} is forbidden"
+            for path, source in entries
+            for comment in comments.comments_for_source(path.suffix, source)
+        ]
+        self.assertEqual(found, [])
 
     def test_no_first_party_file_carries_an_unregistered_license_header(self) -> None:
-        self.assertEqual(comments.unregistered_license_headers(comments.first_party_files()), [])
+        found = [
+            f"{path.relative_to(comments.REPOSITORY_ROOT)}: carries a license header outside the registry"
+            for path, source in _first_party_entries()
+            if comments._has_license_header(source)
+        ]
+        self.assertEqual(found, [])
 
 
 class ShellCommentTests(unittest.TestCase):
@@ -153,18 +178,24 @@ class ManifestDirectiveTests(unittest.TestCase):
 
     def test_every_manifest_declares_the_directive_it_is_exempted_for(self) -> None:
         manifests = tuple(
-            path for path in comments.first_party_files() if path.name == "Package.swift"
+            (path, source)
+            for path, source in _first_party_entries()
+            if path.name == "Package.swift"
         )
         self.assertGreaterEqual(len(manifests), 5)
-        for manifest in manifests:
+        for manifest, source in manifests:
             with self.subTest(manifest=manifest.name):
-                first = manifest.read_text(encoding="utf-8").splitlines()[0]
+                first = source.splitlines()[0]
                 self.assertTrue(first.startswith(comments.TOOLS_VERSION))
 
 
 class ScopeTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.inspected = _first_party_paths()
+
     def test_every_inspected_file_is_first_party_text(self) -> None:
-        inspected = comments.first_party_files()
+        inspected = self.inspected
         self.assertGreater(len(inspected), 1000)
         prefixes = comments.third_party_prefixes()
         self.assertNotEqual(prefixes, ())
@@ -180,7 +211,7 @@ class ScopeTests(unittest.TestCase):
             (comments.REPOSITORY_ROOT / "Packages/PlaybackCore/Vendor").rglob("*.h")
         )
         self.assertNotEqual(vendored, ())
-        inspected = set(comments.first_party_files())
+        inspected = set(self.inspected)
         for path in vendored:
             self.assertNotIn(path, inspected)
 
@@ -190,12 +221,12 @@ class ScopeTests(unittest.TestCase):
         self.assertNotIn("subprocess", source.read_text(encoding="utf-8"))
 
     def test_generated_artifacts_are_excluded(self) -> None:
-        inspected = {path.as_posix() for path in comments.first_party_files()}
+        inspected = {path.as_posix() for path in self.inspected}
         self.assertFalse(any("/TestEvidence/" in path for path in inspected))
         self.assertFalse(any("/catalog-root/" in path for path in inspected))
 
     def test_the_c_bridge_and_the_probes_are_both_inspected(self) -> None:
-        names = {path.name for path in comments.first_party_files()}
+        names = {path.name for path in self.inspected}
         self.assertIn("PlaybackFFmpegBridge.c", names)
         self.assertIn("dolby_vision_premise_probe.c", names)
 

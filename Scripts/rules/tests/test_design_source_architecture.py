@@ -1,13 +1,21 @@
+import contextlib
+import io
 import json
 import subprocess
 import sys
 import tempfile
+import types
 import unittest
 from pathlib import Path
 
 
 WORKTREE = Path(__file__).resolve().parents[3]
-CHECKER = WORKTREE / "Scripts" / "rules" / "verify_design_source_architecture.py"
+RULES_ROOT = WORKTREE / "Scripts" / "rules"
+CHECKER = RULES_ROOT / "verify_design_source_architecture.py"
+if str(RULES_ROOT) not in sys.path:
+    sys.path.insert(0, str(RULES_ROOT))
+
+import verify_design_source_architecture as design_checker
 
 
 class DesignSourceArchitectureTests(unittest.TestCase):
@@ -35,6 +43,37 @@ class DesignSourceArchitectureTests(unittest.TestCase):
         path.write_text(contents, encoding="utf-8")
 
     def invoke(self, *arguments, expected_code=0):
+        argv = [
+            "--root",
+            str(self.root),
+            "--baseline",
+            "Config/baseline.json",
+            *arguments,
+        ]
+        stdout = io.StringIO()
+        stderr = io.StringIO()
+        with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+            try:
+                returncode = design_checker.main(argv)
+            except SystemExit as exit_signal:
+                returncode = exit_signal.code if isinstance(exit_signal.code, int) else 1
+        result = types.SimpleNamespace(
+            returncode=returncode,
+            stdout=stdout.getvalue(),
+            stderr=stderr.getvalue(),
+        )
+        self.assertEqual(result.returncode, expected_code, result.stderr or result.stdout)
+        return result
+
+    def test_cli_entrypoint_subprocess_smoke(self):
+        self.write(
+            "Apps/Enchron/CardScreen.swift",
+            "import DesignSystem\n"
+            "import SwiftUI\n"
+            "struct CardScreen: View {\n"
+            "    var body: some View { ProductionCard.sample() }\n"
+            "}\n",
+        )
         result = subprocess.run(
             [
                 sys.executable,
@@ -43,13 +82,12 @@ class DesignSourceArchitectureTests(unittest.TestCase):
                 str(self.root),
                 "--baseline",
                 "Config/baseline.json",
-                *arguments,
             ],
             text=True,
             capture_output=True,
         )
-        self.assertEqual(result.returncode, expected_code, result.stderr or result.stdout)
-        return result
+        self.assertEqual(result.returncode, 0, result.stderr or result.stdout)
+        self.assertIn("Design source architecture passed", result.stdout)
 
     def test_production_component_composition_passes(self):
         self.write(

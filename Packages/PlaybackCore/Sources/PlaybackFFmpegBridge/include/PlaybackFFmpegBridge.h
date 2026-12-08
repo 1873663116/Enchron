@@ -213,6 +213,7 @@ bool PBFFmpegMediaSourceInformationCopyStream(
 typedef enum PBSubtitleFrameResult {
     PBSubtitleFrameResultFrame = 0,
     PBSubtitleFrameResultEmpty = 1,
+    PBSubtitleFrameResultUnchanged = 2,
     PBSubtitleFrameResultError = -1,
 } PBSubtitleFrameResult;
 
@@ -454,6 +455,17 @@ PBSubtitleFrameResult PBSubtitleFrameRendererCopyFrame(
     double timeSeconds,
     int viewportWidth,
     int viewportHeight,
+    CFDataRef *bgraDataOut,
+    PBSubtitleFrameInfo *infoOut,
+    char *errorBuffer,
+    size_t errorBufferSize
+);
+PBSubtitleFrameResult PBSubtitleFrameRendererCopyFrameIfChanged(
+    PBSubtitleFrameRenderer *renderer,
+    double timeSeconds,
+    int viewportWidth,
+    int viewportHeight,
+    uint64_t knownChangeIdentifier,
     CFDataRef *bgraDataOut,
     PBSubtitleFrameInfo *infoOut,
     char *errorBuffer,

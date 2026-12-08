@@ -28,12 +28,14 @@ typedef struct PBSubtitleBitmapEntry {
     double endSeconds;
     uint8_t *pixels;
     PBSubtitleFrameInfo info;
+    uint64_t contentHash;
 } PBSubtitleBitmapEntry;
 
 typedef struct PBSubtitlePacketIdentity {
     int64_t timestamp;
     int size;
     uint64_t checksum;
+    uint8_t occupied;
 } PBSubtitlePacketIdentity;
 
 struct PBSubtitleFrameRenderer {
@@ -41,11 +43,14 @@ struct PBSubtitleFrameRenderer {
     AVCodecContext *decoder;
     PBSubtitlePacket *packets;
     size_t packetCount;
+    size_t packetCapacity;
     PBSubtitleTextCue *textCues;
     size_t textCueCount;
+    size_t textCueCapacity;
     size_t nextPacketIndex;
     PBSubtitleBitmapEntry *bitmapEntries;
     size_t bitmapEntryCount;
+    size_t bitmapEntryCapacity;
     size_t bitmapEntryBytes;
     double lastConsumedStartSeconds;
     double coveredStartSeconds;
@@ -54,6 +59,10 @@ struct PBSubtitleFrameRenderer {
     ASS_Library *assLibrary;
     ASS_Renderer *assRenderer;
     ASS_Track *assTrack;
+    int lastAssViewportWidth;
+    int lastAssViewportHeight;
+    bool assFrameCached;
+    PBSubtitleFrameInfo lastAssInfo;
     uint64_t lastHash;
     uint64_t changeIdentifier;
     uint64_t decodedPacketCount;
@@ -87,6 +96,7 @@ struct PBSubtitleFrameRenderer {
     int64_t displaySetPTS;
     PBSubtitlePacketIdentity *ingestedPackets;
     size_t ingestedPacketCount;
+    size_t ingestedPacketCapacity;
 };
 
 static const char *default_ass_header =
@@ -178,6 +188,7 @@ static void clear_bitmap_cache(PBSubtitleFrameRenderer *renderer) {
     free(renderer->bitmapEntries);
     renderer->bitmapEntries = NULL;
     renderer->bitmapEntryCount = 0;
+    renderer->bitmapEntryCapacity = 0;
     renderer->bitmapEntryBytes = 0;
     renderer->lastConsumedStartSeconds = NAN;
     renderer->coveredStartSeconds = INFINITY;
@@ -207,6 +218,16 @@ static void trim_bitmap_cache(PBSubtitleFrameRenderer *renderer) {
     renderer->coveredStartSeconds = renderer->bitmapEntries[0].startSeconds;
 }
 
+static uint64_t compute_frame_hash(const PBSubtitleFrameInfo *info, const uint8_t *pixels) {
+    size_t byteCount = (size_t)info->bytesPerRow * (size_t)info->contentHeight;
+    uint64_t hash = fnv1a(
+        (const uint8_t *)info,
+        offsetof(PBSubtitleFrameInfo, changeIdentifier),
+        1469598103934665603ULL
+    );
+    return fnv1a(pixels, byteCount, hash);
+}
+
 static bool append_bitmap_entry(
     PBSubtitleFrameRenderer *renderer,
     uint8_t *pixels,
@@ -214,15 +235,21 @@ static bool append_bitmap_entry(
     double startSeconds,
     double endSeconds
 ) {
-    PBSubtitleBitmapEntry *entries = realloc(
-        renderer->bitmapEntries,
-        (renderer->bitmapEntryCount + 1) * sizeof(PBSubtitleBitmapEntry)
-    );
-    if (!entries) {
-        free(pixels);
-        return false;
+    if (renderer->bitmapEntryCount >= renderer->bitmapEntryCapacity) {
+        size_t nextCapacity = renderer->bitmapEntryCapacity > 0
+            ? renderer->bitmapEntryCapacity * 2
+            : 16;
+        PBSubtitleBitmapEntry *entries = realloc(
+            renderer->bitmapEntries,
+            nextCapacity * sizeof(PBSubtitleBitmapEntry)
+        );
+        if (!entries) {
+            free(pixels);
+            return false;
+        }
+        renderer->bitmapEntries = entries;
+        renderer->bitmapEntryCapacity = nextCapacity;
     }
-    renderer->bitmapEntries = entries;
     if (renderer->bitmapEntryCount > 0) {
         PBSubtitleBitmapEntry *previous =
             &renderer->bitmapEntries[renderer->bitmapEntryCount - 1];
@@ -232,11 +259,13 @@ static bool append_bitmap_entry(
     }
     info.startSeconds = startSeconds;
     info.endSeconds = endSeconds;
+    uint64_t contentHash = pixels ? compute_frame_hash(&info, pixels) : 0;
     renderer->bitmapEntries[renderer->bitmapEntryCount++] = (PBSubtitleBitmapEntry) {
         .startSeconds = startSeconds,
         .endSeconds = endSeconds,
         .pixels = pixels,
         .info = info,
+        .contentHash = contentHash,
     };
     if (pixels) {
         renderer->bitmapEntryBytes += (size_t)info.bytesPerRow * (size_t)info.contentHeight;
@@ -333,24 +362,36 @@ static bool make_bitmap_frame(
             continue;
         }
         const uint32_t *palette = (const uint32_t *)rect->data[1];
+        unsigned int colorCount = rect->nb_colors > 256 ? 256 : (unsigned int)rect->nb_colors;
+        uint8_t premulPalette[256][4];
+        for (unsigned int c = 0; c < colorCount; c++) {
+            uint32_t color = palette[c];
+            unsigned int alpha = (color >> 24) & 0xff;
+            premulPalette[c][0] = (uint8_t)((color & 0xff) * alpha / 255);
+            premulPalette[c][1] = (uint8_t)(((color >> 8) & 0xff) * alpha / 255);
+            premulPalette[c][2] = (uint8_t)(((color >> 16) & 0xff) * alpha / 255);
+            premulPalette[c][3] = (uint8_t)alpha;
+        }
+        int baseY = rect->y - minY;
+        int baseX = rect->x - minX;
         for (int y = 0; y < rect->h; y++) {
             const uint8_t *indices = rect->data[0] + y * rect->linesize[0];
+            uint8_t *rowDestination = pixels + ((size_t)(baseY + y) * (size_t)width + (size_t)baseX) * 4;
             for (int x = 0; x < rect->w; x++) {
                 unsigned int paletteIndex = indices[x];
-                if (paletteIndex >= (unsigned int)rect->nb_colors) continue;
-                uint32_t color = palette[paletteIndex];
-                unsigned int alpha = (color >> 24) & 0xff;
-                uint8_t source[4] = {
-                    (uint8_t)((color & 0xff) * alpha / 255),
-                    (uint8_t)(((color >> 8) & 0xff) * alpha / 255),
-                    (uint8_t)(((color >> 16) & 0xff) * alpha / 255),
-                    (uint8_t)alpha,
-                };
-                size_t destinationIndex = (
-                    (size_t)(rect->y - minY + y) * (size_t)width +
-                    (size_t)(rect->x - minX + x)
-                ) * 4;
-                blend_premultiplied_bgra(pixels + destinationIndex, source);
+                if (paletteIndex >= colorCount) continue;
+                const uint8_t *source = premulPalette[paletteIndex];
+                unsigned int alpha = source[3];
+                if (alpha == 0) continue;
+                uint8_t *dst = rowDestination + (size_t)x * 4;
+                if (alpha == 255) {
+                    dst[0] = source[0];
+                    dst[1] = source[1];
+                    dst[2] = source[2];
+                    dst[3] = 255;
+                } else {
+                    blend_premultiplied_bgra(dst, source);
+                }
             }
         }
     }
@@ -385,9 +426,15 @@ static double subtitle_end_seconds(
 }
 
 static bool append_packet(PBSubtitleFrameRenderer *renderer, const AVPacket *packet, double startSeconds) {
-    PBSubtitlePacket *packets = realloc(renderer->packets, (renderer->packetCount + 1) * sizeof(PBSubtitlePacket));
-    if (!packets) return false;
-    renderer->packets = packets;
+    if (renderer->packetCount >= renderer->packetCapacity) {
+        size_t nextCapacity = renderer->packetCapacity > 0
+            ? renderer->packetCapacity * 2
+            : 64;
+        PBSubtitlePacket *packets = realloc(renderer->packets, nextCapacity * sizeof(PBSubtitlePacket));
+        if (!packets) return false;
+        renderer->packets = packets;
+        renderer->packetCapacity = nextCapacity;
+    }
     AVPacket *copy = av_packet_clone(packet);
     if (!copy) return false;
     size_t index = renderer->packetCount;
@@ -417,20 +464,53 @@ static uint64_t subtitle_packet_checksum(const AVPacket *packet) {
     return hash;
 }
 
+static uint64_t packet_identity_hash(int64_t timestamp, int size, uint64_t checksum) {
+    uint64_t h = checksum ^ ((uint64_t)timestamp * 0x9e3779b97f4a7c15ULL) ^ ((uint64_t)(uint32_t)size * 0xbf58476d1ce4e5b9ULL);
+    h ^= h >> 30;
+    h *= 0xbf58476d1ce4e5b9ULL;
+    h ^= h >> 27;
+    h *= 0x94d049bb133111ebULL;
+    h ^= h >> 31;
+    return h;
+}
+
 static bool packet_was_ingested(
     const PBSubtitleFrameRenderer *renderer,
     int64_t timestamp,
     int size,
     uint64_t checksum
 ) {
-    for (size_t index = 0; index < renderer->ingestedPacketCount; index++) {
-        const PBSubtitlePacketIdentity *identity = &renderer->ingestedPackets[index];
+    if (renderer->ingestedPacketCapacity == 0) return false;
+    size_t mask = renderer->ingestedPacketCapacity - 1;
+    size_t slot = (size_t)packet_identity_hash(timestamp, size, checksum) & mask;
+    while (renderer->ingestedPackets[slot].occupied) {
+        const PBSubtitlePacketIdentity *identity = &renderer->ingestedPackets[slot];
         if (identity->timestamp == timestamp && identity->size == size &&
             identity->checksum == checksum) {
             return true;
         }
+        slot = (slot + 1) & mask;
     }
     return false;
+}
+
+static bool rehash_ingested_packets(PBSubtitleFrameRenderer *renderer, size_t newCapacity) {
+    PBSubtitlePacketIdentity *table = calloc(newCapacity, sizeof(*table));
+    if (!table) return false;
+    size_t mask = newCapacity - 1;
+    for (size_t index = 0; index < renderer->ingestedPacketCapacity; index++) {
+        const PBSubtitlePacketIdentity *entry = &renderer->ingestedPackets[index];
+        if (!entry->occupied) continue;
+        size_t slot = (size_t)packet_identity_hash(entry->timestamp, entry->size, entry->checksum) & mask;
+        while (table[slot].occupied) {
+            slot = (slot + 1) & mask;
+        }
+        table[slot] = *entry;
+    }
+    free(renderer->ingestedPackets);
+    renderer->ingestedPackets = table;
+    renderer->ingestedPacketCapacity = newCapacity;
+    return true;
 }
 
 static bool remember_ingested_packet(
@@ -439,18 +519,25 @@ static bool remember_ingested_packet(
     int size,
     uint64_t checksum
 ) {
-    PBSubtitlePacketIdentity *identities = realloc(
-        renderer->ingestedPackets,
-        (renderer->ingestedPacketCount + 1) * sizeof(*identities)
-    );
-    if (!identities) return false;
-    renderer->ingestedPackets = identities;
-    renderer->ingestedPackets[renderer->ingestedPacketCount++] =
-        (PBSubtitlePacketIdentity) {
-            .timestamp = timestamp,
-            .size = size,
-            .checksum = checksum,
-        };
+    if (renderer->ingestedPacketCapacity == 0 ||
+        (renderer->ingestedPacketCount + 1) * 10 >= renderer->ingestedPacketCapacity * 7) {
+        size_t nextCapacity = renderer->ingestedPacketCapacity > 0
+            ? renderer->ingestedPacketCapacity * 2
+            : 128;
+        if (!rehash_ingested_packets(renderer, nextCapacity)) return false;
+    }
+    size_t mask = renderer->ingestedPacketCapacity - 1;
+    size_t slot = (size_t)packet_identity_hash(timestamp, size, checksum) & mask;
+    while (renderer->ingestedPackets[slot].occupied) {
+        slot = (slot + 1) & mask;
+    }
+    renderer->ingestedPackets[slot] = (PBSubtitlePacketIdentity) {
+        .timestamp = timestamp,
+        .size = size,
+        .checksum = checksum,
+        .occupied = 1,
+    };
+    renderer->ingestedPacketCount++;
     return true;
 }
 
@@ -462,12 +549,18 @@ static bool append_text_cue(
 ) {
     CFStringRef text = PBFFmpegCopySubtitlePlainText(subtitle);
     if (!text) return false;
-    PBSubtitleTextCue *cues = realloc(renderer->textCues, (renderer->textCueCount + 1) * sizeof(*cues));
-    if (!cues) {
-        CFRelease(text);
-        return false;
+    if (renderer->textCueCount >= renderer->textCueCapacity) {
+        size_t nextCapacity = renderer->textCueCapacity > 0
+            ? renderer->textCueCapacity * 2
+            : 64;
+        PBSubtitleTextCue *cues = realloc(renderer->textCues, nextCapacity * sizeof(*cues));
+        if (!cues) {
+            CFRelease(text);
+            return false;
+        }
+        renderer->textCues = cues;
+        renderer->textCueCapacity = nextCapacity;
     }
-    renderer->textCues = cues;
     renderer->textCues[renderer->textCueCount++] = (PBSubtitleTextCue) {
         .startSeconds = startSeconds,
         .durationSeconds = endSeconds - startSeconds,
@@ -497,6 +590,7 @@ static bool process_text_packet(PBSubtitleFrameRenderer *renderer, AVPacket *pac
             durationMilliseconds
         );
     }
+    renderer->assFrameCached = false;
     bool storedCue = append_text_cue(renderer, &subtitle, startSeconds, endSeconds);
     avsubtitle_free(&subtitle);
     return storedCue;
@@ -937,31 +1031,45 @@ bool PBSubtitleFrameRendererCopyTextCue(
     return true;
 }
 
-static PBSubtitleFrameResult copy_pixels(
+static PBSubtitleFrameResult copy_pixels_with_hash(
     PBSubtitleFrameRenderer *renderer,
     const uint8_t *pixels,
     PBSubtitleFrameInfo info,
+    uint64_t hash,
+    uint64_t knownChangeIdentifier,
     CFDataRef *dataOut,
     PBSubtitleFrameInfo *infoOut
 ) {
-    size_t byteCount = (size_t)info.bytesPerRow * (size_t)info.contentHeight;
-    uint64_t hash = fnv1a(
-        (const uint8_t *)&info,
-        offsetof(PBSubtitleFrameInfo, changeIdentifier),
-        1469598103934665603ULL
-    );
-    hash = fnv1a(pixels, byteCount, hash);
+    if (renderer->hadFrame && renderer->lastHash == hash &&
+        knownChangeIdentifier != 0 && knownChangeIdentifier == renderer->changeIdentifier) {
+        info.changeIdentifier = renderer->changeIdentifier;
+        *infoOut = info;
+        return PBSubtitleFrameResultUnchanged;
+    }
     if (!renderer->hadFrame || renderer->lastHash != hash) {
         renderer->changeIdentifier++;
         renderer->lastHash = hash;
     }
     renderer->hadFrame = true;
     info.changeIdentifier = renderer->changeIdentifier;
+    size_t byteCount = (size_t)info.bytesPerRow * (size_t)info.contentHeight;
     CFDataRef data = CFDataCreate(kCFAllocatorDefault, pixels, (CFIndex)byteCount);
     if (!data) return PBSubtitleFrameResultError;
     *dataOut = data;
     *infoOut = info;
     return PBSubtitleFrameResultFrame;
+}
+
+static PBSubtitleFrameResult copy_pixels(
+    PBSubtitleFrameRenderer *renderer,
+    const uint8_t *pixels,
+    PBSubtitleFrameInfo info,
+    uint64_t knownChangeIdentifier,
+    CFDataRef *dataOut,
+    PBSubtitleFrameInfo *infoOut
+) {
+    uint64_t hash = compute_frame_hash(&info, pixels);
+    return copy_pixels_with_hash(renderer, pixels, info, hash, knownChangeIdentifier, dataOut, infoOut);
 }
 
 static PBSubtitleFrameResult copy_empty_frame(PBSubtitleFrameRenderer *renderer, PBSubtitleFrameInfo *infoOut) {
@@ -1002,13 +1110,19 @@ static PBSubtitleFrameResult copy_ass_frame(
     double timeSeconds,
     int viewportWidth,
     int viewportHeight,
+    uint64_t knownChangeIdentifier,
     CFDataRef *dataOut,
     PBSubtitleFrameInfo *infoOut
 ) {
     int width = viewportWidth > 0 ? viewportWidth : 1920;
     int height = viewportHeight > 0 ? viewportHeight : 1080;
-    ass_set_frame_size(renderer->assRenderer, width, height);
-    ass_set_storage_size(renderer->assRenderer, width, height);
+    if (width != renderer->lastAssViewportWidth || height != renderer->lastAssViewportHeight) {
+        ass_set_frame_size(renderer->assRenderer, width, height);
+        ass_set_storage_size(renderer->assRenderer, width, height);
+        renderer->lastAssViewportWidth = width;
+        renderer->lastAssViewportHeight = height;
+        renderer->assFrameCached = false;
+    }
     int changed = 0;
     ASS_Image *images = ass_render_frame(
         renderer->assRenderer,
@@ -1016,7 +1130,19 @@ static PBSubtitleFrameResult copy_ass_frame(
         llround(timeSeconds * 1000.0),
         &changed
     );
-    (void)changed;
+    if (images == NULL) {
+        renderer->assFrameCached = true;
+        return copy_empty_frame(renderer, infoOut);
+    }
+    if (changed == 0 && renderer->assFrameCached) {
+        if (!renderer->hadFrame) {
+            return copy_empty_frame(renderer, infoOut);
+        }
+        if (knownChangeIdentifier != 0 && knownChangeIdentifier == renderer->changeIdentifier) {
+            *infoOut = renderer->lastAssInfo;
+            return PBSubtitleFrameResultUnchanged;
+        }
+    }
     int minX = width;
     int minY = height;
     int maxX = 0;
@@ -1032,7 +1158,10 @@ static PBSubtitleFrameResult copy_ass_frame(
         maxX = x1 > maxX ? x1 : maxX;
         maxY = y1 > maxY ? y1 : maxY;
     }
-    if (maxX <= minX || maxY <= minY) return copy_empty_frame(renderer, infoOut);
+    if (maxX <= minX || maxY <= minY) {
+        renderer->assFrameCached = true;
+        return copy_empty_frame(renderer, infoOut);
+    }
 
     int contentWidth = maxX - minX;
     int contentHeight = maxY - minY;
@@ -1044,13 +1173,16 @@ static PBSubtitleFrameResult copy_ass_frame(
         unsigned int green = (image->color >> 16) & 0xff;
         unsigned int blue = (image->color >> 8) & 0xff;
         unsigned int opacity = 255 - (image->color & 0xff);
-        for (int y = 0; y < image->h; y++) {
+        if (opacity == 0) continue;
+        int startY = image->dst_y < minY ? minY - image->dst_y : 0;
+        int endY = image->dst_y + image->h > maxY ? maxY - image->dst_y : image->h;
+        int startX = image->dst_x < minX ? minX - image->dst_x : 0;
+        int endX = image->dst_x + image->w > maxX ? maxX - image->dst_x : image->w;
+        for (int y = startY; y < endY; y++) {
             int destinationY = image->dst_y + y;
-            if (destinationY < minY || destinationY >= maxY) continue;
             const uint8_t *coverage = image->bitmap + y * image->stride;
-            for (int x = 0; x < image->w; x++) {
-                int destinationX = image->dst_x + x;
-                if (destinationX < minX || destinationX >= maxX) continue;
+            uint8_t *rowDestination = pixels + (size_t)(destinationY - minY) * (size_t)contentWidth * 4;
+            for (int x = startX; x < endX; x++) {
                 unsigned int alpha = coverage[x] * opacity / 255;
                 if (alpha == 0) continue;
                 uint8_t source[4] = {
@@ -1059,11 +1191,15 @@ static PBSubtitleFrameResult copy_ass_frame(
                     (uint8_t)(red * alpha / 255),
                     (uint8_t)alpha,
                 };
-                size_t destinationIndex = (
-                    (size_t)(destinationY - minY) * (size_t)contentWidth +
-                    (size_t)(destinationX - minX)
-                ) * 4;
-                blend_premultiplied_bgra(pixels + destinationIndex, source);
+                uint8_t *dst = rowDestination + (size_t)(image->dst_x + x - minX) * 4;
+                if (alpha == 255) {
+                    dst[0] = source[0];
+                    dst[1] = source[1];
+                    dst[2] = source[2];
+                    dst[3] = 255;
+                } else {
+                    blend_premultiplied_bgra(dst, source);
+                }
             }
         }
     }
@@ -1082,14 +1218,26 @@ static PBSubtitleFrameResult copy_ass_frame(
         .startSeconds = cueStart,
         .endSeconds = cueEnd,
     };
-    PBSubtitleFrameResult result = copy_pixels(renderer, pixels, info, dataOut, infoOut);
+    PBSubtitleFrameResult result = copy_pixels(
+        renderer,
+        pixels,
+        info,
+        knownChangeIdentifier,
+        dataOut,
+        infoOut
+    );
     free(pixels);
+    if (result == PBSubtitleFrameResultFrame || result == PBSubtitleFrameResultUnchanged) {
+        renderer->lastAssInfo = *infoOut;
+        renderer->assFrameCached = true;
+    }
     return result;
 }
 
 static PBSubtitleFrameResult copy_bitmap_frame(
     PBSubtitleFrameRenderer *renderer,
     double timeSeconds,
+    uint64_t knownChangeIdentifier,
     CFDataRef *dataOut,
     PBSubtitleFrameInfo *infoOut,
     char *errorBuffer,
@@ -1101,7 +1249,15 @@ static PBSubtitleFrameResult copy_bitmap_frame(
         if (!entry || !entry->pixels || timeSeconds >= entry->endSeconds - 0.001) {
             return copy_empty_frame(renderer, infoOut);
         }
-        return copy_pixels(renderer, entry->pixels, entry->info, dataOut, infoOut);
+        return copy_pixels_with_hash(
+            renderer,
+            entry->pixels,
+            entry->info,
+            entry->contentHash,
+            knownChangeIdentifier,
+            dataOut,
+            infoOut
+        );
     }
 
     size_t low = 0;
@@ -1186,7 +1342,53 @@ static PBSubtitleFrameResult copy_bitmap_frame(
     if (!entry || !entry->pixels || timeSeconds >= entry->endSeconds - 0.001) {
         return copy_empty_frame(renderer, infoOut);
     }
-    return copy_pixels(renderer, entry->pixels, entry->info, dataOut, infoOut);
+    return copy_pixels_with_hash(
+        renderer,
+        entry->pixels,
+        entry->info,
+        entry->contentHash,
+        knownChangeIdentifier,
+        dataOut,
+        infoOut
+    );
+}
+
+PBSubtitleFrameResult PBSubtitleFrameRendererCopyFrameIfChanged(
+    PBSubtitleFrameRenderer *renderer,
+    double timeSeconds,
+    int viewportWidth,
+    int viewportHeight,
+    uint64_t knownChangeIdentifier,
+    CFDataRef *bgraDataOut,
+    PBSubtitleFrameInfo *infoOut,
+    char *errorBuffer,
+    size_t errorBufferSize
+) {
+    if (!renderer || !isfinite(timeSeconds) || !bgraDataOut || !infoOut) {
+        set_error(errorBuffer, errorBufferSize, "Invalid subtitle frame copy call");
+        return PBSubtitleFrameResultError;
+    }
+    *bgraDataOut = NULL;
+    if (is_bitmap_codec(renderer->codecID)) {
+        return copy_bitmap_frame(
+            renderer,
+            timeSeconds,
+            knownChangeIdentifier,
+            bgraDataOut,
+            infoOut,
+            errorBuffer,
+            errorBufferSize
+        );
+    }
+    return copy_ass_frame(
+        renderer,
+        timeSeconds,
+        viewportWidth,
+        viewportHeight,
+        knownChangeIdentifier,
+        bgraDataOut,
+        infoOut
+    );
 }
 
 PBSubtitleFrameResult PBSubtitleFrameRendererCopyFrame(
@@ -1199,13 +1401,15 @@ PBSubtitleFrameResult PBSubtitleFrameRendererCopyFrame(
     char *errorBuffer,
     size_t errorBufferSize
 ) {
-    if (!renderer || !isfinite(timeSeconds) || !bgraDataOut || !infoOut) {
-        set_error(errorBuffer, errorBufferSize, "Invalid subtitle frame copy call");
-        return PBSubtitleFrameResultError;
-    }
-    *bgraDataOut = NULL;
-    if (is_bitmap_codec(renderer->codecID)) {
-        return copy_bitmap_frame(renderer, timeSeconds, bgraDataOut, infoOut, errorBuffer, errorBufferSize);
-    }
-    return copy_ass_frame(renderer, timeSeconds, viewportWidth, viewportHeight, bgraDataOut, infoOut);
+    return PBSubtitleFrameRendererCopyFrameIfChanged(
+        renderer,
+        timeSeconds,
+        viewportWidth,
+        viewportHeight,
+        0,
+        bgraDataOut,
+        infoOut,
+        errorBuffer,
+        errorBufferSize
+    );
 }

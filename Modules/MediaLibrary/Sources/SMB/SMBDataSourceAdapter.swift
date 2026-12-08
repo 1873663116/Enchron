@@ -26,22 +26,37 @@ public nonisolated enum SMBError: LocalizedError, Sendable {
 nonisolated final class SMBDataSourceAdapter: DataSourceConnecting, FileProviding, @unchecked Sendable {
     private(set) public var connectionStatus: FileBrowsingDomain.ConnectionStatus = .disconnected
     private let credentialStore: CredentialStoring?
+    private let connectionFactory: (@Sendable (SMBSession) throws -> any SMBConnectionProviding)?
     private let filter = FileBrowsingDomain.FileFilter.playable
-    private var serverConnection: SMBServerConnection?
+    private let stateLock = NSLock()
+    private var serverConnection: (any SMBConnectionProviding)?
+    private var initialShares: [String]?
     public var ownerDataSourceID = UUID()
     public private(set) var currentConnectionInfo: FileBrowsingDomain.ConnectionInfo?
     private var connectedShareName: String?
 
-    init(credentialStore: CredentialStoring? = nil) { self.credentialStore = credentialStore }
+    init(
+        credentialStore: CredentialStoring? = nil,
+        connectionFactory: (@Sendable (SMBSession) throws -> any SMBConnectionProviding)? = nil
+    ) {
+        self.credentialStore = credentialStore
+        self.connectionFactory = connectionFactory
+    }
     deinit { disconnect() }
 
     public func connect(with info: FileBrowsingDomain.ConnectionInfo) async throws {
         connectionStatus = .connecting
         do {
             let session = try resolveSession(for: info)
-            let connection = try SMBConnectionPool.shared.connection(for: session.identity) { try Self.makeManager(for: session) }
-            _ = try await connection.listShares()
+            let connection: any SMBConnectionProviding
+            if let connectionFactory {
+                connection = try connectionFactory(session)
+            } else {
+                connection = try SMBConnectionPool.shared.connection(for: session.identity) { try Self.makeManager(for: session) }
+            }
+            let shares = try await connection.listShares().map(\.name).filter { !$0.hasSuffix("$") }.sorted()
             serverConnection = connection
+            stateLock.withLock { initialShares = shares }
             currentConnectionInfo = info
             connectionStatus = .connected
         } catch {
@@ -67,7 +82,57 @@ nonisolated final class SMBDataSourceAdapter: DataSourceConnecting, FileProvidin
         serverConnection = nil
         currentConnectionInfo = nil
         connectedShareName = nil
+        stateLock.withLock { initialShares = nil }
         connectionStatus = .disconnected
+    }
+
+    public func listDirectory(at path: String) async throws -> (files: [FileBrowsingDomain.MediaFile], folders: [FileBrowsingDomain.MediaFolder]) {
+        guard let connection = serverConnection, currentConnectionInfo != nil else { throw SMBError.notConnected }
+        if Self.normalizeAbsolutePath(path) == "/" {
+            let cachedShares = stateLock.withLock { () -> [String]? in
+                let value = initialShares
+                initialShares = nil
+                return value
+            }
+            let shares: [String]
+            if let cachedShares {
+                shares = cachedShares
+            } else {
+                shares = try await listShares()
+            }
+            let folders = shares.map { shareName in
+                let folderPath = "/\(shareName)"
+                return FileBrowsingDomain.MediaFolder(
+                    name: shareName, dataSourceID: ownerDataSourceID, path: folderPath,
+                    url: URL(string: "smb://placeholder\(folderPath)") ?? URL(fileURLWithPath: folderPath)
+                )
+            }
+            return (files: [], folders: folders)
+        }
+        let smbPath = try await prepareShare(for: path)
+        let items = try await connection.directoryItems(atPath: smbPath)
+        var files: [FileBrowsingDomain.MediaFile] = []
+        var folders: [FileBrowsingDomain.MediaFolder] = []
+        for item in items {
+            if item.isDirectory {
+                guard item.name != ".", item.name != ".." else { continue }
+                let folderPath = Self.childPath(named: item.name, in: path)
+                folders.append(FileBrowsingDomain.MediaFolder(
+                    name: item.name, dataSourceID: ownerDataSourceID, path: folderPath,
+                    url: URL(string: "smb://placeholder\(folderPath)") ?? URL(fileURLWithPath: folderPath),
+                    modifiedAt: item.modifiedAt
+                ))
+            } else {
+                let fullPath = Self.childPath(named: item.name, in: path)
+                let fileURL = URL(string: "smb://placeholder\(fullPath)") ?? URL(fileURLWithPath: fullPath)
+                guard filter.matches(fileURL: fileURL) else { continue }
+                files.append(FileBrowsingDomain.MediaFile(
+                    name: item.name, sizeInBytes: item.sizeInBytes, modifiedAt: item.modifiedAt,
+                    fileExtension: (item.name as NSString).pathExtension, url: fileURL
+                ))
+            }
+        }
+        return (files: files, folders: folders)
     }
 
     public func listContents(at path: String) async throws -> [FileBrowsingDomain.MediaFile] { try await listFiles(at: path, matching: filter) }
@@ -222,13 +287,13 @@ nonisolated final class SMBDataSourceAdapter: DataSourceConnecting, FileProvidin
 
 private nonisolated final class SMBByteRangeSource: MediaByteRangeSource, @unchecked Sendable {
     let byteStreamAttributes: MediaByteStreamAttributes
-    private let connection: SMBServerConnection
+    private let connection: any SMBConnectionProviding
     private let shareName: String
     private let path: String
     private let lock = NSLock()
     private var currentContentLength: Int64?
 
-    init(connection: SMBServerConnection, shareName: String, path: String, reportedContentLength: Int64) {
+    init(connection: any SMBConnectionProviding, shareName: String, path: String, reportedContentLength: Int64) {
         self.connection = connection
         self.shareName = shareName
         self.path = path
@@ -253,11 +318,11 @@ private nonisolated final class SMBByteRangeSource: MediaByteRangeSource, @unche
 }
 
 private nonisolated final class SMBBluRayDiscFileSystem: BluRayDiscFileSystem, @unchecked Sendable {
-    private let connection: SMBServerConnection
+    private let connection: any SMBConnectionProviding
     private let shareName: String
     private let rootPath: String
 
-    init(connection: SMBServerConnection, shareName: String, rootPath: String) {
+    init(connection: any SMBConnectionProviding, shareName: String, rootPath: String) {
         self.connection = connection
         self.shareName = shareName
         self.rootPath = rootPath
@@ -282,7 +347,7 @@ private nonisolated final class SMBBluRayDiscFileSystem: BluRayDiscFileSystem, @
 }
 
 private nonisolated struct SMBBluRayDiscFile: BluRayDiscRandomAccessFile, Sendable {
-    let connection: SMBServerConnection
+    let connection: any SMBConnectionProviding
     let shareName: String
     let path: String
     let reportedSize: Int64
@@ -330,7 +395,16 @@ nonisolated final class SMBConnectionPool: @unchecked Sendable {
     }
 }
 
-actor SMBServerConnection {
+nonisolated protocol SMBConnectionProviding: Sendable {
+    func listShares() async throws -> [(name: String, comment: String)]
+    func connectShare(name: String) async throws
+    func directoryItems(atPath path: String) async throws -> [SMBServerConnection.DirectoryItem]
+    func directoryItems(shareName: String, atPath path: String) async throws -> [SMBServerConnection.DirectoryItem]
+    func contentLength(shareName: String, path: String) async throws -> Int64
+    func contents(shareName: String, atPath path: String, range: Range<UInt64>) async throws -> Data
+}
+
+actor SMBServerConnection: SMBConnectionProviding {
     struct DirectoryItem: Sendable {
         let name: String
         let isDirectory: Bool

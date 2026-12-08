@@ -8,6 +8,7 @@ import GameStreaming
 import MediaLibrary
 import MediaServer
 import MediaSource
+import Network
 import Playback
 import PlaybackCore
 #if os(visionOS)
@@ -372,6 +373,14 @@ final class TestCommandChannel {
         let id: String
         let verb: String
         let args: [String: String]
+        let token: String?
+
+        init(id: String, verb: String, args: [String: String], token: String? = nil) {
+            self.id = id
+            self.verb = verb
+            self.args = args
+            self.token = token
+        }
     }
 
     private struct Response: Encodable {
@@ -418,9 +427,14 @@ final class TestCommandChannel {
     private let commandsURL: URL
     private let responsesURL: URL
     private let responseSessionURL: URL
+    private let channelEndpointURL: URL
+    private let channelToken = UUID().uuidString
     private let inboxURL: URL
     private let embyRuntimeIdentityURL: URL
     private var pollingTask: Task<Void, Never>?
+    private var tcpServer: TestChannelTCPServer?
+    private var lastHandledCommandID: String?
+    private var lastCommandSignature: (Date, Int)?
 
     init(
         appModel: AppModel,
@@ -454,11 +468,13 @@ final class TestCommandChannel {
         commandsURL = documentsURL.appending(path: "test-commands", directoryHint: .isDirectory)
         responsesURL = documentsURL.appending(path: "test-responses", directoryHint: .isDirectory)
         responseSessionURL = documentsURL.appending(path: "test-response-session.txt")
+        channelEndpointURL = documentsURL.appending(path: "test-channel.json")
         inboxURL = documentsURL.appending(path: "TestMediaInbox", directoryHint: .isDirectory)
         let regressionURL = documentsURL.appending(path: "Regression", directoryHint: .isDirectory)
         embyRuntimeIdentityURL = regressionURL.appending(path: "emby-runtime-identity.json", directoryHint: .notDirectory)
 
         try ensureDirectory(inboxURL, replacingFile: true)
+        try? fileManager.removeItem(at: commandURL)
         try ensureDirectory(commandsURL, replacingFile: false)
         try removeJSONFiles(in: commandsURL)
         try ensureDirectory(responsesURL, replacingFile: false)
@@ -466,11 +482,22 @@ final class TestCommandChannel {
     }
 
     func start() {
+        if tcpServer == nil {
+            let server = TestChannelTCPServer(
+                token: channelToken,
+                endpointURL: channelEndpointURL
+            ) { [weak self] data in
+                guard let self else { return Data("{\"id\":\"\",\"ok\":false}".utf8) }
+                return await self.handleTCPRequest(data)
+            }
+            tcpServer = server
+            server.start()
+        }
         guard pollingTask == nil else { return }
         pollingTask = Task { [weak self] in
             while Task.isCancelled == false {
                 await self?.processRequestIfPresent()
-                try? await Task.sleep(for: .milliseconds(500))
+                try? await Task.sleep(for: .milliseconds(25))
             }
         }
     }
@@ -564,45 +591,99 @@ final class TestCommandChannel {
         }
     }
 
+    private func handleTCPRequest(_ data: Data) async -> Data {
+        let request: Request
+        do {
+            request = try JSONDecoder().decode(Request.self, from: data)
+        } catch {
+            let failure = Response(id: "", ok: false, detail: error.localizedDescription, payload: nil)
+            return (try? JSONEncoder().encode(failure)) ?? Data("{\"id\":\"\",\"ok\":false}".utf8)
+        }
+        guard request.token == channelToken else {
+            let failure = fail(request, "unauthorized test channel token")
+            return (try? JSONEncoder().encode(failure)) ?? Data("{\"id\":\"\",\"ok\":false}".utf8)
+        }
+        let response = await executeRequest(request)
+        return (try? JSONEncoder().encode(response)) ?? Data("{\"id\":\"\",\"ok\":false}".utf8)
+    }
+
+    private func executeRequest(_ request: Request) async -> Response {
+        if let evidenceSession = request.args["evidenceSession"], evidenceSession.isEmpty == false {
+            SurfaceInputProbes.record(
+                "reachability evidence session=\(evidenceSession) command=\(request.id) verb=\(request.verb)",
+                retention: .evidenceSession(evidenceSession)
+            )
+        }
+        recordEvidence("testcmd \(request.verb) begin")
+        let response: Response
+        do {
+            response = try await execute(request)
+        } catch {
+            response = fail(request, error.localizedDescription)
+        }
+        recordEvidence("testcmd \(request.verb) \(response.ok ? "ok" : "failed")")
+        return response
+    }
+
+    private func fileSignature(for url: URL) -> (Date, Int)? {
+        guard let values = try? url.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey]),
+              let modified = values.contentModificationDate,
+              let size = values.fileSize else {
+            return nil
+        }
+        return (modified, size)
+    }
+
     private func processRequestIfPresent() async {
         do {
             guard let requestURL = try nextRequestURL() else { return }
+            let signature = requestURL == commandURL ? fileSignature(for: requestURL) : nil
             let request: Request
             do {
                 request = try JSONDecoder().decode(Request.self, from: Data(contentsOf: requestURL))
             } catch {
-                try? fileManager.removeItem(at: requestURL)
-                throw error
+                if requestURL != commandURL {
+                    try? fileManager.removeItem(at: requestURL)
+                    throw error
+                }
+                return
+            }
+            if requestURL == commandURL && request.id == lastHandledCommandID {
+                lastCommandSignature = signature
+                return
             }
             try prepareEvidenceSession(for: request, requestURL: requestURL)
             let responseURL = responsesURL.appending(path: "\(request.id).json")
             if fileManager.fileExists(atPath: responseURL.path) {
-                if requestURL == commandURL { try fileManager.removeItem(at: requestURL) }
+                if requestURL == commandURL {
+                    lastHandledCommandID = request.id
+                    lastCommandSignature = signature
+                }
                 return
             }
-            if let evidenceSession = request.args["evidenceSession"], evidenceSession.isEmpty == false {
-                SurfaceInputProbes.record(
-                    "reachability evidence session=\(evidenceSession) command=\(request.id) verb=\(request.verb)",
-                    retention: .evidenceSession(evidenceSession)
-                )
-            }
-            recordEvidence("testcmd \(request.verb) begin")
-            let response: Response
-            do {
-                response = try await execute(request)
-            } catch {
-                response = fail(request, error.localizedDescription)
-            }
+            let response = await executeRequest(request)
             try JSONEncoder().encode(response).write(to: responseURL, options: .atomic)
-            recordEvidence("testcmd \(request.verb) \(response.ok ? "ok" : "failed")")
-            if requestURL == commandURL { try fileManager.removeItem(at: requestURL) }
+            if requestURL == commandURL {
+                lastHandledCommandID = request.id
+                lastCommandSignature = signature
+            }
         } catch {
             recordEvidence("testcmd channel failed error=\(error.localizedDescription)")
         }
     }
 
     private func nextRequestURL() throws -> URL? {
-        if fileManager.fileExists(atPath: commandURL.path) { return commandURL }
+        if fileManager.fileExists(atPath: commandURL.path) {
+            let signature = fileSignature(for: commandURL)
+            let alreadyHandled = lastHandledCommandID != nil
+                && signature != nil
+                && lastCommandSignature != nil
+                && signature?.0 == lastCommandSignature?.0
+                && signature?.1 == lastCommandSignature?.1
+            if alreadyHandled == false {
+                return commandURL
+            }
+        }
         let keys: Set<URLResourceKey> = [.contentModificationDateKey]
         return try fileManager.contentsOfDirectory(at: commandsURL, includingPropertiesForKeys: Array(keys))
             .filter { url in
@@ -684,7 +765,7 @@ final class TestCommandChannel {
         case "probeStatus":
             return probeStatus(request)
         case "armTransitionTrace":
-            return try armTransitionTrace(request)
+            return try await armTransitionTrace(request)
         case "disarmTransitionTrace":
             let requestedGeneration = request.args["generation"].flatMap(UInt64.init) ?? playbackSwitchStateRing.snapshot().generation
             let disarmed = playbackSwitchStateRing.disarm(generation: requestedGeneration)
@@ -879,6 +960,8 @@ final class TestCommandChannel {
         case "resetMediaNavigation":
             embySession.debugResetNavigation()
             return ok(request, payload: ["destination=home", "pathDepth=0"])
+        case "clearSessionState":
+            return await clearSessionState(request)
         case "selectMenuItem":
             let target = try requireNonEmpty(request, "target", "selectMenuItem requires a target argument.")
             return try performMenuSelection(request, operation: .select(target: target))
@@ -1229,7 +1312,7 @@ final class TestCommandChannel {
         )
     }
 
-    private func armTransitionTrace(_ request: Request) throws -> Response {
+    private func armTransitionTrace(_ request: Request) async throws -> Response {
         guard let logicalSessionID = playbackRuntime.activeSessionID else {
             throw CommandError(message: "armTransitionTrace requires active playback.")
         }
@@ -1238,6 +1321,12 @@ final class TestCommandChannel {
                 throw CommandError(message: "armTransitionTrace received an unsupported fault.")
             }
             return fault
+        }
+        if settlementFault != nil, playbackSession.presentationTransition != nil {
+            let deadline = Date().addingTimeInterval(5)
+            while playbackSession.presentationTransition != nil, Date() < deadline {
+                try? await Task.sleep(for: .milliseconds(20))
+            }
         }
         let generation = playbackSwitchStateRing.arm(
             context: PlaybackSwitchTraceContext(
@@ -1873,6 +1962,55 @@ final class TestCommandChannel {
         mediaLibrary.allFolders.map { "folder=\($0.name)" } + allReferenceNames.map { "reference=\($0)" }
     }
 
+    private func clearSessionState(_ request: Request) async -> Response {
+        var exitedSpatial = false
+        if let target = playbackSession.playbackPresentation.exitImmersiveTarget {
+            _ = try? playbackSession.requestPlaybackPresentation(
+                target,
+                mediaSessionID: playbackRuntime.activeSessionID,
+                wasPlaying: playbackRuntime.productLifecycle == .playing
+            )
+            exitedSpatial = true
+        }
+        var leftPlayback = false
+        if playbackRuntime.activeSessionID != nil || playbackLauncher.pendingResumeDecision != nil {
+            await playbackLauncher.stopPlaybackAndWait(reason: .backButton)
+            leftPlayback = true
+        }
+        embySession.debugResetNavigation()
+        let state = sessionModalAndSceneState()
+        return ok(request, payload: [
+            "exitedSpatial=\(exitedSpatial)",
+            "leftPlayback=\(leftPlayback)",
+            "hasModal=\(state.hasModal)",
+            "sceneCount=\(state.sceneCount)"
+        ])
+    }
+
+#if os(visionOS)
+    private func sessionModalAndSceneState() -> (hasModal: Bool, sceneCount: Int) {
+        let windowScenes = UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .filter { $0.session.role == .windowApplication && $0.activationState == .foregroundActive }
+        let hasModal = windowScenes.contains { scene in
+            scene.windows.contains { window in
+                hasPresentedModal(window.rootViewController)
+            }
+        }
+        return (hasModal, windowScenes.count)
+    }
+
+    private func hasPresentedModal(_ controller: UIViewController?) -> Bool {
+        guard let controller else { return false }
+        if controller.presentedViewController != nil { return true }
+        return controller.children.contains { hasPresentedModal($0) }
+    }
+#else
+    private func sessionModalAndSceneState() -> (hasModal: Bool, sceneCount: Int) {
+        (false, 1)
+    }
+#endif
+
     private func fileBrowserState() -> [String] {
         [
             "loading=\(fileBrowser.isLoading)",
@@ -1933,6 +2071,143 @@ private func flagValue(_ raw: String?) -> Bool? {
     case "true", "yes", "on": return true
     case "false", "no", "off": return false
     default: return nil
+    }
+}
+
+private nonisolated final class TestChannelTCPServer: @unchecked Sendable {
+    private let queue = DispatchQueue(label: "com.enchron.test-command-channel.tcp")
+    private let token: String
+    private let endpointURL: URL
+    private let handler: @Sendable (Data) async -> Data
+    private var listener: NWListener?
+    private var connections: [ObjectIdentifier: NWConnection] = [:]
+
+    init(token: String, endpointURL: URL, handler: @escaping @Sendable (Data) async -> Data) {
+        self.token = token
+        self.endpointURL = endpointURL
+        self.handler = handler
+    }
+
+    func start() {
+        queue.async { [weak self] in
+            self?.startOnQueue()
+        }
+    }
+
+    private func startOnQueue() {
+        guard listener == nil else { return }
+        let parameters = NWParameters.tcp
+        if let tcpOptions = parameters.defaultProtocolStack.transportProtocol as? NWProtocolTCP.Options {
+            tcpOptions.noDelay = true
+        }
+        parameters.allowLocalEndpointReuse = true
+        parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
+        guard let created = try? NWListener(using: parameters, on: .any) else { return }
+        created.stateUpdateHandler = { [weak self, weak created] state in
+            guard let self, let created else { return }
+            self.handleListenerState(state, listener: created)
+        }
+        created.newConnectionHandler = { [weak self] connection in
+            self?.accept(connection)
+        }
+        listener = created
+        created.start(queue: queue)
+    }
+
+    private func handleListenerState(_ state: NWListener.State, listener: NWListener) {
+        guard self.listener === listener else { return }
+        switch state {
+        case .ready:
+            guard let port = listener.port?.rawValue else { return }
+            let payload: [String: Any] = [
+                "port": Int(port),
+                "token": token,
+                "pid": Int(ProcessInfo.processInfo.processIdentifier)
+            ]
+            if let data = try? JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys]) {
+                try? data.write(to: endpointURL, options: .atomic)
+            }
+        case .failed, .cancelled:
+            self.listener = nil
+        default:
+            break
+        }
+    }
+
+    private func accept(_ connection: NWConnection) {
+        let key = ObjectIdentifier(connection)
+        connections[key] = connection
+        connection.stateUpdateHandler = { [weak self, weak connection] state in
+            guard let self, let connection else { return }
+            switch state {
+            case .failed, .cancelled:
+                self.connections.removeValue(forKey: ObjectIdentifier(connection))
+            default:
+                break
+            }
+        }
+        connection.start(queue: queue)
+        receiveLoop(connection: connection, buffer: Data())
+    }
+
+    private func receiveLoop(connection: NWConnection, buffer: Data) {
+        connection.receive(minimumIncompleteLength: 1, maximumLength: 1_048_576) { [weak self] data, _, isComplete, error in
+            guard let self else { return }
+            var pending = buffer
+            if let data, data.isEmpty == false {
+                pending.append(data)
+            }
+            var lines: [Data] = []
+            while let newlineIndex = pending.firstIndex(of: 0x0A) {
+                let line = Data(pending[..<newlineIndex])
+                pending.removeSubrange(...newlineIndex)
+                if line.isEmpty == false {
+                    lines.append(line)
+                }
+            }
+            if lines.isEmpty == false {
+                let remaining = pending
+                let shouldClose = isComplete || error != nil
+                Task { [weak self] in
+                    guard let self else { return }
+                    for line in lines {
+                        var reply = await self.handler(line)
+                        reply.append(0x0A)
+                        let sent = await self.send(reply, on: connection)
+                        if sent == false {
+                            self.queue.async { self.close(connection) }
+                            return
+                        }
+                    }
+                    self.queue.async {
+                        if shouldClose {
+                            self.close(connection)
+                        } else {
+                            self.receiveLoop(connection: connection, buffer: remaining)
+                        }
+                    }
+                }
+                return
+            }
+            if isComplete || error != nil {
+                self.close(connection)
+                return
+            }
+            self.receiveLoop(connection: connection, buffer: pending)
+        }
+    }
+
+    private func send(_ data: Data, on connection: NWConnection) async -> Bool {
+        await withCheckedContinuation { continuation in
+            connection.send(content: data, completion: .contentProcessed { error in
+                continuation.resume(returning: error == nil)
+            })
+        }
+    }
+
+    private func close(_ connection: NWConnection) {
+        connections.removeValue(forKey: ObjectIdentifier(connection))
+        connection.cancel()
     }
 }
 

@@ -41,20 +41,20 @@ FIXTURES = (
 
 
 class RemoteSourceTestCase(unittest.TestCase):
-    def setUp(self) -> None:
-        self.temporary = tempfile.TemporaryDirectory(prefix="remote-source-test-")
-        self.addCleanup(self.temporary.cleanup)
-        self.root = Path(self.temporary.name)
-        self.source_root = self.root / "TestMedia"
-        self.source_root.mkdir()
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.temporary = tempfile.TemporaryDirectory(prefix="remote-source-test-")
+        cls.root = Path(cls.temporary.name)
+        cls.source_root = cls.root / "TestMedia"
+        cls.source_root.mkdir()
         entries: list[dict[str, object]] = []
-        self.bytes_by_name: dict[str, bytes] = {}
+        cls.bytes_by_name: dict[str, bytes] = {}
         for identifier, name, content in FIXTURES:
             relative = Path("TestVectors/Enchron/PlaybackBehavior") / name
-            source = self.source_root / relative
+            source = cls.source_root / relative
             source.parent.mkdir(parents=True, exist_ok=True)
             source.write_bytes(content)
-            self.bytes_by_name[name] = content
+            cls.bytes_by_name[name] = content
             entries.append(
                 {
                     "id": identifier,
@@ -62,8 +62,8 @@ class RemoteSourceTestCase(unittest.TestCase):
                     "sha256": hashlib.sha256(content).hexdigest(),
                 }
             )
-        self.registry = self.root / "fixture-registry.json"
-        self.registry.write_text(
+        cls.registry = cls.root / "fixture-registry.json"
+        cls.registry.write_text(
             json.dumps(
                 {
                     "schemaVersion": 2,
@@ -73,23 +73,32 @@ class RemoteSourceTestCase(unittest.TestCase):
             ),
             encoding="utf-8",
         )
-        self.environment_file = self.root / "env"
-        self.environment_file.write_text(
+        cls.environment_file = cls.root / "env"
+        cls.environment_file.write_text(
             "WEBDAV_USER=runtime-user\nWEBDAV_PASSWORD=runtime-password-9g\n",
             encoding="utf-8",
         )
-        self.configuration = remote.ServiceConfiguration(
-            runtime_root=self.root / "runtime",
-            registry_path=self.registry,
-            source_root=self.source_root,
+        cls.configuration = remote.ServiceConfiguration(
+            runtime_root=cls.root / "runtime",
+            registry_path=cls.registry,
+            source_root=cls.source_root,
             bind_host="127.0.0.1",
             port=0,
             allow_loopback=True,
-            environment_file=self.environment_file,
+            environment_file=cls.environment_file,
         )
-        self.controller = remote.RemoteSourceController(self.configuration)
+        cls.controller = remote.RemoteSourceController(cls.configuration)
+        cls.controller.ensure()
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        try:
+            cls.controller.stop()
+        finally:
+            cls.temporary.cleanup()
+
+    def setUp(self) -> None:
         self.identity = self.controller.ensure()
-        self.addCleanup(self.controller.stop)
 
     def runtime(self) -> dict[str, object]:
         return json.loads(self.configuration.runtime_file.read_text(encoding="utf-8"))

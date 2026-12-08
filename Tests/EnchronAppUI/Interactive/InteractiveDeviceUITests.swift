@@ -1,4 +1,5 @@
 import Foundation
+import Network
 import XCTest
 
 nonisolated final class InteractiveDeviceUITests: XCTestCase {
@@ -23,10 +24,30 @@ nonisolated final class InteractiveDeviceUITests: XCTestCase {
         }
         app.launch()
         let channel = try InteractiveDeviceUIChannel(app: app)
+        await channel.startTCPServer()
+        defer { channel.stopTCPServer() }
         try channel.publishReadyState()
 
         while true {
+            if let pendingTCP = channel.dequeueTCPCommand() {
+                if try channel.executeAndReplyTCP(pendingTCP) {
+                    try? await Task.sleep(for: .milliseconds(20))
+                    return
+                }
+                continue
+            }
+            if let command = try channel.consumeCommandIfPresent() {
+                if try channel.executeAndPublish(command) { return }
+                continue
+            }
             let commandArrived = await channel.waitForCommand(within: Self.maximumIdleInterval)
+            if let pendingTCP = channel.dequeueTCPCommand() {
+                if try channel.executeAndReplyTCP(pendingTCP) {
+                    try? await Task.sleep(for: .milliseconds(20))
+                    return
+                }
+                continue
+            }
             guard let command = try channel.consumeCommandIfPresent() else {
                 if commandArrived { continue }
                 return
@@ -42,6 +63,14 @@ private final class InteractiveDeviceUIChannel {
     private static let commandNotification = "com.enchron.interactive-device-ui.command"
     private static let responseNotificationPrefix = "com.enchron.interactive-device-ui.response."
     private static let snapshotValueLimit = 512
+    private static let mainWindowFrameRegex = try? NSRegularExpression(
+        pattern: #"Window \(Main\), 0x[0-9a-f]+, \{\{(-?[\d.]+), (-?[\d.]+)\}, \{(-?[\d.]+), (-?[\d.]+)\}\}"#
+    )
+
+    struct PendingTCPCommand {
+        let data: Data
+        let continuation: CheckedContinuation<Data, Never>
+    }
 
     private let app: XCUIApplication
     private let fileManager = FileManager.default
@@ -53,6 +82,9 @@ private final class InteractiveDeviceUIChannel {
     private let signal: InteractiveDeviceUICommandSignal
     private var mainWindowFrameCache: CGRect??
     private var burstAttachmentRelativePaths: [String] = []
+    private var tcpServer: InteractiveDeviceUITCPServer?
+    private var tcpPort: Int?
+    private var pendingTCPCommands: [PendingTCPCommand] = []
 
     init(app: XCUIApplication) throws {
         self.app = app
@@ -66,12 +98,45 @@ private final class InteractiveDeviceUIChannel {
         if fileManager.fileExists(atPath: commandURL.path) { try fileManager.removeItem(at: commandURL) }
     }
 
+    func startTCPServer() async {
+        guard tcpServer == nil else { return }
+        let server = InteractiveDeviceUITCPServer { [weak self] data in
+            guard let self else { return Data("{\"success\":false,\"message\":\"runner stopped\"}".utf8) }
+            return await self.enqueueTCPCommand(data)
+        }
+        tcpServer = server
+        tcpPort = await server.start()
+    }
+
+    func stopTCPServer() {
+        let pending = pendingTCPCommands
+        pendingTCPCommands.removeAll()
+        for item in pending {
+            item.continuation.resume(returning: Data("{\"success\":false,\"message\":\"runner stopped\"}".utf8))
+        }
+        tcpServer?.stop()
+        tcpServer = nil
+        tcpPort = nil
+    }
+
+    private func enqueueTCPCommand(_ data: Data) async -> Data {
+        await withCheckedContinuation { continuation in
+            pendingTCPCommands.append(PendingTCPCommand(data: data, continuation: continuation))
+            signal.receive()
+        }
+    }
+
+    func dequeueTCPCommand() -> PendingTCPCommand? {
+        guard pendingTCPCommands.isEmpty == false else { return nil }
+        return pendingTCPCommands.removeFirst()
+    }
+
     func publishReadyState() throws {
         try writeJSON(
             InteractiveDeviceUIReadyState(
                 sessionID: sessionID, commandPollMillis: Int(Self.commandPollInterval * 1000),
                 commandNotification: Self.commandNotification, responseNotificationPrefix: Self.responseNotificationPrefix,
-                appState: appStateDescription
+                appState: appStateDescription, tcpPort: tcpPort
             ),
             to: readyURL
         )
@@ -80,11 +145,11 @@ private final class InteractiveDeviceUIChannel {
     func waitForCommand(within maximumIdleInterval: TimeInterval) async -> Bool {
         let deadline = Date().addingTimeInterval(maximumIdleInterval)
         while Date() < deadline {
-            if fileManager.fileExists(atPath: commandURL.path) { return true }
+            if pendingTCPCommands.isEmpty == false || fileManager.fileExists(atPath: commandURL.path) { return true }
             let slice = min(Self.commandPollInterval, deadline.timeIntervalSinceNow)
             if slice > 0, await signal.wait(within: slice) { return true }
         }
-        return fileManager.fileExists(atPath: commandURL.path)
+        return pendingTCPCommands.isEmpty == false || fileManager.fileExists(atPath: commandURL.path)
     }
 
     func consumeCommandIfPresent() throws -> InteractiveDeviceUICommand? {
@@ -99,31 +164,90 @@ private final class InteractiveDeviceUIChannel {
     }
 
     func executeAndPublish(_ command: InteractiveDeviceUICommand) throws -> Bool {
+        let built = try buildResponse(for: command)
+        try writeJSON(built.response, to: responsesURL.appending(path: "\(command.id).json"))
+        CFNotificationCenterPostNotification(
+            CFNotificationCenterGetDarwinNotifyCenter(),
+            CFNotificationName((Self.responseNotificationPrefix + command.id) as CFString),
+            nil, nil, true
+        )
+        return built.shouldStop
+    }
+
+    func executeAndReplyTCP(_ pending: PendingTCPCommand) throws -> Bool {
+        let command: InteractiveDeviceUICommand
+        do {
+            command = try JSONDecoder().decode(InteractiveDeviceUICommand.self, from: pending.data)
+        } catch {
+            let fallback = InteractiveDeviceUIResponse(
+                id: "", sessionID: sessionID, success: false, message: error.localizedDescription,
+                appState: appStateDescription, hierarchy: "", matchedElement: nil, elementAfterAction: nil,
+                screenshotRelativePath: nil, alsoInspected: [], assertAbsentObservations: [],
+                routeElements: [], attachmentRelativePaths: []
+            )
+            let encoded = (try? JSONEncoder().encode(fallback)) ?? Data("{\"success\":false}".utf8)
+            pending.continuation.resume(returning: encoded)
+            return false
+        }
+        guard command.sessionID == sessionID else {
+            let mismatch = InteractiveDeviceUIResponse(
+                id: command.id, sessionID: sessionID, success: false,
+                message: "The command belongs to a previous interactive UI session.",
+                appState: appStateDescription, hierarchy: "", matchedElement: nil, elementAfterAction: nil,
+                screenshotRelativePath: nil, alsoInspected: [], assertAbsentObservations: [],
+                routeElements: [], attachmentRelativePaths: []
+            )
+            let encoded = (try? JSONEncoder().encode(mismatch)) ?? Data("{\"success\":false}".utf8)
+            pending.continuation.resume(returning: encoded)
+            return false
+        }
+        do {
+            let built = try buildResponse(for: command)
+            let encoded = try JSONEncoder().encode(built.response)
+            pending.continuation.resume(returning: encoded)
+            return built.shouldStop
+        } catch {
+            let failure = InteractiveDeviceUIResponse(
+                id: command.id, sessionID: sessionID, success: false, message: error.localizedDescription,
+                appState: appStateDescription, hierarchy: "", matchedElement: nil, elementAfterAction: nil,
+                screenshotRelativePath: nil, alsoInspected: [], assertAbsentObservations: [],
+                routeElements: [], attachmentRelativePaths: []
+            )
+            let encoded = (try? JSONEncoder().encode(failure)) ?? Data("{\"success\":false}".utf8)
+            pending.continuation.resume(returning: encoded)
+            return false
+        }
+    }
+
+    private func buildResponse(for command: InteractiveDeviceUICommand) throws -> (response: InteractiveDeviceUIResponse, shouldStop: Bool) {
         if command.action == .tapFirstMatch {
             let result = executeTapFirstMatch(command)
-            try publish(responseFor: command, success: result.success, message: result.message, matchedElement: result.matchedElement)
-            return false
+            let response = try makeResponse(
+                responseFor: command, success: result.success, message: result.message, matchedElement: result.matchedElement
+            )
+            return (response, false)
         }
         if command.action == .tapSequence {
             let result = executeTapSequence(command)
-            try publish(
+            let response = try makeResponse(
                 responseFor: command, success: result.success, message: result.message, matchedElement: nil,
                 alsoInspected: result.alsoInspected, assertAbsentObservations: result.assertAbsentObservations, routeElements: result.routeElements
             )
-            return false
+            return (response, false)
         }
-        let wantsObservation = command.includeHierarchy == true
-        let observationBefore = command.action == .snapshot || !wantsObservation ? nil : matchedElementObservation(for: command)
+        let wantsElementObservation = command.includeHierarchy == true
+            || (command.action == .snapshot && (command.identifier != nil || command.label != nil))
+        let observationBefore = command.action == .snapshot || !wantsElementObservation ? nil : matchedElementObservation(for: command)
         let result = execute(command)
-        let observationAfter = wantsObservation ? matchedElementObservation(for: command) : nil
+        let observationAfter = wantsElementObservation ? matchedElementObservation(for: command) : nil
         let tapStep = command.identifier ?? command.label ?? ""
-        try publish(
+        let response = try makeResponse(
             responseFor: command, success: result.success, message: result.message,
             matchedElement: command.action == .snapshot ? observationAfter : observationBefore,
             elementAfterAction: observationAfter,
             assertAbsentObservations: command.action == .tap && result.success ? inspectIdentifiers(command.assertAbsent, afterStep: tapStep) : []
         )
-        return command.action == .stop
+        return (response, command.action == .stop)
     }
 
     private func executeTapCandidates(_ command: InteractiveDeviceUICommand, stopOnFirst: Bool) -> (success: Bool, message: String) {
@@ -413,12 +537,12 @@ private final class InteractiveDeviceUIChannel {
 #endif
     }
 
-    private func publish(
+    private func makeResponse(
         responseFor command: InteractiveDeviceUICommand, success: Bool, message: String,
         matchedElement: InteractiveDeviceUIElementObservation?, elementAfterAction: InteractiveDeviceUIElementObservation? = nil,
         alsoInspected: [InteractiveDeviceUIInspectedElement] = [], assertAbsentObservations: [InteractiveDeviceUIInspectedElement] = [],
         routeElements: [InteractiveDeviceUIElementObservation] = []
-    ) throws {
+    ) throws -> InteractiveDeviceUIResponse {
         let attachmentRelativePaths = burstAttachmentRelativePaths
         burstAttachmentRelativePaths = []
         let screenshotName: String?
@@ -429,17 +553,29 @@ private final class InteractiveDeviceUIChannel {
             try capturedScreenPNG(identifier: command.screenshotIdentifier).write(to: responsesURL.appending(path: name), options: .atomic)
             screenshotName = "responses/\(name)"
         }
-        try writeJSON(
-            InteractiveDeviceUIResponse(
-                id: command.id, sessionID: sessionID, success: success, message: message, appState: appStateDescription,
-                hierarchy: command.includeHierarchy == false ? "" : app.debugDescription,
-                matchedElement: matchedElement, elementAfterAction: elementAfterAction,
-                screenshotRelativePath: screenshotName, alsoInspected: alsoInspected,
-                assertAbsentObservations: assertAbsentObservations, routeElements: routeElements,
-                attachmentRelativePaths: attachmentRelativePaths
-            ),
-            to: responsesURL.appending(path: "\(command.id).json")
+        return InteractiveDeviceUIResponse(
+            id: command.id, sessionID: sessionID, success: success, message: message, appState: appStateDescription,
+            hierarchy: command.includeHierarchy == false ? "" : app.debugDescription,
+            matchedElement: matchedElement, elementAfterAction: elementAfterAction,
+            screenshotRelativePath: screenshotName, alsoInspected: alsoInspected,
+            assertAbsentObservations: assertAbsentObservations, routeElements: routeElements,
+            attachmentRelativePaths: attachmentRelativePaths
         )
+    }
+
+    private func publish(
+        responseFor command: InteractiveDeviceUICommand, success: Bool, message: String,
+        matchedElement: InteractiveDeviceUIElementObservation?, elementAfterAction: InteractiveDeviceUIElementObservation? = nil,
+        alsoInspected: [InteractiveDeviceUIInspectedElement] = [], assertAbsentObservations: [InteractiveDeviceUIInspectedElement] = [],
+        routeElements: [InteractiveDeviceUIElementObservation] = []
+    ) throws {
+        let response = try makeResponse(
+            responseFor: command, success: success, message: message,
+            matchedElement: matchedElement, elementAfterAction: elementAfterAction,
+            alsoInspected: alsoInspected, assertAbsentObservations: assertAbsentObservations,
+            routeElements: routeElements
+        )
+        try writeJSON(response, to: responsesURL.appending(path: "\(command.id).json"))
         CFNotificationCenterPostNotification(
             CFNotificationCenterGetDarwinNotifyCenter(),
             CFNotificationName((Self.responseNotificationPrefix + command.id) as CFString),
@@ -494,9 +630,8 @@ private final class InteractiveDeviceUIChannel {
 
     private func mainWindowFrame() -> CGRect? {
         if let cached = mainWindowFrameCache { return cached }
-        let pattern = #"Window \(Main\), 0x[0-9a-f]+, \{\{(-?[\d.]+), (-?[\d.]+)\}, \{(-?[\d.]+), (-?[\d.]+)\}\}"#
         var frame: CGRect?
-        if let regex = try? NSRegularExpression(pattern: pattern) {
+        if let regex = Self.mainWindowFrameRegex {
             let desc = app.debugDescription
             if let match = regex.firstMatch(in: desc, range: NSRange(desc.startIndex..., in: desc)) {
                 let values = (1...4).compactMap { Range(match.range(at: $0), in: desc).flatMap { Double(desc[$0]) }.map { CGFloat($0) } }
@@ -551,6 +686,7 @@ private struct InteractiveDeviceUIReadyState: Codable {
     let commandNotification: String
     let responseNotificationPrefix: String
     let appState: String
+    let tcpPort: Int?
 }
 
 private struct InteractiveDeviceUICommand: Codable {
@@ -660,7 +796,7 @@ private final class InteractiveDeviceUICommandSignal {
         }
     }
 
-    private func receive() {
+    func receive() {
         if continuation != nil { finish(commandArrived: true) } else { signalIsPending = true }
     }
 
@@ -670,5 +806,167 @@ private final class InteractiveDeviceUICommandSignal {
         guard let continuation else { return }
         self.continuation = nil
         continuation.resume(returning: commandArrived)
+    }
+}
+
+private nonisolated final class InteractiveDeviceUITCPServer: @unchecked Sendable {
+    private let queue = DispatchQueue(label: "com.enchron.interactive-device-ui.tcp")
+    private let handler: @Sendable (Data) async -> Data
+    private var listener: NWListener?
+    private var connections: [ObjectIdentifier: NWConnection] = [:]
+    private var startupContinuation: CheckedContinuation<Int?, Never>?
+
+    init(handler: @escaping @Sendable (Data) async -> Data) {
+        self.handler = handler
+    }
+
+    func start() async -> Int? {
+        await withCheckedContinuation { continuation in
+            queue.async { [weak self] in
+                guard let self else {
+                    continuation.resume(returning: nil)
+                    return
+                }
+                self.startupContinuation = continuation
+                self.startOnQueue()
+                self.queue.asyncAfter(deadline: .now() + .seconds(2)) { [weak self] in
+                    self?.resolveStartup(nil)
+                }
+            }
+        }
+    }
+
+    func stop() {
+        queue.async { [weak self] in
+            guard let self else { return }
+            self.resolveStartup(nil)
+            self.listener?.cancel()
+            self.listener = nil
+            for connection in self.connections.values {
+                connection.cancel()
+            }
+            self.connections.removeAll()
+        }
+    }
+
+    private func resolveStartup(_ port: Int?) {
+        guard let continuation = startupContinuation else { return }
+        startupContinuation = nil
+        continuation.resume(returning: port)
+    }
+
+    private func startOnQueue() {
+        guard listener == nil else {
+            resolveStartup(listener?.port.map { Int($0.rawValue) })
+            return
+        }
+        let parameters = NWParameters.tcp
+        if let tcpOptions = parameters.defaultProtocolStack.transportProtocol as? NWProtocolTCP.Options {
+            tcpOptions.noDelay = true
+        }
+        parameters.allowLocalEndpointReuse = true
+        parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
+        guard let created = try? NWListener(using: parameters, on: .any) else {
+            resolveStartup(nil)
+            return
+        }
+        created.stateUpdateHandler = { [weak self, weak created] state in
+            guard let self, let created else { return }
+            self.handleListenerState(state, listener: created)
+        }
+        created.newConnectionHandler = { [weak self] connection in
+            self?.accept(connection)
+        }
+        listener = created
+        created.start(queue: queue)
+    }
+
+    private func handleListenerState(_ state: NWListener.State, listener: NWListener) {
+        guard self.listener === listener else { return }
+        switch state {
+        case .ready:
+            resolveStartup(listener.port.map { Int($0.rawValue) })
+        case .failed, .cancelled:
+            self.listener = nil
+            resolveStartup(nil)
+        default:
+            break
+        }
+    }
+
+    private func accept(_ connection: NWConnection) {
+        let key = ObjectIdentifier(connection)
+        connections[key] = connection
+        connection.stateUpdateHandler = { [weak self, weak connection] state in
+            guard let self, let connection else { return }
+            switch state {
+            case .failed, .cancelled:
+                self.connections.removeValue(forKey: ObjectIdentifier(connection))
+            default:
+                break
+            }
+        }
+        connection.start(queue: queue)
+        receiveLoop(connection: connection, buffer: Data())
+    }
+
+    private func receiveLoop(connection: NWConnection, buffer: Data) {
+        connection.receive(minimumIncompleteLength: 1, maximumLength: 1_048_576) { [weak self] data, _, isComplete, error in
+            guard let self else { return }
+            var pending = buffer
+            if let data, data.isEmpty == false {
+                pending.append(data)
+            }
+            var lines: [Data] = []
+            while let newlineIndex = pending.firstIndex(of: 0x0A) {
+                let line = Data(pending[..<newlineIndex])
+                pending.removeSubrange(...newlineIndex)
+                if line.isEmpty == false {
+                    lines.append(line)
+                }
+            }
+            if lines.isEmpty == false {
+                let remaining = pending
+                let shouldClose = isComplete || error != nil
+                Task { [weak self] in
+                    guard let self else { return }
+                    for line in lines {
+                        var reply = await self.handler(line)
+                        reply.append(0x0A)
+                        let sent = await self.send(reply, on: connection)
+                        if sent == false {
+                            self.queue.async { self.close(connection) }
+                            return
+                        }
+                    }
+                    self.queue.async {
+                        if shouldClose {
+                            self.close(connection)
+                        } else {
+                            self.receiveLoop(connection: connection, buffer: remaining)
+                        }
+                    }
+                }
+                return
+            }
+            if isComplete || error != nil {
+                self.close(connection)
+                return
+            }
+            self.receiveLoop(connection: connection, buffer: pending)
+        }
+    }
+
+    private func send(_ data: Data, on connection: NWConnection) async -> Bool {
+        await withCheckedContinuation { continuation in
+            connection.send(content: data, completion: .contentProcessed { error in
+                continuation.resume(returning: error == nil)
+            })
+        }
+    }
+
+    private func close(_ connection: NWConnection) {
+        connections.removeValue(forKey: ObjectIdentifier(connection))
+        connection.cancel()
     }
 }

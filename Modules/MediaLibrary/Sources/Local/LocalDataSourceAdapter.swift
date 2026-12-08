@@ -30,6 +30,45 @@ nonisolated final class LocalDataSourceAdapter: LocalFileSource, @unchecked Send
         connectionStatus = .disconnected
     }
 
+    public func listDirectory(at path: String) async throws -> (files: [FileBrowsingDomain.MediaFile], folders: [FileBrowsingDomain.MediaFolder]) {
+        struct DirectoryListing: Sendable {
+            let files: [FileBrowsingDomain.MediaFile]
+            let folders: [FileBrowsingDomain.MediaFolder]
+        }
+        let dir = try directoryURL(for: path)
+        let listing = try await onIO {
+            let keys: [URLResourceKey] = [.isDirectoryKey, .isRegularFileKey, .fileSizeKey, .contentModificationDateKey]
+            let keySet = Set(keys)
+            let contents = try self.fileManager.contentsOfDirectory(
+                at: dir, includingPropertiesForKeys: keys, options: [.skipsHiddenFiles]
+            )
+            var files: [FileBrowsingDomain.MediaFile] = []
+            var folders: [FileBrowsingDomain.MediaFolder] = []
+            for url in contents {
+                let values = try? url.resourceValues(forKeys: keySet)
+                if values?.isDirectory == true {
+                    folders.append(FileBrowsingDomain.MediaFolder(
+                        name: url.lastPathComponent,
+                        dataSourceID: self.ownerDataSourceID,
+                        path: url.path,
+                        url: url,
+                        modifiedAt: values?.contentModificationDate
+                    ))
+                } else if values?.isRegularFile == true, self.filter.matches(fileURL: url) {
+                    files.append(FileBrowsingDomain.MediaFile(
+                        name: url.lastPathComponent,
+                        sizeInBytes: Int64(values?.fileSize ?? 0),
+                        modifiedAt: values?.contentModificationDate ?? .distantPast,
+                        fileExtension: url.pathExtension,
+                        url: url
+                    ))
+                }
+            }
+            return DirectoryListing(files: files, folders: folders)
+        }
+        return (files: listing.files, folders: listing.folders)
+    }
+
     public func listContents(at path: String) async throws -> [FileBrowsingDomain.MediaFile] {
         let dir = try directoryURL(for: path)
         return try await onIO { try self.loadMediaFiles(in: dir, filter: self.filter) }

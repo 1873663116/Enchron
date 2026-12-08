@@ -219,7 +219,7 @@ public struct MediaServerArtworkEvidenceLoader: Sendable {
                 )
             }
             guard let source = CGImageSourceCreateWithData(data as CFData, nil),
-                  let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else {
+                  let image = CGImageSourceCreateImageAtIndex(source, 0, [kCGImageSourceShouldCacheImmediately: true] as CFDictionary) else {
                 return failure(
                     request: request,
                     key: key,
@@ -227,7 +227,7 @@ public struct MediaServerArtworkEvidenceLoader: Sendable {
                     reason: "response-image-invalid"
                 )
             }
-            try store.store(image, for: key)
+            try store.store(image, rawData: data, for: key)
             let digest = SHA256.hash(data: data)
                 .map { String(format: "%02x", $0) }
                 .joined()

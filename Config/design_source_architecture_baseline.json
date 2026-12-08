@@ -137,12 +137,6 @@
     {
       "rule": "production-hardcoded-visual",
       "path": "Modules/Playback/Views/PlaybackTopActions.swift",
-      "signature": ".frame(width: 48, height: 48)",
-      "count": 1
-    },
-    {
-      "rule": "production-hardcoded-visual",
-      "path": "Modules/Playback/Views/PlaybackTopActions.swift",
       "signature": "VStack(alignment: .leading, spacing: 2) {",
       "count": 2
     },

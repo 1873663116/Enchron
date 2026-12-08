@@ -18,6 +18,7 @@ final class CoreTextSubtitleFrameRenderer: SubtitleFrameRendering, @unchecked Se
     private let lock = NSLock()
     private var style: CoreTextSubtitleStyle
     private var cues: [PlaybackSubtitleCue]
+    private var cuePrefixMaxEnds: [CMTime]
     private var lastText: String?
     private var lastFrame: PlaybackSubtitleFrame?
     private var changeIdentifier: UInt64 = 0
@@ -32,7 +33,11 @@ final class CoreTextSubtitleFrameRenderer: SubtitleFrameRendering, @unchecked Se
         self.track = track
         resolveStyle = style
         self.style = style()
-        cues = try source.textCues(for: track)
+        let initialCues = try source.textCues(for: track).sorted {
+            CMTimeCompare($0.timeRange.start, $1.timeRange.start) < 0
+        }
+        cues = initialCues
+        cuePrefixMaxEnds = Self.buildPrefixMaxEnds(for: initialCues)
         settingsObserver = NotificationCenter.default.addObserver(
             forName: CoreTextSubtitleStyle.settingsChangedNotification,
             object: nil,
@@ -67,6 +72,7 @@ final class CoreTextSubtitleFrameRenderer: SubtitleFrameRendering, @unchecked Se
         lock.withLock {
             cues.append(contentsOf: arrived)
             cues.sort { CMTimeCompare($0.timeRange.start, $1.timeRange.start) < 0 }
+            cuePrefixMaxEnds = Self.buildPrefixMaxEnds(for: cues)
         }
         return arrived
     }
@@ -78,14 +84,7 @@ final class CoreTextSubtitleFrameRenderer: SubtitleFrameRendering, @unchecked Se
     ) throws -> PlaybackSubtitleFrame? {
         guard time.isNumeric else { return nil }
         return lock.withLock {
-            let text = cues
-                .filter {
-                    CMTimeCompare(time, $0.timeRange.start) >= 0
-                        && CMTimeCompare(time, $0.timeRange.end) < 0
-                }
-                .map(\.text)
-                .filter { !$0.isEmpty }
-                .joined(separator: "\n")
+            let text = Self.activeText(in: cues, prefixMaxEnds: cuePrefixMaxEnds, at: time)
             if text == lastText { return lastFrame }
             lastText = text
             changeIdentifier &+= 1
@@ -94,6 +93,80 @@ final class CoreTextSubtitleFrameRenderer: SubtitleFrameRendering, @unchecked Se
                 : Self.rasterize(text, changeIdentifier: changeIdentifier, style: style)
             return lastFrame
         }
+    }
+
+    static func buildPrefixMaxEnds(for sortedCues: [PlaybackSubtitleCue]) -> [CMTime] {
+        guard !sortedCues.isEmpty else { return [] }
+        var result: [CMTime] = []
+        result.reserveCapacity(sortedCues.count)
+        var runningMax = sortedCues[0].timeRange.end
+        for cue in sortedCues {
+            let end = cue.timeRange.end
+            if CMTimeCompare(end, runningMax) > 0 {
+                runningMax = end
+            }
+            result.append(runningMax)
+        }
+        return result
+    }
+
+    static func activeCueRange(
+        in sortedCues: [PlaybackSubtitleCue],
+        prefixMaxEnds: [CMTime],
+        at time: CMTime
+    ) -> Range<Int> {
+        guard !sortedCues.isEmpty, sortedCues.count == prefixMaxEnds.count else { return 0..<0 }
+        var low = 0
+        var high = sortedCues.count
+        while low < high {
+            let mid = low + (high - low) / 2
+            if CMTimeCompare(sortedCues[mid].timeRange.start, time) <= 0 {
+                low = mid + 1
+            } else {
+                high = mid
+            }
+        }
+        let upperBound = low
+        guard upperBound > 0 else { return 0..<0 }
+        low = 0
+        high = upperBound
+        while low < high {
+            let mid = low + (high - low) / 2
+            if CMTimeCompare(prefixMaxEnds[mid], time) <= 0 {
+                low = mid + 1
+            } else {
+                high = mid
+            }
+        }
+        return low..<upperBound
+    }
+
+    private static func activeText(
+        in sortedCues: [PlaybackSubtitleCue],
+        prefixMaxEnds: [CMTime],
+        at time: CMTime
+    ) -> String {
+        let range = activeCueRange(in: sortedCues, prefixMaxEnds: prefixMaxEnds, at: time)
+        guard !range.isEmpty else { return "" }
+        var first: String?
+        var combined: [String]?
+        for index in range {
+            let cue = sortedCues[index]
+            guard CMTimeCompare(time, cue.timeRange.end) < 0, !cue.text.isEmpty else { continue }
+            if let existing = first {
+                if combined == nil {
+                    combined = [existing, cue.text]
+                } else {
+                    combined?.append(cue.text)
+                }
+            } else {
+                first = cue.text
+            }
+        }
+        if let combined {
+            return combined.joined(separator: "\n")
+        }
+        return first ?? ""
     }
 
     static func rasterize(
@@ -209,21 +282,36 @@ final class CoreTextSubtitleFrameRenderer: SubtitleFrameRendering, @unchecked Se
         var minY = height
         var maxX = -1
         var maxY = -1
-        for y in 0..<height {
-            for x in 0..<width where pixels[y * bytesPerRow + x * 4 + 3] > 0 {
-                minX = min(minX, x)
-                maxX = max(maxX, x)
-                minY = min(minY, y)
-                maxY = max(maxY, y)
+        pixels.withUnsafeBytes { rawBuffer in
+            let words = rawBuffer.bindMemory(to: UInt32.self)
+            for y in 0..<height {
+                let rowOffset = y * width
+                var rowHasInk = false
+                for x in 0..<width where (words[rowOffset + x] & 0xFF00_0000) != 0 {
+                    if x < minX { minX = x }
+                    if x > maxX { maxX = x }
+                    rowHasInk = true
+                }
+                if rowHasInk {
+                    if y < minY { minY = y }
+                    maxY = y
+                }
             }
         }
         guard maxX >= minX, maxY >= minY else { return nil }
         let contentWidth = maxX - minX + 1
         let contentHeight = maxY - minY + 1
-        var cropped = Data(capacity: contentWidth * 4 * contentHeight)
-        for row in 0..<contentHeight {
-            let sourceStart = (minY + row) * bytesPerRow + minX * 4
-            cropped.append(contentsOf: pixels[sourceStart..<sourceStart + contentWidth * 4])
+        let croppedBytesPerRow = contentWidth * 4
+        var cropped = Data(count: croppedBytesPerRow * contentHeight)
+        cropped.withUnsafeMutableBytes { dstBuffer in
+            pixels.withUnsafeBytes { srcBuffer in
+                guard let dstBase = dstBuffer.baseAddress, let srcBase = srcBuffer.baseAddress else { return }
+                for row in 0..<contentHeight {
+                    let srcPtr = srcBase.advanced(by: (minY + row) * bytesPerRow + minX * 4)
+                    let dstPtr = dstBase.advanced(by: row * croppedBytesPerRow)
+                    memcpy(dstPtr, srcPtr, croppedBytesPerRow)
+                }
+            }
         }
         let blockTop = CGFloat(canvasHeight) - bottomMargin - blockHeight
         return PlaybackSubtitleFrame(

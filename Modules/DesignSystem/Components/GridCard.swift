@@ -114,31 +114,34 @@ public struct GridCard: View {
     private var hoverRevealGroup: EnchronHoverGroup { EnchronHoverGroup(id: "grid-card-thumbnail-info", in: hoverNamespace, behavior: .followsGroup) }
 
     public var body: some View {
-        if isSkeleton {
-            cardVisual
-                .redacted(reason: .placeholder)
-                .opacity(isSkeletonPulsing ? DesignTokens.Card.skeletonMinimumOpacity : 1)
-                .task(id: reduceMotion) {
-                    if reduceMotion { isSkeletonPulsing = false } else { withAnimation(DesignTokens.AnimationToken.skeleton) { isSkeletonPulsing = true } }
-                }
-                .accessibilityHidden(true)
-        } else if let action {
-            cardVisual
-                .onTapGesture(perform: action)
-                .accessibilityElement(children: .ignore)
-                .accessibilityIdentifier(resolvedIdentifier)
-                .accessibilityLabel(resolvedLabel)
-                .accessibilityAddTraits(.isButton)
-                .accessibilityAddTraits(isSelected ? .isSelected : [])
-                .accessibilityValue(isSelected ? "Selected" : "Not selected", isEnabled: selectionEnabled)
-                .accessibilityAction { action() }
-        } else {
-            cardVisual
-                .accessibilityElement(children: .ignore)
-                .accessibilityIdentifier(resolvedIdentifier)
-                .accessibilityLabel(resolvedLabel)
-                .accessibilityAddTraits(.isButton)
+        Group {
+            if isSkeleton {
+                cardVisual
+                    .redacted(reason: .placeholder)
+                    .opacity(isSkeletonPulsing ? DesignTokens.Card.skeletonMinimumOpacity : 1)
+                    .task(id: reduceMotion) {
+                        if reduceMotion { isSkeletonPulsing = false } else { withAnimation(DesignTokens.AnimationToken.skeleton) { isSkeletonPulsing = true } }
+                    }
+                    .accessibilityHidden(true)
+            } else if let action {
+                cardVisual
+                    .onTapGesture(perform: action)
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityIdentifier(resolvedIdentifier)
+                    .accessibilityLabel(resolvedLabel)
+                    .accessibilityAddTraits(.isButton)
+                    .accessibilityAddTraits(isSelected ? .isSelected : [])
+                    .accessibilityValue(isSelected ? "Selected" : "Not selected", isEnabled: selectionEnabled)
+                    .accessibilityAction { action() }
+            } else {
+                cardVisual
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityIdentifier(resolvedIdentifier)
+                    .accessibilityLabel(resolvedLabel)
+                    .accessibilityAddTraits(.isButton)
+            }
         }
+        .layoutValue(key: FlowGridItemSizeKey.self, value: cardSize)
     }
 
     private var cardVisual: some View {
@@ -193,6 +196,11 @@ public struct GridCard: View {
     private var captionBelowThumbnail: String? {
         if case let .episode(episode) = variant { return episode.numberLabel }
         return title
+    }
+
+    private var cardSize: CGSize {
+        let captionHeight = captionBelowThumbnail == nil ? 0 : DesignTokens.Card.captionLineHeight + 2 * DesignTokens.Card.paddingV
+        return CGSize(width: cardWidth, height: thumbnailHeight + captionHeight)
     }
 
     private var selectionIndicator: some View {
@@ -264,13 +272,14 @@ public struct GridCard: View {
 
     private func episodeCaption(_ episode: EpisodeState) -> some View {
         thumbnailCaption {
-            ViewThatFits(in: .vertical) {
-                episodeCaptionText(episode, overviewLineLimit: 6)
-                episodeCaptionText(episode, overviewLineLimit: 5)
-                episodeCaptionText(episode, overviewLineLimit: 4)
-                episodeCaptionText(episode, overviewLineLimit: 3)
-                episodeCaptionText(episode, overviewLineLimit: 2)
-                episodeCaptionText(episode, overviewLineLimit: 1)
+            if let overview = episode.overview, !overview.isEmpty {
+                ViewThatFits(in: .vertical) {
+                    episodeCaptionText(episode, overviewLineLimit: 5)
+                    episodeCaptionText(episode, overviewLineLimit: 3)
+                    episodeCaptionText(episode, overviewLineLimit: 1)
+                    episodeCaptionText(episode, overviewLineLimit: 0)
+                }
+            } else {
                 episodeCaptionText(episode, overviewLineLimit: 0)
             }
         }

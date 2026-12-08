@@ -1,17 +1,25 @@
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
+import contextlib
 import hashlib
+import importlib.util
+import io
 import re
 import json
 import subprocess
 import sys
 import time
+import traceback
 from pathlib import Path
 from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import compile as compiler_module
 import known
-from report import EXIT_OK, EXIT_TERMINAL, write_json
+import machine as machine_module
+from loader import LoadRefusal
+from report import EXIT_OK, EXIT_TERMINAL, render_diagnostics, write_json
 
 
 RUN_VERIFICATION = Path("Scripts/rules/run_verification.py")
@@ -76,38 +84,117 @@ def run_gate(root: Path, evidence_root: Path) -> dict[str, Any]:
     return payload
 
 
-def run_code_only(root: Path, evidence_root: Path) -> dict[str, Any]:
-    started = time.monotonic()
-    results = []
-    for name in CODE_ONLY_CHECKERS:
-        script = root / "Scripts" / "rules" / name
-        if not script.exists():
-            results.append({"checker": name, "exitCode": None, "detail": "absent"})
-            continue
-        completed = subprocess.run(
-            [sys.executable, str(script)], capture_output=True, text=True, cwd=str(root)
-        )
-        results.append(
-            {
-                "checker": name,
-                "exitCode": completed.returncode,
-                "stderr": completed.stderr[-4000:],
-            }
-        )
-    model = subprocess.run(
-        [sys.executable, str(root / "Scripts" / "console" / "cli.py"),
-         "--root", str(root), "plan", "check"],
+PARALLEL_SUBPROCESS_CODE_CHECKERS = frozenset(
+    {"verify_swiftlint.py", "check_no_literal_rfc1918.py"}
+)
+
+
+def _run_checker_subprocess(name: str, script: Path, root: Path) -> dict[str, Any]:
+    completed = subprocess.run(
+        [sys.executable, str(script)],
         capture_output=True,
         text=True,
         cwd=str(root),
     )
-    results.append(
-        {
-            "checker": "plan-check",
-            "exitCode": model.returncode,
-            "stderr": (model.stderr or model.stdout)[-4000:],
+    return {
+        "checker": name,
+        "exitCode": completed.returncode,
+        "stderr": completed.stderr[-4000:],
+    }
+
+
+def _run_checker_in_process(name: str, script: Path) -> dict[str, Any]:
+    rules_dir = str(script.parent)
+    added_path = False
+    if rules_dir not in sys.path:
+        sys.path.insert(0, rules_dir)
+        added_path = True
+    module_name = f"_static_code_only_{script.stem}_{abs(hash(str(script)))}"
+    saved_argv = sys.argv
+    stdout = io.StringIO()
+    stderr = io.StringIO()
+    code = 0
+    try:
+        sys.argv = [str(script)]
+        with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+            spec = importlib.util.spec_from_file_location(module_name, script)
+            if spec is None or spec.loader is None:
+                return {"checker": name, "exitCode": 1, "stderr": f"cannot load {script}"}
+            module = importlib.util.module_from_spec(spec)
+            sys.modules[module_name] = module
+            spec.loader.exec_module(module)
+            entry = getattr(module, "main", None)
+            if entry is None:
+                code = 1
+                stderr.write("no main()\n")
+            else:
+                try:
+                    outcome = entry()
+                    code = 0 if outcome in (None, 0) else int(outcome)
+                except SystemExit as exit_requested:
+                    code = int(exit_requested.code or 0)
+    except BaseException:
+        stderr.write(traceback.format_exc())
+        code = 1
+    finally:
+        sys.argv = saved_argv
+        sys.modules.pop(module_name, None)
+        if added_path:
+            try:
+                sys.path.remove(rules_dir)
+            except ValueError:
+                pass
+    return {
+        "checker": name,
+        "exitCode": code,
+        "stderr": stderr.getvalue()[-4000:],
+    }
+
+
+def _run_plan_check_in_process(root: Path) -> dict[str, Any]:
+    try:
+        findings = compiler_module.check_all(root, None, machine_module.synthetic("linux"))
+    except LoadRefusal as refusal:
+        detail = f"{refusal.code}  {refusal.source or 'unknown'}  {refusal.message}"
+        return {"checker": "plan-check", "exitCode": 3, "stderr": detail[-4000:]}
+    except BaseException:
+        return {"checker": "plan-check", "exitCode": 1, "stderr": traceback.format_exc()[-4000:]}
+    if not findings:
+        return {"checker": "plan-check", "exitCode": 0, "stderr": "every unit compiles and is reachable from a feature map\n"}
+    return {
+        "checker": "plan-check",
+        "exitCode": 3,
+        "stderr": render_diagnostics(findings)[-4000:],
+    }
+
+
+def run_code_only(root: Path, evidence_root: Path) -> dict[str, Any]:
+    started = time.monotonic()
+    by_name: dict[str, dict[str, Any]] = {}
+    async_scripts: list[tuple[str, Path]] = []
+    inline_scripts: list[tuple[str, Path]] = []
+    for name in CODE_ONLY_CHECKERS:
+        script = root / "Scripts" / "rules" / name
+        if not script.exists():
+            by_name[name] = {"checker": name, "exitCode": None, "detail": "absent"}
+        elif name in PARALLEL_SUBPROCESS_CODE_CHECKERS:
+            async_scripts.append((name, script))
+        else:
+            inline_scripts.append((name, script))
+
+    with ThreadPoolExecutor(max_workers=max(1, len(async_scripts))) as pool:
+        futures = {
+            name: pool.submit(_run_checker_subprocess, name, script, root)
+            for name, script in async_scripts
         }
-    )
+        for name, script in inline_scripts:
+            by_name[name] = _run_checker_in_process(name, script)
+        plan_result = _run_plan_check_in_process(root)
+        for name, future in futures.items():
+            by_name[name] = future.result()
+
+    results = [by_name[name] for name in CODE_ONLY_CHECKERS]
+    results.append(plan_result)
     duration_ms = int((time.monotonic() - started) * 1000)
     failed = [item for item in results if item["exitCode"] not in (0, None)]
     payload = {
@@ -122,14 +209,18 @@ def run_code_only(root: Path, evidence_root: Path) -> dict[str, Any]:
     return payload
 
 
-CHECK_LINE = re.compile(r"^\s+(PASS|FAIL|SKIP)\s+(\S+)\s+([0-9.]+)s\s*$", re.MULTILINE)
+CHECK_LINE = re.compile(r"^\s+(ok|PASS|FAIL|SKIP)\s+(\S+)\s+([0-9.]+)s\s*$", re.MULTILINE)
 LAYER_LINE = re.compile(r"^\[(PASS|FAIL)\]\s+([^:]+):\s*(.*)$", re.MULTILINE)
 FAILED_TEST = re.compile(r'✘ Test "([^"]+)" failed after', re.MULTILINE)
 
 
 def _check_breakdown(output: str) -> list[dict[str, Any]]:
     checks = [
-        {"checker": name, "state": state, "durationMs": int(float(seconds) * 1000)}
+        {
+            "checker": name,
+            "state": "PASS" if state == "ok" else state,
+            "durationMs": int(float(seconds) * 1000),
+        }
         for state, name, seconds in CHECK_LINE.findall(output)
     ]
     checks.extend(

@@ -1162,12 +1162,18 @@ static bool begin_demux_source_prefetch(PBFFmpegDemuxSource *source) {
 }
 
 static void release_stream_locked(PBFFmpegDemuxSource *source, PBFFmpegPacketQueue *queue) {
-    if (queue->bufferedByteCount > 0) {
+    bool wasSubscribed = queue->subscribers > 0;
+    if (wasSubscribed && queue->bufferedByteCount > 0) {
+        int64_t *pool = packet_queue_byte_pool(source, queue);
+        *pool -= queue->bufferedByteCount;
+        if (*pool < 0) *pool = 0;
         source->retainedByteCount += queue->bufferedByteCount;
-        trim_retained_packet_queue(source, queue);
     }
     queue->subscribers = 0;
     queue->ownerToken = 0;
+    if (wasSubscribed && queue->bufferedByteCount > 0) {
+        trim_retained_packet_queue(source, queue);
+    }
 }
 
 static void unsubscribe_from_demux_stream(PBFFmpegDemuxSource *source, int streamIndex) {
@@ -1188,6 +1194,11 @@ uint64_t PBFFmpegDemuxSourceTakeOverStream(
         (unsigned int)streamIndex >= source->queueCount) return 0;
     pthread_mutex_lock(&source->lock);
     PBFFmpegPacketQueue *queue = &source->queues[streamIndex];
+    bool wasUnsubscribed = queue->subscribers == 0;
+    if (wasUnsubscribed && queue->bufferedByteCount > 0) {
+        source->retainedByteCount -= queue->bufferedByteCount;
+        if (source->retainedByteCount < 0) source->retainedByteCount = 0;
+    }
     source->lastQueuedTimestamps[streamIndex] = AV_NOPTS_VALUE;
     source->replayThroughTimestamps[streamIndex] = AV_NOPTS_VALUE;
     source->replayCaughtUp[streamIndex] = true;
@@ -1195,6 +1206,9 @@ uint64_t PBFFmpegDemuxSourceTakeOverStream(
     uint64_t token = source->nextSubscriptionToken;
     queue->ownerToken = token;
     queue->subscribers = 1;
+    if (wasUnsubscribed && queue->bufferedByteCount > 0) {
+        *packet_queue_byte_pool(source, queue) += queue->bufferedByteCount;
+    }
     trim_packet_queue_before_timestamp(source, queue, minimumTimestampMicroseconds);
     pthread_cond_broadcast(&source->changed);
     pthread_mutex_unlock(&source->lock);

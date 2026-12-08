@@ -129,13 +129,20 @@ def legacy_sources(root: Path) -> tuple[Path, ...]:
 def audit_repository(root: Path) -> list[Violation]:
     violations: list[Violation] = []
     writes: list[tuple[WriteIdentity, int]] = []
+    source_cache: dict[Path, str] = {}
 
     for source_path in swift_sources(root):
         relative_path = source_path.relative_to(root)
         source = source_path.read_text(encoding="utf-8")
+        source_cache[source_path] = source
+        if "userVisibleIssue" not in source:
+            continue
         masked = swift_masking.mask_noncode(source)
+        matches = list(ISSUE_WRITE_PATTERN.finditer(masked))
+        if not matches:
+            continue
         regions = function_regions(masked)
-        for match in ISSUE_WRITE_PATTERN.finditer(masked):
+        for match in matches:
             line = masked.count("\n", 0, match.start()) + 1
             writes.append(
                 (
@@ -177,7 +184,10 @@ def audit_repository(root: Path) -> list[Violation]:
             Violation(OWNER, 1, "playback-issue-owner-missing", "owner file is missing")
         )
     else:
-        owner_source = swift_masking.mask_noncode(owner_path.read_text(encoding="utf-8"))
+        owner_raw = source_cache.get(owner_path)
+        if owner_raw is None:
+            owner_raw = owner_path.read_text(encoding="utf-8")
+        owner_source = swift_masking.mask_noncode(owner_raw)
         if READ_ONLY_PROPERTY_PATTERN.search(owner_source) is None:
             violations.append(
                 Violation(
@@ -189,9 +199,16 @@ def audit_repository(root: Path) -> list[Violation]:
             )
 
     for source_path in legacy_sources(root):
+        source = source_cache.get(source_path)
+        if source is None:
+            source = source_path.read_text(encoding="utf-8")
+        if not any(identifier in source for identifier in LEGACY_IDENTIFIERS):
+            continue
         relative_path = source_path.relative_to(root)
-        masked = swift_masking.mask_noncode(source_path.read_text(encoding="utf-8"))
+        masked = swift_masking.mask_noncode(source)
         for identifier in LEGACY_IDENTIFIERS:
+            if identifier not in masked:
+                continue
             for match in re.finditer(rf"\b{re.escape(identifier)}\b", masked):
                 violations.append(
                     Violation(

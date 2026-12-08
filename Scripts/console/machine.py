@@ -12,7 +12,9 @@ from model import MachineProfile
 DEVICE_UDID = re.compile(r"\b([0-9A-F]{8}-[0-9A-F]{8,24})\b")
 
 
-def probe() -> MachineProfile:
+def probe(
+    *, include_devices: bool = True, include_physical: bool = True
+) -> MachineProfile:
     capabilities = {"python"}
     if platform.system() == "Darwin":
         capabilities.add("mac")
@@ -20,19 +22,27 @@ def probe() -> MachineProfile:
             capabilities.add("xcode")
         if shutil.which("xcrun"):
             capabilities.add("simulator")
-    physical = physical_vision_pro()
-    if physical:
-        capabilities.add("physical-device")
+    if "mac" in capabilities:
+        capabilities.add("daemon")
+    if not include_devices:
+        return MachineProfile(
+            capabilities=frozenset(capabilities), target=None, physical=None
+        )
+    physical = physical_vision_pro() if include_physical else None
     target = (
         os.environ.get("ENCHRON_TARGET_DEVICE")
         or os.environ.get("ENCHRON_CORE_DEVICE")
         or _booted_simulator()
-        or physical
     )
+    if target is None and physical is None and not include_physical:
+        physical = physical_vision_pro()
+        target = physical
+    elif target is None:
+        target = physical
+    if physical:
+        capabilities.add("physical-device")
     if target:
         capabilities.add("device")
-    if "mac" in capabilities:
-        capabilities.add("daemon")
     return MachineProfile(
         capabilities=frozenset(capabilities), target=target, physical=physical
     )
@@ -101,7 +111,12 @@ def synthetic(name: str) -> MachineProfile:
     return MachineProfile(capabilities=table[name], target=None)
 
 
-def load(name: str | None) -> MachineProfile:
+def load(
+    name: str | None,
+    *,
+    include_devices: bool = True,
+    include_physical: bool = True,
+) -> MachineProfile:
     if name:
         return synthetic(name)
-    return probe()
+    return probe(include_devices=include_devices, include_physical=include_physical)

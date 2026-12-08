@@ -3,6 +3,7 @@ from __future__ import annotations
 import contextlib
 import io
 import json
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -224,22 +225,37 @@ class FailureParsingTests(unittest.TestCase):
 
 
 class MainRecordTests(unittest.TestCase):
-    def repository(self) -> Path:
-        scratch = tempfile.TemporaryDirectory()
-        self.addCleanup(scratch.cleanup)
-        root = Path(scratch.name)
-        self.git(root, "init", "-q", "-b", "main")
-        self.git(root, "config", "user.email", "tests@example.com")
-        self.git(root, "config", "user.name", "tests")
-        return root
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls._template = tempfile.TemporaryDirectory()
+        root = Path(cls._template.name)
+        cls._run_git(root, "init", "-q", "-b", "main")
+        cls._run_git(root, "config", "user.email", "tests@example.com")
+        cls._run_git(root, "config", "user.name", "tests")
+        cls._template_root = root
 
-    def git(self, root: Path, *arguments: str) -> subprocess.CompletedProcess:
+    @classmethod
+    def tearDownClass(cls) -> None:
+        cls._template.cleanup()
+
+    @staticmethod
+    def _run_git(root: Path, *arguments: str) -> subprocess.CompletedProcess:
         return subprocess.run(
             ["git", "-C", str(root), *arguments],
             check=True,
             capture_output=True,
             text=True,
         )
+
+    def repository(self) -> Path:
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        root = Path(scratch.name) / "repo"
+        shutil.copytree(self._template_root, root)
+        return root
+
+    def git(self, root: Path, *arguments: str) -> subprocess.CompletedProcess:
+        return self._run_git(root, *arguments)
 
     def test_declarations_are_read_from_main_not_from_the_branch(self) -> None:
         root = self.repository()
@@ -332,21 +348,13 @@ class RenderingTests(unittest.TestCase):
 
 
 class GateIntegrationTests(unittest.TestCase):
-    def git(self, root: Path, *arguments: str) -> subprocess.CompletedProcess:
-        return subprocess.run(
-            ["git", "-C", str(root), *arguments],
-            check=True,
-            capture_output=True,
-            text=True,
-        )
-
-    def repository(self, unit_failure: bool = False) -> Path:
-        scratch = tempfile.TemporaryDirectory()
-        self.addCleanup(scratch.cleanup)
-        root = Path(scratch.name)
-        self.git(root, "init", "-q", "-b", "main")
-        self.git(root, "config", "user.email", "tests@example.com")
-        self.git(root, "config", "user.name", "tests")
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls._template = tempfile.TemporaryDirectory()
+        root = Path(cls._template.name)
+        cls._run_git(root, "init", "-q", "-b", "main")
+        cls._run_git(root, "config", "user.email", "tests@example.com")
+        cls._run_git(root, "config", "user.name", "tests")
         declaration = root / "Config/console/known-failures.md"
         declaration.parent.mkdir(parents=True)
         declaration.write_text(
@@ -356,8 +364,31 @@ class GateIntegrationTests(unittest.TestCase):
             "---\n",
             encoding="utf-8",
         )
-        self.git(root, "add", ".")
-        self.git(root, "commit", "-q", "-m", "declarations")
+        cls._run_git(root, "add", ".")
+        cls._run_git(root, "commit", "-q", "-m", "declarations")
+        cls._template_root = root
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        cls._template.cleanup()
+
+    @staticmethod
+    def _run_git(root: Path, *arguments: str) -> subprocess.CompletedProcess:
+        return subprocess.run(
+            ["git", "-C", str(root), *arguments],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+
+    def git(self, root: Path, *arguments: str) -> subprocess.CompletedProcess:
+        return self._run_git(root, *arguments)
+
+    def repository(self, unit_failure: bool = False) -> Path:
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        root = Path(scratch.name) / "repo"
+        shutil.copytree(self._template_root, root)
         failure_line = '✘ Test "PlaybackTests/testSeek" failed after 1.0 s\n'
         console = root / "Scripts" / "console"
         console.mkdir(parents=True)
@@ -402,14 +433,56 @@ class GateIntegrationTests(unittest.TestCase):
         )
         return root
 
-    def run_gate(self, root: Path) -> tuple[int, dict]:
+    def run_gate(self, root: Path, *, use_subprocess: bool = False) -> tuple[int, dict]:
         evidence = root / "TestEvidence" / "console"
-        with contextlib.redirect_stdout(io.StringIO()):
+        if use_subprocess:
+            with contextlib.redirect_stdout(io.StringIO()):
+                return merge_gate.run_gate(root, None, evidence)
+
+        def fake_invoke(
+            repo_root: Path, environment: dict[str, str], arguments: list[str], timeout: int
+        ) -> subprocess.CompletedProcess[str]:
+            log = repo_root / "TestEvidence" / "console" / "tiers" / "unit.log"
+            unit_failed = log.is_file()
+            static = {
+                "exitCode": 0,
+                "checks": [
+                    {
+                        "checker": "no-literal-rfc1918",
+                        "state": "known",
+                        "detail": "declared",
+                    }
+                ],
+            }
+            unit = (
+                {"exitCode": 1, "passed": False, "log": str(log)}
+                if unit_failed
+                else {"exitCode": 0, "passed": True, "log": None}
+            )
+            build = {"exitCode": 0, "durationMs": 1}
+            if "static" in arguments:
+                target = evidence / "static" / "last-run.json"
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text(json.dumps(static), encoding="utf-8")
+            elif "build" in arguments:
+                target = evidence / "tiers" / "build.json"
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text(json.dumps(build), encoding="utf-8")
+            elif "unit" in arguments:
+                target = evidence / "tiers" / "unit.json"
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text(json.dumps(unit), encoding="utf-8")
+            return subprocess.CompletedProcess(arguments, 0, stdout="", stderr="")
+
+        with (
+            unittest.mock.patch.object(merge_gate, "_invoke", side_effect=fake_invoke),
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
             return merge_gate.run_gate(root, None, evidence)
 
     def test_a_declared_failure_produces_yellow_and_evidence(self) -> None:
         root = self.repository()
-        exit_code, summary = self.run_gate(root)
+        exit_code, summary = self.run_gate(root, use_subprocess=True)
         self.assertEqual(exit_code, 0)
         self.assertEqual(summary["status"], merge_gate.YELLOW)
         self.assertTrue(

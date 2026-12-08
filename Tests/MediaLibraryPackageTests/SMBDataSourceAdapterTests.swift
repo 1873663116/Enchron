@@ -216,6 +216,86 @@ struct SMBDataSourceAdapterTests {
         _ = try? await request.value
         #expect(state.withLock(\.cancelled) == true)
     }
+
+    @Test("SMB single-pass directory listing uses one directoryItems call and matches separate listings")
+    func singlePassDirectoryListing() async throws {
+        let modified = Date(timeIntervalSince1970: 1_794_693_600)
+        let connection = StubSMBConnection(
+            shares: [(name: "Media", comment: ""), (name: "IPC$", comment: ""), (name: "Archive", comment: "")],
+            itemsByPath: [
+                "/Movies": [
+                    .init(name: ".", isDirectory: true, sizeInBytes: 0, modifiedAt: modified),
+                    .init(name: "..", isDirectory: true, sizeInBytes: 0, modifiedAt: modified),
+                    .init(name: "Season 1", isDirectory: true, sizeInBytes: 0, modifiedAt: modified),
+                    .init(name: "Feature.mkv", isDirectory: false, sizeInBytes: 4_096, modifiedAt: modified),
+                    .init(name: "notes.txt", isDirectory: false, sizeInBytes: 128, modifiedAt: modified)
+                ]
+            ]
+        )
+        let adapter = SMBDataSourceAdapter(connectionFactory: { _ in connection })
+        let ownerID = UUID()
+        adapter.ownerDataSourceID = ownerID
+        try await adapter.connect(with: try .remote(sourceType: .smb, address: "smb://nas.local:445", username: "viewer"))
+        #expect(connection.listSharesCallCount == 1)
+
+        let rootListing = try await adapter.listDirectory(at: "/")
+        #expect(connection.listSharesCallCount == 1)
+        #expect(rootListing.files.isEmpty)
+        #expect(rootListing.folders.map(\.name) == ["Archive", "Media"])
+
+        let movieListing = try await adapter.listDirectory(at: "/Media/Movies")
+        #expect(connection.directoryItemsCallCount == 1)
+        #expect(movieListing.files.map(\.name) == ["Feature.mkv"])
+        #expect(movieListing.files.first?.sizeInBytes == 4_096)
+        #expect(movieListing.folders.map(\.name) == ["Season 1"])
+        #expect(movieListing.folders.first?.modifiedAt == modified)
+        #expect(movieListing.folders.first?.dataSourceID == ownerID)
+
+        let separateFiles = try await adapter.listContents(at: "/Media/Movies")
+        let separateFolders = try await adapter.listFolders(at: "/Media/Movies")
+        #expect(connection.directoryItemsCallCount == 3)
+        #expect(movieListing.files.map(\.name) == separateFiles.map(\.name))
+        #expect(movieListing.files.map(\.sizeInBytes) == separateFiles.map(\.sizeInBytes))
+        #expect(movieListing.folders == separateFolders)
+    }
+}
+
+private nonisolated final class StubSMBConnection: SMBConnectionProviding, @unchecked Sendable {
+    private struct Counts {
+        var listShares = 0
+        var directoryItems = 0
+    }
+
+    private let shares: [(name: String, comment: String)]
+    private let itemsByPath: [String: [SMBServerConnection.DirectoryItem]]
+    private let counts = Mutex(Counts())
+
+    init(shares: [(name: String, comment: String)], itemsByPath: [String: [SMBServerConnection.DirectoryItem]]) {
+        self.shares = shares
+        self.itemsByPath = itemsByPath
+    }
+
+    var listSharesCallCount: Int { counts.withLock(\.listShares) }
+    var directoryItemsCallCount: Int { counts.withLock(\.directoryItems) }
+
+    func listShares() async throws -> [(name: String, comment: String)] {
+        counts.withLock { $0.listShares += 1 }
+        return shares
+    }
+
+    func connectShare(name: String) async throws {}
+
+    func directoryItems(atPath path: String) async throws -> [SMBServerConnection.DirectoryItem] {
+        counts.withLock { $0.directoryItems += 1 }
+        return itemsByPath[path] ?? []
+    }
+
+    func directoryItems(shareName: String, atPath path: String) async throws -> [SMBServerConnection.DirectoryItem] {
+        try await directoryItems(atPath: path)
+    }
+
+    func contentLength(shareName: String, path: String) async throws -> Int64 { 0 }
+    func contents(shareName: String, atPath path: String, range: Range<UInt64>) async throws -> Data { Data() }
 }
 
 final class DomainByteRangeSource: MediaByteRangeSource, @unchecked Sendable {

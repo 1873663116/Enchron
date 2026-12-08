@@ -72,6 +72,48 @@ struct EmbyViewModelTests {
         #expect(viewModel.shelves.map { $0.items.map(\.metadata.name) } == [["resume"], ["next"], ["latest"]])
     }
 
+    @Test("home refresh fetches resume, next up, and library latest shelves concurrently while preserving display order")
+    func homeRefreshParallelAndDeterministicOrder() async {
+        let libraries = [
+            MediaServerLibraryView(id: .init(rawValue: "lib-1"), name: "Movies", collectionType: "movies", imageTags: .init()),
+            MediaServerLibraryView(id: .init(rawValue: "lib-2"), name: "Shows", collectionType: "tvshows", imageTags: .init()),
+            MediaServerLibraryView(id: .init(rawValue: "lib-3"), name: "Anime", collectionType: "tvshows", imageTags: .init())
+        ]
+        let tracker = ParallelHomeTracker(expectedWaveOne: 3, expectedLatest: libraries.count)
+        let client = ParallelHomeMediaServerClient(
+            views: libraries,
+            resume: [EmbyFixture.movie(id: "resume-1")],
+            nextUp: [.episode(vmEpisode(id: "next-1", seasonID: "season-1"))],
+            latest: [
+                libraries[0].id: [EmbyFixture.movie(id: "latest-1")],
+                libraries[1].id: [EmbyFixture.movie(id: "latest-2")],
+                libraries[2].id: [EmbyFixture.movie(id: "latest-3")]
+            ],
+            tracker: tracker
+        )
+        let viewModel = MediaServerHomeViewModel(client: client, session: EmbyFixture.session(client: client))
+        await viewModel.refresh()
+
+        let metrics = await tracker.snapshot()
+        #expect(metrics.maxWaveOneConcurrency == 3)
+        #expect(metrics.maxLatestConcurrency == libraries.count)
+        #expect(viewModel.libraries.map(\.id) == libraries.map(\.id))
+        #expect(viewModel.shelves.map(\.kind) == [
+            .continueWatching,
+            .nextUp,
+            .recentlyAdded(libraries[0].id),
+            .recentlyAdded(libraries[1].id),
+            .recentlyAdded(libraries[2].id)
+        ])
+        #expect(viewModel.shelves.map { $0.items.map(\.metadata.name) } == [
+            ["resume-1"],
+            ["next-1"],
+            ["latest-1"],
+            ["latest-2"],
+            ["latest-3"]
+        ])
+    }
+
     @Test("only an accepted stopped report invalidates Continue Watching")
     func acceptedStopInvalidatesContinueWatching() async throws {
         let item = EmbyFixture.movie(id: "movie", mediaSourceID: "source")
@@ -642,6 +684,146 @@ private actor SearchResponseGate {
     func complete(_ term: String, items: [MediaServerLibraryItem]) {
         requests.removeValue(forKey: term)?.resume(returning: .init(items: items, totalRecordCount: items.count))
     }
+}
+
+private actor ParallelHomeTracker {
+    private let expectedWaveOne: Int
+    private let expectedLatest: Int
+    private var activeWaveOne = 0
+    private var maxWaveOne = 0
+    private var waveOneWaiters: [CheckedContinuation<Void, Never>] = []
+    private var activeLatest = 0
+    private var maxLatest = 0
+    private var latestWaiters: [CheckedContinuation<Void, Never>] = []
+
+    init(expectedWaveOne: Int, expectedLatest: Int) {
+        self.expectedWaveOne = expectedWaveOne
+        self.expectedLatest = expectedLatest
+    }
+
+    func enterWaveOne() async {
+        activeWaveOne += 1
+        if activeWaveOne > maxWaveOne { maxWaveOne = activeWaveOne }
+        if activeWaveOne < expectedWaveOne {
+            await withCheckedContinuation { waveOneWaiters.append($0) }
+        } else {
+            let waiters = waveOneWaiters
+            waveOneWaiters.removeAll()
+            for waiter in waiters { waiter.resume() }
+        }
+    }
+
+    func leaveWaveOne() {
+        activeWaveOne -= 1
+    }
+
+    func enterLatest() async {
+        activeLatest += 1
+        if activeLatest > maxLatest { maxLatest = activeLatest }
+        if activeLatest < expectedLatest {
+            await withCheckedContinuation { latestWaiters.append($0) }
+        } else {
+            let waiters = latestWaiters
+            latestWaiters.removeAll()
+            for waiter in waiters { waiter.resume() }
+        }
+    }
+
+    func leaveLatest() {
+        activeLatest -= 1
+    }
+
+    func snapshot() -> (maxWaveOneConcurrency: Int, maxLatestConcurrency: Int) {
+        (maxWaveOne, maxLatest)
+    }
+}
+
+private nonisolated final class ParallelHomeMediaServerClient: MediaServerClientProtocol, Sendable {
+    private let viewValues: [MediaServerLibraryView]
+    private let resumeValues: [MediaServerLibraryItem]
+    private let nextUpValues: [MediaServerLibraryItem]
+    private let latestValues: [MediaServerItemID: [MediaServerLibraryItem]]
+    private let tracker: ParallelHomeTracker
+
+    init(
+        views: [MediaServerLibraryView],
+        resume: [MediaServerLibraryItem],
+        nextUp: [MediaServerLibraryItem],
+        latest: [MediaServerItemID: [MediaServerLibraryItem]],
+        tracker: ParallelHomeTracker
+    ) {
+        self.viewValues = views
+        self.resumeValues = resume
+        self.nextUpValues = nextUp
+        self.latestValues = latest
+        self.tracker = tracker
+    }
+
+    func authenticate(_ login: MediaServerLogin) async throws -> MediaServerAuthenticatedServer { EmbyFixture.server }
+
+    func views(on server: MediaServerAuthenticatedServer) async throws -> [MediaServerLibraryView] {
+        await tracker.enterWaveOne()
+        await tracker.leaveWaveOne()
+        return viewValues
+    }
+
+    func items(in viewID: MediaServerItemID, on server: MediaServerAuthenticatedServer, query: MediaServerItemQuery) async throws -> MediaServerItemPage {
+        .init(items: [], totalRecordCount: 0)
+    }
+
+    func item(withID itemID: MediaServerItemID, on server: MediaServerAuthenticatedServer) async throws -> MediaServerLibraryItem {
+        throw MediaServerError.invalidResponse
+    }
+
+    func children(of parent: MediaServerLibraryItem, on server: MediaServerAuthenticatedServer, query: MediaServerItemQuery) async throws -> MediaServerItemPage {
+        .init(items: [], totalRecordCount: 0)
+    }
+
+    func resumeItems(on server: MediaServerAuthenticatedServer, query: MediaServerItemQuery) async throws -> MediaServerItemPage {
+        await tracker.enterWaveOne()
+        await tracker.leaveWaveOne()
+        return .init(items: resumeValues, totalRecordCount: resumeValues.count)
+    }
+
+    func latestItems(in viewID: MediaServerItemID, on server: MediaServerAuthenticatedServer, limit: Int?) async throws -> [MediaServerLibraryItem] {
+        await tracker.enterLatest()
+        if viewID.rawValue == "lib-1" {
+            try? await Task.sleep(for: .milliseconds(25))
+        } else if viewID.rawValue == "lib-2" {
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        await tracker.leaveLatest()
+        return latestValues[viewID] ?? []
+    }
+
+    func nextUp(on server: MediaServerAuthenticatedServer, seriesID: MediaServerItemID?, startIndex: Int?, limit: Int?) async throws -> MediaServerItemPage {
+        await tracker.enterWaveOne()
+        await tracker.leaveWaveOne()
+        return .init(items: nextUpValues, totalRecordCount: nextUpValues.count)
+    }
+
+    func search(_ searchTerm: String, on server: MediaServerAuthenticatedServer, query: MediaServerItemQuery) async throws -> MediaServerItemPage {
+        .init(items: [], totalRecordCount: 0)
+    }
+
+    func imageURL(for itemID: MediaServerItemID, type: MediaServerImageType, tag: MediaServerImageTag?, size: MediaServerImageSize?, on server: MediaServerAuthenticatedServer) throws -> URL {
+        guard let url = URL(string: "http://example.test/Items/\(itemID.rawValue)/Images/\(type.rawValue)?Tag=\(tag?.rawValue ?? "t")") else {
+            throw MediaServerError.invalidResponse
+        }
+        return url
+    }
+
+    func playbackInfo(for item: MediaServerLibraryItem, on server: MediaServerAuthenticatedServer) async throws -> MediaServerPlaybackSession {
+        throw MediaServerError.invalidResponse
+    }
+
+    func externalSubtitleURL(for stream: MediaServerMediaStream, on server: MediaServerAuthenticatedServer) throws -> URL {
+        throw MediaServerError.invalidResponse
+    }
+
+    func sendPlayingStarted(_ report: MediaServerPlaybackReport, on server: MediaServerAuthenticatedServer) async throws {}
+    func sendProgress(_ report: MediaServerPlaybackReport, on server: MediaServerAuthenticatedServer) async throws {}
+    func sendStopped(_ report: MediaServerPlaybackReport, on server: MediaServerAuthenticatedServer) async throws {}
 }
 
 #if DEBUG
