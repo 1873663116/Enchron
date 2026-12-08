@@ -4,15 +4,18 @@
 from __future__ import annotations
 
 import argparse
+import ctypes
 import hashlib
 import json
 import os
 import re
 import signal
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import uuid
 from datetime import datetime, timezone
@@ -25,6 +28,7 @@ APP_BUNDLE_ID = "com.xiongzhipeng.Enchron.debug"
 DEVICE_PROCESS_MARKER = "Enchron.app/Enchron"
 CHANNEL_ROOT = "Documents/EnchronInteractiveUI"
 APP_COMMAND_PATH = "Documents/test-command.json"
+APP_CHANNEL_ENDPOINT_PATH = "Documents/test-channel.json"
 DEFERRED_APP_COMMAND_ROOT = "Documents/test-commands"
 APP_RESPONSE_ROOT = "Documents/test-responses"
 APP_REQUEST_SLOT_POLL_INTERVAL_SECONDS = 0.5
@@ -168,24 +172,184 @@ def is_simulator(
     return device in simulator_udids
 
 
-_CONTAINERS: dict[tuple[str, str], tuple[Path, float]] = {}
+_CONTAINERS: dict[tuple[str, str], Path] = {}
 CONTAINER_REVALIDATE_SECONDS = 5.0
 
 
-def simulator_container(device: str, bundle_id: str) -> Path | None:
+def invalidate_simulator_container(device: str, bundle_id: str | None = None) -> None:
+    if bundle_id is not None:
+        _CONTAINERS.pop((device, bundle_id), None)
+        return
+    for key in [item for item in _CONTAINERS if item[0] == device]:
+        _CONTAINERS.pop(key, None)
+
+
+def simulator_container(
+    device: str, bundle_id: str, *, revalidate: bool = False
+) -> Path | None:
     key = (device, bundle_id)
-    cached = _CONTAINERS.get(key)
-    if cached is not None and time.monotonic() - cached[1] < CONTAINER_REVALIDATE_SECONDS:
-        return cached[0]
+    if not revalidate:
+        cached = _CONTAINERS.get(key)
+        if cached is not None and cached.is_dir():
+            return cached
     result = subprocess.run(
         ["xcrun", "simctl", "get_app_container", device, bundle_id, "data"],
         check=False, text=True, capture_output=True,
     )
     if result.returncode != 0:
+        _CONTAINERS.pop(key, None)
         return None
     found = Path(result.stdout.strip())
-    _CONTAINERS[key] = (found, time.monotonic())
+    _CONTAINERS[key] = found
     return found
+
+
+_LIBSYSTEM: ctypes.CDLL | None = None
+_LIBSYSTEM_CHECKED = False
+
+
+def process_executable(pid: int) -> str | None:
+    global _LIBSYSTEM, _LIBSYSTEM_CHECKED
+    if pid <= 0 or sys.platform != "darwin":
+        return None
+    if not _LIBSYSTEM_CHECKED:
+        _LIBSYSTEM_CHECKED = True
+        try:
+            _LIBSYSTEM = ctypes.CDLL("/usr/lib/libSystem.B.dylib")
+        except OSError:
+            _LIBSYSTEM = None
+    if _LIBSYSTEM is None:
+        return None
+    buffer = ctypes.create_string_buffer(4096)
+    length = _LIBSYSTEM.proc_pidpath(ctypes.c_int(pid), buffer, ctypes.c_uint32(len(buffer)))
+    if length <= 0:
+        return None
+    return buffer.value.decode("utf-8", errors="replace")
+
+
+def pid_is_alive(pid: int) -> bool:
+    if pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+    return True
+
+
+class _TCPConnectError(OSError):
+    pass
+
+
+class _NDJSONTCPClient:
+    def __init__(
+        self,
+        port: int,
+        *,
+        token: str = "",
+        session_id: str = "",
+        pid: int | None = None,
+    ) -> None:
+        self.port = port
+        self.token = token
+        self.session_id = session_id
+        self.pid = pid
+        self._lock = threading.Lock()
+        self._sock: socket.socket | None = None
+        self._rfile = None
+
+    def is_connected(self) -> bool:
+        return self._sock is not None
+
+    def _connect(self, timeout: float) -> None:
+        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        sock.settimeout(timeout)
+        try:
+            sock.connect(("127.0.0.1", self.port))
+        except OSError as error:
+            sock.close()
+            raise _TCPConnectError(str(error)) from error
+        self._sock = sock
+        self._rfile = sock.makefile("rb")
+
+    def close(self) -> None:
+        rfile = self._rfile
+        sock = self._sock
+        self._rfile = None
+        self._sock = None
+        if rfile is not None:
+            try:
+                rfile.close()
+            except OSError:
+                pass
+        if sock is not None:
+            try:
+                sock.close()
+            except OSError:
+                pass
+
+    def send_receive(self, payload: dict[str, object], timeout: float) -> dict[str, object]:
+        encoded = (
+            json.dumps(payload, ensure_ascii=False, separators=(",", ":")) + "\n"
+        ).encode("utf-8")
+        with self._lock:
+            if self._sock is None:
+                self._connect(min(timeout, 5.0))
+            assert self._sock is not None and self._rfile is not None
+            self._sock.settimeout(timeout)
+            try:
+                self._sock.sendall(encoded)
+                line = self._rfile.readline()
+            except Exception:
+                self.close()
+                raise
+            if not line:
+                self.close()
+                raise ConnectionResetError("TCP peer closed connection")
+            parsed = json.loads(line.decode("utf-8"))
+            if not isinstance(parsed, dict):
+                self.close()
+                raise ValueError("TCP response is not a JSON object")
+            return parsed
+
+
+_APP_TCP_CLIENTS: dict[tuple[str, str], _NDJSONTCPClient] = {}
+_RUNNER_TCP_CLIENTS: dict[str, _NDJSONTCPClient] = {}
+
+
+def close_tcp_clients(device: str | None = None) -> None:
+    if device is None:
+        for client in list(_APP_TCP_CLIENTS.values()):
+            client.close()
+        _APP_TCP_CLIENTS.clear()
+        for client in list(_RUNNER_TCP_CLIENTS.values()):
+            client.close()
+        _RUNNER_TCP_CLIENTS.clear()
+        return
+    for key in [item for item in _APP_TCP_CLIENTS if item[0] == device]:
+        client = _APP_TCP_CLIENTS.pop(key, None)
+        if client is not None:
+            client.close()
+    runner = _RUNNER_TCP_CLIENTS.pop(device, None)
+    if runner is not None:
+        runner.close()
+
+
+def _close_app_tcp_client(device: str, bundle_id: str) -> None:
+    client = _APP_TCP_CLIENTS.pop((device, bundle_id), None)
+    if client is not None:
+        client.close()
+
+
+def _close_runner_tcp_client(device: str) -> None:
+    client = _RUNNER_TCP_CLIENTS.pop(device, None)
+    if client is not None:
+        client.close()
 
 
 def stage_identity(device: str, bundle_id: str, source: Path) -> dict[str, Any] | None:
@@ -406,6 +570,22 @@ def read_ready_state(
         cached = cached_ready_state(arguments)
         if cached is not None:
             return cached
+    if is_simulator(arguments.device):
+        container = simulator_container(arguments.device, arguments.runner_bundle_id)
+        ready_file = container / CHANNEL_ROOT / "ready.json" if container else None
+        if ready_file is None or not ready_file.is_file():
+            container = simulator_container(
+                arguments.device, arguments.runner_bundle_id, revalidate=True
+            )
+            ready_file = container / CHANNEL_ROOT / "ready.json" if container else None
+        if ready_file is None or not ready_file.is_file():
+            forget_ready_state(arguments)
+            raise RuntimeError(
+                "The interactive XCUI runner is not ready. Start its dedicated UI test first."
+            )
+        ready = json.loads(ready_file.read_text(encoding="utf-8"))
+        remember_ready_state(arguments, ready)
+        return ready
     with tempfile.TemporaryDirectory(prefix="enchron-interactive-ready-") as directory:
         ready_path = Path(directory) / "ready.json"
         if not copy_from_device(
@@ -448,7 +628,7 @@ def wait_for_response(
 ) -> str:
     remote_path = f"{CHANNEL_ROOT}/responses/{command_id}.json"
     started_at = time.monotonic()
-    last_liveness_check: float | None = None
+    last_liveness_check = started_at
     while not copy_from_device(
         device=arguments.device,
         runner_bundle_id=arguments.runner_bundle_id,
@@ -457,10 +637,7 @@ def wait_for_response(
         quiet=True,
     ):
         now = time.monotonic()
-        if liveness is not None and (
-            last_liveness_check is None
-            or now - last_liveness_check >= LIVENESS_INTERVAL_SECONDS
-        ):
+        if liveness is not None and now - last_liveness_check >= LIVENESS_INTERVAL_SECONDS:
             last_liveness_check = now
             if not liveness():
                 return RESPONSE_RUNNER_GONE
@@ -518,6 +695,11 @@ _PROCESS_SCOPE_CACHE: tuple[float, list[tuple[int, str]]] | None = None
 PROCESS_SCOPE_TTL_SECONDS = 1.0
 
 
+def invalidate_scoped_processes_cache() -> None:
+    global _PROCESS_SCOPE_CACHE
+    _PROCESS_SCOPE_CACHE = None
+
+
 def scoped_processes() -> list[tuple[int, str]]:
     """A runner works in the worktree that launched it, so its working
     directory is the scope. The frozen xctestrun path is not: it may live under
@@ -556,41 +738,53 @@ def halt_session(arguments: argparse.Namespace) -> dict[str, object]:
     the remaining Mac-side processes by repository-scoped command line."""
     graceful = "unavailable"
     forget_ready_state(arguments)
+    _close_runner_tcp_client(arguments.device)
+    invalidate_scoped_processes_cache()
     try:
         ready = read_ready_state(arguments, fresh=True)
         command_id = str(uuid.uuid4())
-        with tempfile.TemporaryDirectory(prefix="enchron-interactive-halt-") as directory:
-            command_path = Path(directory) / "command.json"
-            command_path.write_text(
-                json.dumps(
-                    {
-                        "id": command_id,
-                        "sessionID": ready["sessionID"],
-                        "action": "stop",
-                        "includeScreenshot": False,
-                    }
-                ),
-                encoding="utf-8",
-            )
-            copy_to_device(
-                device=arguments.device,
-                runner_bundle_id=arguments.runner_bundle_id,
-                local_path=command_path,
-                remote_path=f"{CHANNEL_ROOT}/command.json",
-            )
-            wake_runner(arguments)
-            graceful = (
-                "acknowledged"
-                if wait_for_response(
-                    arguments=arguments,
-                    command_id=command_id,
-                    response_path=Path(directory) / "response.json",
-                    deadline_seconds=GRACEFUL_STOP_DEADLINE_SECONDS,
-                ) == RESPONSE_ARRIVED
-                else "timedOut"
-            )
+        stop_command: dict[str, object] = {
+            "id": command_id,
+            "sessionID": ready["sessionID"],
+            "action": "stop",
+            "includeScreenshot": False,
+            "includeHierarchy": False,
+        }
+        tcp_port = ready.get("tcpPort")
+        if is_simulator(arguments.device) and isinstance(tcp_port, int) and tcp_port > 0:
+            client = _NDJSONTCPClient(tcp_port, session_id=str(ready["sessionID"]))
+            try:
+                client.send_receive(stop_command, timeout=GRACEFUL_STOP_DEADLINE_SECONDS)
+                graceful = "acknowledged"
+            except (OSError, TimeoutError, ValueError, json.JSONDecodeError):
+                graceful = "unavailable"
+            finally:
+                client.close()
+        if graceful == "unavailable":
+            with tempfile.TemporaryDirectory(prefix="enchron-interactive-halt-") as directory:
+                command_path = Path(directory) / "command.json"
+                command_path.write_text(json.dumps(stop_command), encoding="utf-8")
+                copy_to_device(
+                    device=arguments.device,
+                    runner_bundle_id=arguments.runner_bundle_id,
+                    local_path=command_path,
+                    remote_path=f"{CHANNEL_ROOT}/command.json",
+                )
+                wake_runner(arguments)
+                graceful = (
+                    "acknowledged"
+                    if wait_for_response(
+                        arguments=arguments,
+                        command_id=command_id,
+                        response_path=Path(directory) / "response.json",
+                        deadline_seconds=GRACEFUL_STOP_DEADLINE_SECONDS,
+                    ) == RESPONSE_ARRIVED
+                    else "timedOut"
+                )
     except (OSError, RuntimeError, ValueError, json.JSONDecodeError):
         graceful = "unavailable"
+
+    invalidate_scoped_processes_cache()
 
     deadline = time.monotonic() + RESULT_BUNDLE_SETTLE_SECONDS
     while time.monotonic() < deadline and scoped_processes():
@@ -681,6 +875,10 @@ def annotate_response(
 
     hierarchy = response.get("hierarchy")
     if not isinstance(hierarchy, str):
+        return
+    if not hierarchy:
+        response["alerts"] = []
+        response["chromeContainment"] = []
         return
     response["alerts"] = alerts_from_hierarchy(hierarchy)
     response["chromeContainment"] = chrome_containment_violations(hierarchy)
@@ -951,6 +1149,7 @@ def wait_for_relaunch_ready(arguments: argparse.Namespace) -> bool:
     probe = argparse.Namespace(**vars(arguments))
     probe.action = "snapshot"
     probe.no_screenshot = True
+    probe.hierarchy = True
     probe.identifier = None
     probe.index = 0
     probe.timeout_seconds = min(float(getattr(arguments, "timeout_seconds", 5.0) or 5.0), 5.0)
@@ -967,6 +1166,149 @@ def wait_for_relaunch_ready(arguments: argparse.Namespace) -> bool:
     return False
 
 
+def _runner_gone_response(arguments: argparse.Namespace) -> dict[str, object]:
+    forget_ready_state(arguments)
+    return {
+        "success": False,
+        "stage": "runnerGone",
+        "message": (
+            f"The resident runner left this repository's automation "
+            f"scope while {arguments.action} was pending, so no answer "
+            "can arrive. The observations below were collected at "
+            "that moment; they state what was seen, not why."
+        ),
+        "observations": timeout_observations(arguments),
+    }
+
+
+def _runner_timeout_response(arguments: argparse.Namespace) -> dict[str, object]:
+    forget_ready_state(arguments)
+    return {
+        "success": False,
+        "stage": "responseTimeout",
+        "message": (
+            f"The runner did not answer {arguments.action} within "
+            f"{arguments.timeout_seconds:g} seconds. The observations "
+            "below were collected at the timeout; they state what was "
+            "seen, not why."
+        ),
+        "observations": timeout_observations(arguments),
+    }
+
+
+def _finalize_runner_response(
+    arguments: argparse.Namespace,
+    ready: dict[str, object],
+    command_id: str,
+    text: str | None,
+    response: dict[str, object],
+) -> dict[str, object]:
+    if getattr(arguments, "redact_response_text", False):
+        response = redact_command_text(response, text or "")
+    annotate_response(arguments, str(ready["sessionID"]), response)
+    screenshot_relative_path = response.get("screenshotRelativePath")
+    if screenshot_relative_path:
+        output_directory = Path(arguments.output_directory).expanduser().resolve()
+        output_directory.mkdir(parents=True, exist_ok=True)
+        screenshot_path = output_directory / f"{command_id}.png"
+        copied = copy_from_device(
+            device=arguments.device,
+            runner_bundle_id=arguments.runner_bundle_id,
+            remote_path=f"{CHANNEL_ROOT}/{screenshot_relative_path}",
+            local_path=screenshot_path,
+            quiet=False,
+        )
+        if not copied:
+            raise RuntimeError("The UI response arrived, but its screenshot could not be copied.")
+        response["localScreenshotPath"] = str(screenshot_path)
+    attachments = response.get("attachmentRelativePaths") or []
+    if attachments:
+        output_directory = Path(arguments.output_directory).expanduser().resolve()
+        burst_directory = output_directory / f"{command_id}-burst"
+        burst_directory.mkdir(parents=True, exist_ok=True)
+        local_paths: list[str] = []
+        for relative_path in attachments:
+            local_path = burst_directory / Path(str(relative_path)).name
+            copied = copy_from_device(
+                device=arguments.device,
+                runner_bundle_id=arguments.runner_bundle_id,
+                remote_path=f"{CHANNEL_ROOT}/{relative_path}",
+                local_path=local_path,
+                quiet=True,
+            )
+            if copied:
+                local_paths.append(str(local_path))
+        response["localAttachmentPaths"] = local_paths
+    return response
+
+
+def _send_command_tcp(
+    arguments: argparse.Namespace,
+    ready: dict[str, object],
+    command: dict[str, object],
+) -> dict[str, object] | None:
+    tcp_port = ready.get("tcpPort")
+    if not is_simulator(arguments.device) or not isinstance(tcp_port, int) or tcp_port <= 0:
+        return None
+    session_id = str(ready["sessionID"])
+    cached = _RUNNER_TCP_CLIENTS.get(arguments.device)
+    reused = (
+        cached is not None
+        and cached.port == tcp_port
+        and cached.session_id == session_id
+        and cached.is_connected()
+    )
+    if reused:
+        client = cached
+    else:
+        _close_runner_tcp_client(arguments.device)
+        client = _NDJSONTCPClient(tcp_port, session_id=session_id)
+    try:
+        response = client.send_receive(command, timeout=arguments.timeout_seconds)
+    except (TimeoutError, socket.timeout):
+        client.close()
+        _RUNNER_TCP_CLIENTS.pop(arguments.device, None)
+        return _runner_timeout_response(arguments)
+    except _TCPConnectError:
+        client.close()
+        _RUNNER_TCP_CLIENTS.pop(arguments.device, None)
+        return None
+    except (OSError, ValueError, json.JSONDecodeError):
+        client.close()
+        _RUNNER_TCP_CLIENTS.pop(arguments.device, None)
+        if reused:
+            fresh_client = _NDJSONTCPClient(tcp_port, session_id=session_id)
+            try:
+                response = fresh_client.send_receive(
+                    command, timeout=arguments.timeout_seconds
+                )
+            except (TimeoutError, socket.timeout):
+                fresh_client.close()
+                return _runner_timeout_response(arguments)
+            except _TCPConnectError:
+                fresh_client.close()
+                return None
+            except (OSError, ValueError, json.JSONDecodeError):
+                fresh_client.close()
+                invalidate_scoped_processes_cache()
+                if not runner_alive():
+                    return _runner_gone_response(arguments)
+                return None
+            else:
+                client = fresh_client
+        else:
+            invalidate_scoped_processes_cache()
+            if not runner_alive():
+                return _runner_gone_response(arguments)
+            return None
+    if command.get("action") == "stop":
+        client.close()
+        _RUNNER_TCP_CLIENTS.pop(arguments.device, None)
+    else:
+        _RUNNER_TCP_CLIENTS[arguments.device] = client
+    return response
+
+
 def send_command(arguments: argparse.Namespace) -> dict[str, object]:
     if arguments.action == "relaunch" and is_simulator(arguments.device):
         answer = relaunch_by_simctl(arguments.device)
@@ -978,14 +1320,13 @@ def send_command(arguments: argparse.Namespace) -> dict[str, object]:
         return answer
     ready = read_ready_state(arguments)
     command_id = str(uuid.uuid4())
-    command = {
+    command: dict[str, object] = {
         "id": command_id,
         "sessionID": ready["sessionID"],
         "action": arguments.action,
         "includeScreenshot": not arguments.no_screenshot,
+        "includeHierarchy": bool(getattr(arguments, "hierarchy", False)),
     }
-    if getattr(arguments, "hierarchy", False):
-        command["includeHierarchy"] = True
     for key in (
         "identifier",
         "identifiers",
@@ -1012,6 +1353,12 @@ def send_command(arguments: argparse.Namespace) -> dict[str, object]:
     if text is not None:
         command["text"] = text
 
+    tcp_response = _send_command_tcp(arguments, ready, command)
+    if tcp_response is not None:
+        if tcp_response.get("stage") in ("runnerGone", "responseTimeout"):
+            return tcp_response
+        return _finalize_runner_response(arguments, ready, command_id, text, tcp_response)
+
     with tempfile.TemporaryDirectory(prefix="enchron-interactive-command-") as directory:
         directory_path = Path(directory)
         command_path = directory_path / "command.json"
@@ -1036,75 +1383,20 @@ def send_command(arguments: argparse.Namespace) -> dict[str, object]:
             liveness=runner_alive,
         )
         if arrived == RESPONSE_RUNNER_GONE:
-            forget_ready_state(arguments)
-            return {
-                "success": False,
-                "stage": "runnerGone",
-                "message": (
-                    f"The resident runner left this repository's automation "
-                    f"scope while {arguments.action} was pending, so no answer "
-                    "can arrive. The observations below were collected at "
-                    "that moment; they state what was seen, not why."
-                ),
-                "observations": timeout_observations(arguments),
-            }
+            return _runner_gone_response(arguments)
         if arrived != RESPONSE_ARRIVED:
-            forget_ready_state(arguments)
-            return {
-                "success": False,
-                "stage": "responseTimeout",
-                "message": (
-                    f"The runner did not answer {arguments.action} within "
-                    f"{arguments.timeout_seconds:g} seconds. The observations "
-                    "below were collected at the timeout; they state what was "
-                    "seen, not why."
-                ),
-                "observations": timeout_observations(arguments),
-            }
+            return _runner_timeout_response(arguments)
         response = json.loads(response_path.read_text(encoding="utf-8"))
-        if getattr(arguments, "redact_response_text", False):
-            response = redact_command_text(response, text or "")
-        annotate_response(arguments, str(ready["sessionID"]), response)
-        screenshot_relative_path = response.get("screenshotRelativePath")
-        if screenshot_relative_path:
-            output_directory = Path(arguments.output_directory).expanduser().resolve()
-            output_directory.mkdir(parents=True, exist_ok=True)
-            screenshot_path = output_directory / f"{command_id}.png"
-            copied = copy_from_device(
-                device=arguments.device,
-                runner_bundle_id=arguments.runner_bundle_id,
-                remote_path=f"{CHANNEL_ROOT}/{screenshot_relative_path}",
-                local_path=screenshot_path,
-                quiet=False,
-            )
-            if not copied:
-                raise RuntimeError("The UI response arrived, but its screenshot could not be copied.")
-            response["localScreenshotPath"] = str(screenshot_path)
-        attachments = response.get("attachmentRelativePaths") or []
-        if attachments:
-            output_directory = Path(arguments.output_directory).expanduser().resolve()
-            burst_directory = output_directory / f"{command_id}-burst"
-            burst_directory.mkdir(parents=True, exist_ok=True)
-            local_paths: list[str] = []
-            for relative_path in attachments:
-                local_path = burst_directory / Path(str(relative_path)).name
-                copied = copy_from_device(
-                    device=arguments.device,
-                    runner_bundle_id=arguments.runner_bundle_id,
-                    remote_path=f"{CHANNEL_ROOT}/{relative_path}",
-                    local_path=local_path,
-                    quiet=True,
-                )
-                if copied:
-                    local_paths.append(str(local_path))
-            response["localAttachmentPaths"] = local_paths
-        return response
+        return _finalize_runner_response(arguments, ready, command_id, text, response)
 
 
 APP_CHANNEL_ENVIRONMENT = {"ENCHRON_TEST_CHANNEL": "1"}
 
 
 def relaunch_by_simctl(device: str) -> dict[str, object]:
+    _close_app_tcp_client(device, APP_BUNDLE_ID)
+    invalidate_simulator_container(device, APP_BUNDLE_ID)
+    _AWAKE_APPS.pop((device, APP_BUNDLE_ID), None)
     environment = dict(os.environ)
     for name, value in APP_CHANNEL_ENVIRONMENT.items():
         environment[f"SIMCTL_CHILD_{name}"] = value
@@ -1168,13 +1460,124 @@ def ensure_app_awake(device: str, bundle_id: str) -> None:
     _AWAKE_APPS[key] = time.monotonic()
 
 
+def _format_app_response(
+    verb: str, command_id: str, response: object
+) -> dict[str, object]:
+    if not isinstance(response, dict):
+        raise ValueError("The app command response is not a JSON object.")
+    if response.get("id") != command_id:
+        raise ValueError("The app command response ID does not match its request.")
+    if not isinstance(response.get("ok"), bool):
+        raise ValueError("The app command response has no Boolean ok field.")
+    response["success"] = response["ok"]
+    response["message"] = response.get("detail") or (
+        f"App command {verb} completed."
+        if response["ok"]
+        else f"App command {verb} failed."
+    )
+    return response
+
+
+def _read_app_channel_endpoint(
+    device: str, app_bundle_id: str
+) -> tuple[int, str, int | None] | None:
+    container = simulator_container(device, app_bundle_id)
+    endpoint_file = container / APP_CHANNEL_ENDPOINT_PATH if container else None
+    if endpoint_file is None or not endpoint_file.is_file():
+        return None
+    try:
+        data = json.loads(endpoint_file.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    port = data.get("port")
+    token = data.get("token")
+    pid = data.get("pid")
+    if not isinstance(port, int) or port <= 0 or not isinstance(token, str) or not token:
+        return None
+    resolved_pid = pid if isinstance(pid, int) and pid > 0 else None
+    if resolved_pid is not None and not pid_is_alive(resolved_pid):
+        return None
+    return port, token, resolved_pid
+
+
+def _app_command_tcp(
+    arguments: argparse.Namespace,
+    app_bundle_id: str,
+    command_id: str,
+    command_arguments: dict[str, str],
+) -> dict[str, object] | None:
+    key = (arguments.device, app_bundle_id)
+    cached = _APP_TCP_CLIENTS.get(key)
+    if cached is not None and cached.is_connected():
+        if cached.pid is None or pid_is_alive(cached.pid):
+            payload: dict[str, object] = {
+                "id": command_id,
+                "verb": arguments.verb,
+                "args": command_arguments,
+                "token": cached.token,
+            }
+            try:
+                response = cached.send_receive(payload, timeout=arguments.timeout_seconds)
+            except (TimeoutError, socket.timeout):
+                _close_app_tcp_client(arguments.device, app_bundle_id)
+                return {
+                    "success": False,
+                    "message": (
+                        f"App command {arguments.verb} did not respond within "
+                        f"{arguments.timeout_seconds:g} seconds."
+                    ),
+                    "id": command_id,
+                }
+            except (OSError, ValueError, json.JSONDecodeError):
+                _close_app_tcp_client(arguments.device, app_bundle_id)
+            else:
+                _AWAKE_APPS[key] = time.monotonic()
+                return _format_app_response(arguments.verb, command_id, response)
+        else:
+            _close_app_tcp_client(arguments.device, app_bundle_id)
+
+    endpoint = _read_app_channel_endpoint(arguments.device, app_bundle_id)
+    if endpoint is None:
+        ensure_app_awake(arguments.device, app_bundle_id)
+        endpoint = _read_app_channel_endpoint(arguments.device, app_bundle_id)
+    if endpoint is None:
+        return None
+    port, token, pid = endpoint
+    client = _NDJSONTCPClient(port, token=token, pid=pid)
+    payload = {
+        "id": command_id,
+        "verb": arguments.verb,
+        "args": command_arguments,
+        "token": token,
+    }
+    try:
+        response = client.send_receive(payload, timeout=arguments.timeout_seconds)
+    except (TimeoutError, socket.timeout):
+        client.close()
+        return {
+            "success": False,
+            "message": (
+                f"App command {arguments.verb} did not respond within "
+                f"{arguments.timeout_seconds:g} seconds."
+            ),
+            "id": command_id,
+        }
+    except (OSError, ValueError, json.JSONDecodeError):
+        client.close()
+        return None
+    _APP_TCP_CLIENTS[key] = client
+    _AWAKE_APPS[key] = time.monotonic()
+    return _format_app_response(arguments.verb, command_id, response)
+
+
 def app_command(arguments: argparse.Namespace) -> dict[str, object]:
     if not arguments.verb:
         raise ValueError("app-command requires --verb.")
     if arguments.timeout_seconds <= 0:
         raise ValueError("--timeout-seconds must be greater than zero.")
     app_bundle_id = _bound_app_bundle_id(arguments)
-    ensure_app_awake(arguments.device, app_bundle_id)
 
     command_arguments: dict[str, str] = {}
     for item in arguments.app_arguments:
@@ -1184,6 +1587,14 @@ def app_command(arguments: argparse.Namespace) -> dict[str, object]:
         command_arguments[key] = value
 
     command_id = str(uuid.uuid4())
+    if is_simulator(arguments.device) and not arguments.defer_response:
+        tcp_response = _app_command_tcp(
+            arguments, app_bundle_id, command_id, command_arguments
+        )
+        if tcp_response is not None:
+            return tcp_response
+
+    ensure_app_awake(arguments.device, app_bundle_id)
     command = {
         "id": command_id,
         "verb": arguments.verb,
@@ -1236,19 +1647,7 @@ def app_command(arguments: argparse.Namespace) -> dict[str, object]:
             time.sleep(APP_COMMAND_RESPONSE_POLL_SECONDS)
 
         response = json.loads(response_path.read_text(encoding="utf-8"))
-        if not isinstance(response, dict):
-            raise ValueError("The app command response is not a JSON object.")
-        if response.get("id") != command_id:
-            raise ValueError("The app command response ID does not match its request.")
-        if not isinstance(response.get("ok"), bool):
-            raise ValueError("The app command response has no Boolean ok field.")
-        response["success"] = response["ok"]
-        response["message"] = response.get("detail") or (
-            f"App command {arguments.verb} completed."
-            if response["ok"]
-            else f"App command {arguments.verb} failed."
-        )
-        return response
+        return _format_app_response(arguments.verb, command_id, response)
 
 
 def current_session_id(arguments: argparse.Namespace) -> str | None:

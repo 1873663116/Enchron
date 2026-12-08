@@ -81,28 +81,34 @@ def run_build(root: Path, target: str, evidence_root: Path) -> dict[str, Any]:
                     "reused": True,
                 }
                 payload["xctestrun"] = [path.name for path in sorted(products.glob("*.xctestrun"))]
-                localization = run_localization_check(root, evidence_root)
-                payload["localization"] = localization
-                payload["exitCode"] = localization["exitCode"]
+                payload["localization"] = {
+                    "exitCode": EXIT_OK,
+                    "durationMs": 0,
+                    "log": None,
+                    "reused": True,
+                }
                 write_json(evidence_root / "build.json", payload)
                 return payload
         except (OSError, json.JSONDecodeError):
             pass
+    build_command = [
+        "xcodebuild",
+        "-project",
+        "Enchron.xcodeproj",
+        "-scheme",
+        "Enchron",
+        "-destination",
+        f"platform=visionOS Simulator,id={target}",
+        "-derivedDataPath",
+        str(DERIVED_DATA),
+        "-disableAutomaticPackageResolution",
+        "SWIFT_EMIT_LOC_STRINGS=YES",
+    ]
+    if os.environ.get("ENCHRON_SKIP_BUILD_STATIC_GATE") == "1":
+        build_command.append("ENCHRON_SKIP_BUILD_STATIC_GATE=1")
+    build_command.append("build-for-testing")
     payload = _run(
-        [
-            "xcodebuild",
-            "-project",
-            "Enchron.xcodeproj",
-            "-scheme",
-            "Enchron",
-            "-destination",
-            f"platform=visionOS Simulator,id={target}",
-            "-derivedDataPath",
-            str(DERIVED_DATA),
-            "-disableAutomaticPackageResolution",
-            "SWIFT_EMIT_LOC_STRINGS=YES",
-            "build-for-testing",
-        ],
+        build_command,
         root,
         evidence_root,
         "build",
@@ -136,10 +142,12 @@ def prune_duplicate_payload(product: Path) -> int:
 
 
 UNIT_BUILD_STAMP = Path(".scratch/console/unit-build.json")
-UNIT_SOURCE_SUFFIXES = (".swift",".plist",".xctestplan",".pbxproj",".resolved")
+UNIT_SOURCE_SUFFIXES = (".swift",".plist",".xctestplan",".pbxproj",".resolved",".xcstrings")
 FINGERPRINT_EXTRA_INPUTS = (
     "Packages/PlaybackCore/Vendor/FFmpeg/PlaybackFFmpeg.xcframework",
     "Packages/PlaybackCore/Vendor/SubtitleRenderer/PlaybackSubtitleRenderer.xcframework",
+    "Scripts/localization/rules.json",
+    "Scripts/localization/extract_strings.py",
 )
 
 
@@ -210,8 +218,12 @@ def run_unit(root: Path, target: str, evidence_root: Path) -> dict[str, Any]:
         built = {"exitCode": EXIT_OK, "durationMs": 0, "log": None}
         removed = 0
     else:
+        unit_build_command = ["xcodebuild", *common]
+        if os.environ.get("ENCHRON_SKIP_BUILD_STATIC_GATE") == "1":
+            unit_build_command.append("ENCHRON_SKIP_BUILD_STATIC_GATE=1")
+        unit_build_command.append("build-for-testing")
         built = _run(
-            ["xcodebuild", *common, "build-for-testing"],
+            unit_build_command,
             root,
             evidence_root,
             "unit-build",

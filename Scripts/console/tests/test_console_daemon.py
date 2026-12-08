@@ -1,18 +1,25 @@
 import json
+import os
 import socket
+import subprocess
 import sys
 import tempfile
 import threading
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest import mock
 
 CONSOLE_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(CONSOLE_ROOT))
 
+import build_tier as build_tier_module
+import cli as cli_module
 import daemon as daemon_module
 import engine as engine_module
 import known as known_module
+import machine as machine_module
+from model import Step
 
 
 class DaemonProtocolTests(unittest.TestCase):
@@ -264,3 +271,229 @@ class AwaitComparisonTests(unittest.TestCase):
             "alpha=1;beta=2",
         )
         self.assertIsNone(engine_module._resolve_field(payload, "matchedElement.absent"))
+
+
+class FastAliveTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(self.scratch.cleanup)
+        self.root = Path(self.scratch.name)
+        self.channel = daemon_module.Channel(self.root, "SIM-ALIVE-TEST")
+
+    def test_self_launched_runner_checks_poll_without_calling_scoped(self) -> None:
+        fake_runner = SimpleNamespace(pid=42424, poll=lambda: None)
+        self.channel.runner = fake_runner
+        self.channel.session_ready = True
+        self.channel.ready = {"sessionID": "sess-live"}
+        self.channel._remember(42424, "sess-live")
+        self.channel.scoped = lambda: self.fail("scoped() must not run for self-launched runner")
+        self.channel._ready = lambda: {"sessionID": "sess-live"}
+        self.assertTrue(self.channel.alive())
+
+        fake_runner.poll = lambda: 0
+        self.assertFalse(self.channel.alive())
+        self.assertFalse(self.channel.session_ready)
+
+    def test_foreign_runner_session_mismatch_invalidates_alive(self) -> None:
+        fake_runner = SimpleNamespace(pid=42424, poll=lambda: None)
+        self.channel.runner = fake_runner
+        self.channel.session_ready = True
+        self.channel.ready = {"sessionID": "sess-owned"}
+        self.channel._remember(42424, "sess-owned")
+        self.channel._ready = lambda: {"sessionID": "sess-foreign"}
+        self.assertFalse(self.channel.alive())
+
+    def test_adopted_pid_uses_fast_liveness_after_adoption(self) -> None:
+        current_pid = os.getpid()
+        self.channel._remember(current_pid, "sess-adopted")
+        scoped_calls = 0
+
+        def fake_scoped() -> list[int]:
+            nonlocal scoped_calls
+            scoped_calls += 1
+            return [current_pid]
+
+        self.channel.scoped = fake_scoped
+        self.channel._ready = lambda: {"sessionID": "sess-adopted"}
+        payload, ok, detail = self.channel.ensure_session("simulator")
+        self.assertTrue(ok)
+        self.assertEqual(detail, "session adopted")
+        self.assertEqual(scoped_calls, 1)
+        self.assertTrue(self.channel.alive())
+        self.assertTrue(self.channel.alive())
+        self.assertEqual(scoped_calls, 1)
+
+
+class LazyProbeAndEngineTests(unittest.TestCase):
+    def test_cli_lazy_probe_skips_device_subprocesses_for_static_and_list(self) -> None:
+        parser = cli_module.build_parser()
+        with mock.patch.object(
+            machine_module, "physical_vision_pro", side_effect=AssertionError("devicectl called")
+        ), mock.patch.object(
+            machine_module, "_booted_simulator", side_effect=AssertionError("simctl called")
+        ):
+            for argv in (
+                ["list"],
+                ["inspect", "unit:example@1"],
+                ["plan", "check", "--tier", "static"],
+                ["tier", "static"],
+            ):
+                profile = cli_module._profile_for(parser.parse_args(argv))
+                self.assertIn("python", profile.capabilities)
+
+    def test_cli_doctor_performs_full_device_probe(self) -> None:
+        parser = cli_module.build_parser()
+        with mock.patch.object(
+            machine_module, "physical_vision_pro", return_value="00008142-0000000000000000"
+        ) as physical_mock, mock.patch.object(
+            machine_module, "_booted_simulator", return_value="SIM-UUID"
+        ) as sim_mock:
+            profile = cli_module._profile_for(parser.parse_args(["doctor"]))
+        self.assertEqual(physical_mock.call_count, 1)
+        self.assertEqual(sim_mock.call_count, 1)
+        self.assertEqual(profile.target, "SIM-UUID")
+        self.assertEqual(profile.physical, "00008142-0000000000000000")
+
+    def test_clear_session_state_uses_batched_verb_and_skips_hierarchy_when_clean(self) -> None:
+        requests: list[dict] = []
+
+        def fake_request(_root, payload, _target, timeout=1200):
+            requests.append(payload)
+            return {
+                "kind": "result",
+                "value": {
+                    "ok": True,
+                    "payload": {
+                        "payload": [
+                            "exitedSpatial=false",
+                            "leftPlayback=false",
+                            "hasModal=false",
+                            "sceneCount=1",
+                        ]
+                    },
+                },
+            }
+
+        with mock.patch.object(engine_module, "_daemon_request", side_effect=fake_request), mock.patch.object(
+            engine_module, "_hierarchy_ready", side_effect=AssertionError("must not dump hierarchy")
+        ):
+            engine_module._clear_session_state(Path("/tmp"), "SIM-1")
+        self.assertEqual(len(requests), 1)
+        self.assertEqual(requests[0]["verb"], "clearSessionState")
+
+    def test_clear_session_state_falls_back_on_unknown_verb(self) -> None:
+        verbs: list[str] = []
+
+        def fake_request(_root, payload, _target, timeout=1200):
+            verbs.append(str(payload.get("verb")))
+            if payload.get("verb") == "clearSessionState":
+                return {
+                    "kind": "result",
+                    "value": {
+                        "ok": False,
+                        "detail": "Unknown app command verb: clearSessionState.",
+                    },
+                }
+            return {"kind": "result", "value": {"ok": True, "payload": {}}}
+
+        with mock.patch.object(engine_module, "_daemon_request", side_effect=fake_request), mock.patch.object(
+            engine_module, "_hierarchy_ready", return_value=True
+        ) as ready_mock:
+            engine_module._clear_session_state(Path("/tmp"), "SIM-1")
+        self.assertEqual(
+            verbs,
+            ["clearSessionState", "exitSpatial", "leavePlayback", "resetMediaNavigation"],
+        )
+        self.assertEqual(ready_mock.call_count, 1)
+
+    def test_device_await_viewing_storage_skips_snapshot(self) -> None:
+        requests: list[dict] = []
+
+        def fake_request(_root, payload, _target, timeout=1200):
+            requests.append(payload)
+            return {
+                "kind": "result",
+                "value": {
+                    "ok": True,
+                    "payload": {
+                        "viewingStorageSnapshot": {
+                            "viewingState": {"viewingRecordCount": 2, "persistedRecordCount": 2},
+                            "containerIndex": {"entryCount": 1},
+                        }
+                    },
+                },
+            }
+
+        step = Step(
+            index=1,
+            verb="device.await",
+            args={
+                "probe": "viewing-storage",
+                "field": "persistedRecordCount",
+                "equals": "2",
+                "timeoutMs": 1000,
+            },
+            expect=None,
+            evidence=None,
+        )
+        with mock.patch.object(engine_module, "_daemon_request", side_effect=fake_request):
+            payload, ok, _ = engine_module._dispatch_daemon(step, Path("/tmp"), "SIM-1", Path("/tmp"))
+        self.assertTrue(ok)
+        self.assertEqual(len(requests), 1)
+        self.assertEqual(requests[0]["action"], "app-command")
+        self.assertEqual(requests[0]["verb"], "viewingStorageProbe")
+
+    def test_device_probe_and_targeted_await_disable_hierarchy(self) -> None:
+        requests: list[dict] = []
+
+        def fake_request(_root, payload, _target, timeout=1200):
+            requests.append(payload)
+            return {
+                "kind": "result",
+                "value": {
+                    "ok": True,
+                    "payload": {"matchedElement": {"identifier": "P", "value": "state=ready"}},
+                },
+            }
+
+        await_step = Step(
+            index=1,
+            verb="device.await",
+            args={"probe": "P", "field": "state", "equals": "ready", "timeoutMs": 1000},
+            expect=None,
+            evidence=None,
+        )
+        probe_step = Step(
+            index=2,
+            verb="device.probe",
+            args={"probe": "P"},
+            expect=None,
+            evidence=None,
+        )
+        with mock.patch.object(engine_module, "_daemon_request", side_effect=fake_request):
+            _, ok_await, _ = engine_module._dispatch_daemon(await_step, Path("/tmp"), "SIM-1", Path("/tmp"))
+            _, ok_probe, _ = engine_module._dispatch_daemon(probe_step, Path("/tmp"), "SIM-1", Path("/tmp"))
+        self.assertTrue(ok_await)
+        self.assertTrue(ok_probe)
+        self.assertEqual(len(requests), 2)
+        self.assertIs(requests[0]["hierarchy"], False)
+        self.assertIs(requests[1]["hierarchy"], False)
+
+    def test_build_fingerprint_tracks_xcstrings_and_localization_rules(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            subprocess.run(["git", "-C", str(root), "init", "-q"], check=True)
+            xcstrings = root / "Apps/Enchron/Resources/Localizable.xcstrings"
+            rules = root / "Scripts/localization/rules.json"
+            xcstrings.parent.mkdir(parents=True)
+            rules.parent.mkdir(parents=True)
+            xcstrings.write_text('{"strings":{}}', encoding="utf-8")
+            rules.write_text('{"rules":[]}', encoding="utf-8")
+            subprocess.run(["git", "-C", str(root), "add", "."], check=True)
+            first = build_tier_module.unit_build_fingerprint(root)
+            xcstrings.write_text('{"strings":{"hello":{}}}', encoding="utf-8")
+            second = build_tier_module.unit_build_fingerprint(root)
+            rules.write_text('{"rules":["a"]}', encoding="utf-8")
+            third = build_tier_module.unit_build_fingerprint(root)
+            self.assertNotEqual(first, second)
+            self.assertNotEqual(second, third)

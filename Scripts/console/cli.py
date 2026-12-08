@@ -3,11 +3,11 @@ from __future__ import annotations
 import argparse
 import contextlib
 import json
+import os
 import sys
 from pathlib import Path
 
 import compile as compiler_module
-import engine
 import machine as machine_module
 from loader import LoadRefusal, load_units
 from model import TIER_ORDER
@@ -116,11 +116,30 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _profile_for(arguments) -> machine_module.MachineProfile:
+    if arguments.machine:
+        return machine_module.load(arguments.machine)
+    if arguments.command in ("inspect", "list", "unit"):
+        return machine_module.load(None, include_devices=False)
+    if arguments.command == "tier" and arguments.name == "static":
+        return machine_module.load(None, include_devices=False)
+    if arguments.command == "plan":
+        tier = getattr(arguments, "tier", None)
+        if tier in (None, "static", "build", "unit"):
+            return machine_module.load(None, include_devices=False)
+        return machine_module.load(None, include_devices=True, include_physical=False)
+    if arguments.command == "doctor":
+        return machine_module.load(None, include_devices=True, include_physical=True)
+    if arguments.command == "run" and arguments.tier == "static":
+        return machine_module.load(None, include_devices=False)
+    return machine_module.load(None, include_devices=True, include_physical=False)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     arguments = parser.parse_args(argv)
     root = repository_root(arguments.root)
-    profile = machine_module.load(arguments.machine)
+    profile = _profile_for(arguments)
     try:
         return _dispatch(arguments, root, profile)
     except LoadRefusal as refusal:
@@ -282,6 +301,23 @@ def _tier(root: Path, arguments, profile) -> int:
     import static_tier
 
     if arguments.name == "static":
+        if (
+            arguments.code_only
+            and getattr(arguments, "gate", False)
+            and os.environ.get("ENCHRON_SKIP_BUILD_STATIC_GATE") == "1"
+        ):
+            payload = {
+                "exitCode": EXIT_OK,
+                "durationMs": 0,
+                "skipped": True,
+                "reason": "ENCHRON_SKIP_BUILD_STATIC_GATE=1",
+                "checks": [],
+            }
+            if arguments.as_json:
+                print(json.dumps(payload, indent=1))
+            else:
+                print("static gate skipped (ENCHRON_SKIP_BUILD_STATIC_GATE=1)")
+            return EXIT_OK
         payload = static_tier.run_static_tier(
             root,
             evidence_root(root),
@@ -394,9 +430,13 @@ def _tier(root: Path, arguments, profile) -> int:
                     continue
             if arguments.as_json:
                 with contextlib.redirect_stdout(sys.stderr):
-                    code = _run(root, per_unit, profile)
+                    code = _run(
+                        root, per_unit, profile, product_digest=current_product
+                    )
             else:
-                code = _run(root, per_unit, profile)
+                code = _run(
+                    root, per_unit, profile, product_digest=current_product
+                )
             codes.append((identifier, code))
             if code not in (0, EXIT_KNOWN):
                 if not arguments.as_json:
@@ -556,10 +596,21 @@ def _plan(root: Path, arguments, profile) -> int:
     return EXIT_OK
 
 
-def _run(root: Path, arguments, profile) -> int:
+def _run(
+    root: Path, arguments, profile, *, product_digest: str | None = None
+) -> int:
     plan, errors, unit = compiler_module.compile_unit(
         root, arguments.unit, arguments.tier, profile
     )
+    if (
+        plan is None
+        and arguments.machine is None
+        and any(error[0] == "C004" and "physical-device" in error[1] for error in errors)
+    ):
+        profile = machine_module.probe(include_devices=True, include_physical=True)
+        plan, errors, unit = compiler_module.compile_unit(
+            root, arguments.unit, arguments.tier, profile
+        )
     if plan is None and any(error[0] in ("C004", "C015") for error in errors):
         import daemon as daemon_module
         import machine as machine_module
@@ -581,7 +632,11 @@ def _run(root: Path, arguments, profile) -> int:
         plan = subset
     import reuse as reuse_module
 
-    current_product = reuse_module.product_digest(root)
+    current_product = (
+        product_digest
+        if product_digest is not None
+        else reuse_module.product_digest(root)
+    )
     reuse_flag = bool(getattr(arguments, "reuse", False)) and not bool(
         getattr(arguments, "force", False)
     )
@@ -617,6 +672,8 @@ def _run(root: Path, arguments, profile) -> int:
         )
         return EXIT_USAGE
     assumed = requested
+    import engine
+
     report = engine.run_plan(
         plan,
         root,
@@ -624,6 +681,7 @@ def _run(root: Path, arguments, profile) -> int:
         arguments.timeout_scale,
         assumed,
         capture_logs=getattr(arguments, "capture_logs", False),
+        product_digest=current_product,
     )
     if arguments.as_json:
         print(json.dumps(engine_report(report), indent=1))

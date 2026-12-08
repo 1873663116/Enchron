@@ -336,7 +336,12 @@ def run_gate(root: Path, target: str | None, evidence_root: Path) -> tuple[int, 
         ("build", ["tier", "build"], 3600, evidence_root / "tiers" / "build.json"),
         ("unit", ["tier", "unit"], 3600, evidence_root / "tiers" / "unit.json"),
     ):
-        completed = _invoke(root, environment, arguments, timeout)
+        tier_environment = (
+            {**environment, "ENCHRON_SKIP_BUILD_STATIC_GATE": "1"}
+            if name in ("build", "unit")
+            else environment
+        )
+        completed = _invoke(root, tier_environment, arguments, timeout)
         tiers[name] = {
             "exitCode": completed.returncode,
             "durationMs": 0,

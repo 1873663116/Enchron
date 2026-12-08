@@ -56,6 +56,8 @@ class Channel:
         self.session_ready = False
         self.ready: dict[str, Any] | None = None
         self.runner: subprocess.Popen | None = None
+        self._adopted_pid: int | None = None
+        self._adopted_pid_path: str | None = None
 
     def _arguments(self, action: str, extra: list[str] | None = None):
         argv = [action, "--device", self.target]
@@ -100,6 +102,23 @@ class Channel:
         if path.is_file():
             path.unlink()
 
+    def _pid_owned_alive(self, pid: int) -> bool:
+        if pid <= 0:
+            return False
+        if self.runner is not None and self.runner.pid == pid:
+            return self.runner.poll() is None
+        if self._adopted_pid == pid:
+            if not transport.pid_is_alive(pid):
+                return False
+            if self._adopted_pid_path is not None:
+                return transport.process_executable(pid) == self._adopted_pid_path
+            return pid in self.scoped()
+        if pid not in self.scoped():
+            return False
+        self._adopted_pid = pid
+        self._adopted_pid_path = transport.process_executable(pid)
+        return True
+
     def alive(self) -> bool:
         if not self.session_ready or self.ready is None:
             return False
@@ -110,24 +129,30 @@ class Channel:
         if record.get("sessionID") != self.ready.get("sessionID"):
             self._forget()
             return False
-        if int(record.get("pid", -1)) not in self.scoped():
+        if not self._pid_owned_alive(int(record.get("pid", -1))):
             self._forget()
             return False
         found = self._ready()
         if found is None or found.get("sessionID") != self.ready.get("sessionID"):
             self._forget()
             return False
+        self.ready = found
         return True
 
     def _forget(self) -> None:
         self.session_ready = False
         self.ready = None
+        self._adopted_pid = None
+        self._adopted_pid_path = None
+        transport.close_tcp_clients(self.target)
 
     def halt(self) -> int:
         terminated = 0
+        transport.invalidate_scoped_processes_cache()
         for pid in self.scoped():
             subprocess.run(["kill", "-TERM", str(pid)], capture_output=True)
             terminated += 1
+        transport.invalidate_scoped_processes_cache()
         container = self._container()
         if container is not None:
             stale = container / CHANNEL_ROOT / "ready.json"
@@ -135,35 +160,26 @@ class Channel:
                 stale.unlink()
         self._forget()
         self._forget_record()
+        transport.invalidate_simulator_container(self.target)
         return terminated
 
     def _container(self) -> Path | None:
-        completed = subprocess.run(
-            [
-                "xcrun",
-                "simctl",
-                "get_app_container",
-                self.target,
-                RUNNER_BUNDLE,
-                "data",
-            ],
-            capture_output=True,
-            text=True,
-        )
-        if completed.returncode != 0:
-            return None
-        return Path(completed.stdout.strip())
+        return transport.simulator_container(self.target, RUNNER_BUNDLE)
 
     def ensure_session(self, lane: str) -> tuple[dict[str, Any], bool, str]:
         if self.alive():
             return {"lane": lane, "reused": True, "ready": self.ready}, True, "session already held"
         record = self._record()
-        if record is not None and int(record.get("pid", -1)) in self.scoped():
-            found = self._ready()
-            if found is not None and found.get("sessionID") == record.get("sessionID"):
-                self.ready = found
-                self.session_ready = True
-                return {"lane": lane, "reused": True, "ready": found}, True, "session adopted"
+        if record is not None:
+            recorded_pid = int(record.get("pid", -1))
+            if recorded_pid in self.scoped():
+                found = self._ready()
+                if found is not None and found.get("sessionID") == record.get("sessionID"):
+                    self.ready = found
+                    self.session_ready = True
+                    self._adopted_pid = recorded_pid
+                    self._adopted_pid_path = transport.process_executable(recorded_pid)
+                    return {"lane": lane, "reused": True, "ready": found}, True, "session adopted"
         self.halt()
         spec = self._runner_spec()
         if spec is None:
@@ -325,6 +341,7 @@ class Server:
         self.channel = Channel(root, target)
         self.started = time.time()
         self.last_request = self.started
+        self.stopping = False
 
     def serve(self) -> None:
         path = socket_path(self.root, self.channel.target)
@@ -352,7 +369,7 @@ class Server:
                     leftover.unlink()
 
     def _accept(self, server: socket.socket) -> None:
-        while True:
+        while not self.stopping:
             if time.time() - self.last_request > IDLE_EXIT_SECONDS:
                 return
             try:
@@ -384,8 +401,6 @@ class Server:
             connection.sendall(json.dumps(response).encode() + b"\n")
         except OSError:
             return
-        if request.get("op") == "stop":
-            os._exit(0)
 
     def _handle(self, request: dict[str, Any]) -> dict[str, Any]:
         operation = request.get("op")
@@ -393,6 +408,7 @@ class Server:
             return {"kind": "result", "value": {"pid": os.getpid()}}
         if operation == "stop":
             self.started = -1e12
+            self.stopping = True
             return {"kind": "result", "value": {"stopped": True}}
         if operation == "ensure":
             payload, ok, detail = self.channel.ensure_session(request.get("lane", "simulator"))
@@ -469,7 +485,7 @@ def request(
 ) -> dict[str, Any]:
     path = socket_path(root, target)
     if not path.exists():
-        return {"kind": "error", "message": "no daemon socket"}
+        return {"kind": "error", "message": "no daemon socket", "socketUnavailable": True}
     client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     client.settimeout(timeout)
     try:
@@ -482,6 +498,8 @@ def request(
                 break
             buffer += chunk
         return json.loads(buffer.split(b"\n", 1)[0]) if buffer else {"kind": "error", "message": "empty"}
+    except (FileNotFoundError, ConnectionRefusedError) as error:
+        return {"kind": "error", "message": str(error), "socketUnavailable": True}
     except OSError as error:
         return {"kind": "error", "message": str(error)}
     finally:
