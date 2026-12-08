@@ -117,11 +117,11 @@ private struct AudioSpectrumMetalView: UIViewRepresentable {
         func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {}
 
         func draw(in view: MTKView) {
-            guard let drawable = view.currentDrawable,
+            guard let pipeline,
+                  let drawable = view.currentDrawable,
                   let pass = view.currentRenderPassDescriptor,
                   let commandBuffer = commandQueue?.makeCommandBuffer(),
-                  let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: pass),
-                  let pipeline else { return }
+                  let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: pass) else { return }
             let currentBands = lock.withLock { bands }
             let vertexCount = Self.fillVertices(into: &verticesBuffer, for: currentBands)
             var rgba = barRGBA

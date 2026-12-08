@@ -630,14 +630,6 @@ private final class InteractiveDeviceUIChannel {
 
     private func mainWindowFrame() -> CGRect? {
         if let cached = mainWindowFrameCache { return cached }
-        let firstWindow = app.windows.firstMatch
-        if firstWindow.exists {
-            let windowFrame = firstWindow.frame
-            if windowFrame.width > 0, windowFrame.height > 0 {
-                mainWindowFrameCache = .some(windowFrame)
-                return windowFrame
-            }
-        }
         var frame: CGRect?
         if let regex = Self.mainWindowFrameRegex {
             let desc = app.debugDescription

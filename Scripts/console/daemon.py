@@ -273,6 +273,8 @@ class Channel:
                 "--device",
                 self.target,
                 "--terminate-existing",
+                "-e",
+                json.dumps(transport.APP_CHANNEL_ENVIRONMENT),
                 transport.APP_BUNDLE_ID,
             ]
         )
