@@ -7,6 +7,7 @@ import unittest
 sys.path.insert(0, str(Path(__file__).parents[3] / "Scripts" / "verification"))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import run_verification as verification
+import verify_swiftlint as swiftlint_checker
 
 
 class VerificationTests(unittest.TestCase):
@@ -124,6 +125,68 @@ Test acceptedProResWithoutDisplayedFrameReportsRendererErrorVerbatim() failed af
             self.assertTrue((root / names[1]).is_dir())
             self.assertTrue((root / names[2]).is_dir())
             self.assertTrue(unrelated.is_dir())
+
+
+class SwiftLintBaselineDiffTests(unittest.TestCase):
+    def _entry(self, rel: str, rule: str, line_text: str, severity: str = "warning") -> dict[str, object]:
+        return {
+            "text": line_text,
+            "violation": {
+                "ruleIdentifier": rule,
+                "severity": severity,
+                "location": {"file": rel, "line": 1, "character": 1},
+            },
+        }
+
+    def _violation(self, root: Path, rel: str, line: int, rule: str, severity: str = "Warning") -> dict[str, object]:
+        return {
+            "file": str(root / rel),
+            "line": line,
+            "character": 10,
+            "rule_id": rule,
+            "severity": severity,
+            "type": "Rule",
+            "reason": "reason",
+        }
+
+    def test_diff_detects_exact_match_added_removed_and_multiplicity(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            target = root / "Sample.swift"
+            target.write_text("let a = x!\nlet a = x!\nlet b = y!\n", encoding="utf-8")
+            baseline = [
+                self._entry("Sample.swift", "force_unwrapping", "let a = x!"),
+                self._entry("Sample.swift", "force_unwrapping", "let a = x!"),
+            ]
+            live_match = [
+                self._violation(root, "Sample.swift", 1, "force_unwrapping"),
+                self._violation(root, "Sample.swift", 2, "force_unwrapping"),
+            ]
+            arriving, occurring, recorded = swiftlint_checker.diff_violations(live_match, baseline, root)
+            self.assertEqual((arriving, occurring, recorded), ([], 2, 2))
+
+            live_removed = [self._violation(root, "Sample.swift", 1, "force_unwrapping")]
+            arriving, occurring, recorded = swiftlint_checker.diff_violations(live_removed, baseline, root)
+            self.assertEqual(arriving, [])
+            self.assertEqual((occurring, recorded), (1, 2))
+
+            live_swapped = [
+                self._violation(root, "Sample.swift", 1, "force_unwrapping"),
+                self._violation(root, "Sample.swift", 3, "force_unwrapping"),
+            ]
+            arriving, occurring, recorded = swiftlint_checker.diff_violations(live_swapped, baseline, root)
+            self.assertEqual(len(arriving), 1)
+            self.assertIn("Sample.swift:3:10", arriving[0])
+            self.assertEqual((occurring, recorded), (2, 2))
+
+            live_extra_dup = [
+                self._violation(root, "Sample.swift", 1, "force_unwrapping"),
+                self._violation(root, "Sample.swift", 2, "force_unwrapping"),
+                self._violation(root, "Sample.swift", 2, "force_unwrapping"),
+            ]
+            arriving, occurring, recorded = swiftlint_checker.diff_violations(live_extra_dup, baseline, root)
+            self.assertEqual(len(arriving), 1)
+            self.assertEqual((occurring, recorded), (3, 2))
 
 
 if __name__ == "__main__":
