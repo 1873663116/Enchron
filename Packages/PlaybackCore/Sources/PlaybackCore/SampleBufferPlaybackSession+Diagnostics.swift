@@ -9,19 +9,31 @@ import VideoToolbox
 extension SampleBufferPlaybackSession {
     func emit(
         _ node: PlaybackNode?,
-        _ kind: String,
+        _ kind: @autoclosure () -> String,
         outcome: NodeOutcome? = .succeeded,
-        _ details: [String: String] = [:]
+        _ details: @autoclosure () -> [String: String] = [:]
     ) {
-        debugStore.emit(mediaSessionID: traceID, node: node, kind: kind, outcome: outcome, details: details)
+        debugStore.emitIfObserved(
+            mediaSessionID: traceID,
+            node: node,
+            kind: kind(),
+            outcome: outcome,
+            details: details()
+        )
     }
 
     func emit(
-        _ kind: String,
+        _ kind: @autoclosure () -> String,
         outcome: NodeOutcome? = .succeeded,
-        _ details: [String: String] = [:]
+        _ details: @autoclosure () -> [String: String] = [:]
     ) {
-        debugStore.emit(mediaSessionID: traceID, node: nil, kind: kind, outcome: outcome, details: details)
+        debugStore.emitIfObserved(
+            mediaSessionID: traceID,
+            node: nil,
+            kind: kind(),
+            outcome: outcome,
+            details: details()
+        )
     }
 
     public func displayedArtworkImage() -> CGImage? {
@@ -133,6 +145,7 @@ extension SampleBufferPlaybackSession {
     }
 
     func refreshDisplayedPixelBufferDetails() {
+        guard debugStore.hasEventListeners else { return }
         let shouldProbe = displayedPixelBufferProbeLock.withLock {
             guard displayedPixelBufferProbeInFlight == false else { return false }
             displayedPixelBufferProbeInFlight = true
@@ -237,6 +250,52 @@ extension SampleBufferPlaybackSession {
         )
     }
 
+    private func sampleBooleanAttachment(_ sample: CMSampleBuffer, key: CFString) -> Bool? {
+        guard let attachments = CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary: false),
+              CFArrayGetCount(attachments) > 0,
+              let rawDict = CFArrayGetValueAtIndex(attachments, 0) else {
+            return nil
+        }
+        let dict = unsafeBitCast(rawDict, to: CFDictionary.self)
+        guard let rawValue = CFDictionaryGetValue(dict, Unmanaged.passUnretained(key).toOpaque()) else {
+            return nil
+        }
+        let cfValue = Unmanaged<CFTypeRef>.fromOpaque(rawValue).takeUnretainedValue()
+        if CFGetTypeID(cfValue) == CFBooleanGetTypeID() {
+            return CFBooleanGetValue(unsafeDowncast(cfValue, to: CFBoolean.self))
+        }
+        return (cfValue as? NSNumber)?.boolValue
+    }
+
+    private func cachedCompressedFormatMetadata(
+        for format: CMFormatDescription
+    ) -> (summary: VideoFormatSignalingSummary, subtype: String, dimensions: String, identity: String) {
+        let formatPointer = Unmanaged.passUnretained(format).toOpaque()
+        if let hit = formatSignalingCacheLock.withLock({ () -> (VideoFormatSignalingSummary, String, String, String)? in
+            guard let cachedFormat = cachedFormatSignalingDescription,
+                  Unmanaged.passUnretained(cachedFormat).toOpaque() == formatPointer,
+                  let summary = cachedFormatSignalingSummary else {
+                return nil
+            }
+            return (summary, cachedFormatMediaSubtype, cachedFormatDimensions, cachedFormatIdentity)
+        }) {
+            return hit
+        }
+        let summary = computeFormatSignalingSummary(format: format, imageBuffer: nil)
+        let dims = CMVideoFormatDescriptionGetDimensions(format)
+        let subtype = fourCC(CMFormatDescriptionGetMediaSubType(format))
+        let dimensions = "\(dims.width)x\(dims.height)"
+        let identity = PlaybackTrace.identity(format)
+        formatSignalingCacheLock.withLock {
+            cachedFormatSignalingDescription = format
+            cachedFormatSignalingSummary = summary
+            cachedFormatMediaSubtype = subtype
+            cachedFormatDimensions = dimensions
+            cachedFormatIdentity = identity
+        }
+        return (summary, subtype, dimensions, identity)
+    }
+
     func recordVideoSample(_ sample: CMSampleBuffer) -> String {
         sourceEventSequence += 1
         let eventID = "\(traceID).event.\(sourceEventSequence)"
@@ -250,10 +309,9 @@ extension SampleBufferPlaybackSession {
             providerProvenance: provider.info.providerKind
         ))
         let format = CMSampleBufferGetFormatDescription(sample)
-        let dimensions = format.map(CMVideoFormatDescriptionGetDimensions)
-        let attachments = sampleAttachmentDictionary(sample)
-        let isNotSync = attachments[kCMSampleAttachmentKey_NotSync as String] as? Bool
-        let dependsOnOthers = attachments[kCMSampleAttachmentKey_DependsOnOthers as String] as? Bool
+        let cached = format.map { cachedCompressedFormatMetadata(for: $0) }
+        let isNotSync = sampleBooleanAttachment(sample, key: kCMSampleAttachmentKey_NotSync)
+        let dependsOnOthers = sampleBooleanAttachment(sample, key: kCMSampleAttachmentKey_DependsOnOthers)
         let sampleRecord = VideoSampleRecord(
             mediaSessionID: traceID,
             videoTrackID: videoTrackID,
@@ -264,13 +322,13 @@ extension SampleBufferPlaybackSession {
             presentationTimeSeconds: numericSeconds(CMSampleBufferGetPresentationTimeStamp(sample)) ?? 0,
             decodeTimeSeconds: numericSeconds(CMSampleBufferGetDecodeTimeStamp(sample)),
             durationSeconds: numericSeconds(CMSampleBufferGetDuration(sample)) ?? 0,
-            mediaSubtype: format.map { fourCC(CMFormatDescriptionGetMediaSubType($0)) } ?? "unknown",
-            dimensions: dimensions.map { "\($0.width)x\($0.height)" } ?? "unknown",
+            mediaSubtype: cached?.subtype ?? "unknown",
+            dimensions: cached?.dimensions ?? "unknown",
             sampleCount: CMSampleBufferGetNumSamples(sample),
-            formatIdentity: PlaybackTrace.identity(format),
+            formatIdentity: cached?.identity ?? "nil",
             syncSummary: isNotSync == true ? "notSync" : "syncOrNotMarked",
             dependencySummary: dependsOnOthers.map { $0 ? "dependsOnOthers" : "independent" } ?? "notMarked",
-            formatSignaling: formatSignalingSummary(for: sample),
+            formatSignaling: cached?.summary ?? formatSignalingSummary(for: sample),
             payloadOwnershipState: "retainedCMSampleBuffer"
         )
         let isFirstSample = lastRecordedSampleEpoch != streamEpoch
@@ -291,9 +349,20 @@ extension SampleBufferPlaybackSession {
     }
 
     func formatSignalingSummary(for sample: CMSampleBuffer) -> VideoFormatSignalingSummary {
-        let formatExtensions = CMSampleBufferGetFormatDescription(sample).map { CMFormatDescriptionGetExtensions($0) as? [String: Any] ?? [:] } ?? [:]
-        let atoms = formatExtensions[kCMFormatDescriptionExtension_SampleDescriptionExtensionAtoms as String] as? [String: Any] ?? [:]
+        let format = CMSampleBufferGetFormatDescription(sample)
         let imageBuffer = CMSampleBufferGetImageBuffer(sample)
+        if imageBuffer == nil, let format {
+            return cachedCompressedFormatMetadata(for: format).summary
+        }
+        return computeFormatSignalingSummary(format: format, imageBuffer: imageBuffer)
+    }
+
+    private func computeFormatSignalingSummary(
+        format: CMFormatDescription?,
+        imageBuffer: CVImageBuffer?
+    ) -> VideoFormatSignalingSummary {
+        let formatExtensions = format.map { CMFormatDescriptionGetExtensions($0) as? [String: Any] ?? [:] } ?? [:]
+        let atoms = formatExtensions[kCMFormatDescriptionExtension_SampleDescriptionExtensionAtoms as String] as? [String: Any] ?? [:]
         let imageAttachments = imageBuffer.flatMap { CVBufferCopyAttachments($0, .shouldPropagate) as? [String: Any] } ?? [:]
         let decoded = imageBuffer != nil
         let colorSource = decoded ? imageAttachments : formatExtensions
@@ -806,9 +875,11 @@ extension SampleBufferPlaybackSession {
         wedgeRecoveryLock.withLock { wedgeRecoveryAttempts = 0 }
     }
 
-    func recordRendererState(at time: CMTime) {
+    func recordRendererState(at time: CMTime, observeDisplayed: Bool = true) {
         recordTimelineControlState()
-        let displayedCount = observeDisplayedFrame()
+        let displayedCount = observeDisplayed
+            ? observeDisplayedFrame()
+            : (lastDisplayedFrameIdentity != nil ? displayedFrameObservationCount : nil)
         let timebaseSource = CMTimebaseCopySource(synchronizer.timebase)
         let sourceTypeID = CFGetTypeID(timebaseSource)
         let timebaseSourceType = sourceTypeID == CMTimebaseGetTypeID() ? "CMTimebase" : (sourceTypeID == CMClockGetTypeID() ? "CMClock" : "unknownCFType")

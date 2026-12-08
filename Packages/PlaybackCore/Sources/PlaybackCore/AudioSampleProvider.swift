@@ -2,6 +2,7 @@
 import Foundation
 import OSLog
 import PlaybackFFmpegBridge
+import Synchronization
 
 public struct PlaybackAudioTrack: Identifiable, Sendable, Equatable, Codable {
     public let streamIndex: Int
@@ -138,9 +139,9 @@ final class FFmpegAudioSampleProvider: AudioSampleProvider, @unchecked Sendable 
     private let informationLoader: SystemMediaSourceInformationLoader
     private let managed: FFmpegManagedReader<FFmpegAudioReaderHandle, AudioSampleProviderInfo?>
     private let stallLock = NSLock()
-    private var pendingReadStart: Date?
-    private var lastStallReport: Date?
-    private var stallMonitor: Task<Void, Never>?
+    private let pendingReadStartNanos = Atomic<UInt64>(0)
+    private var lastStallReportNanos: UInt64 = 0
+    private var stallTimer: DispatchSourceTimer?
     private var playbackStartThreshold: Double?
 
     init(
@@ -163,48 +164,67 @@ final class FFmpegAudioSampleProvider: AudioSampleProvider, @unchecked Sendable 
         )
     }
 
-    private func beginReadWatch() {
-        stallLock.lock()
-        pendingReadStart = Date()
-        if stallMonitor == nil {
-            stallMonitor = Task { [weak self] in
-                while !Task.isCancelled {
-                    try? await Task.sleep(nanoseconds: 1_000_000_000)
-                    guard let self else { return }
-                    self.reportReadStallIfNeeded()
-                }
+    private func ensureStallTimerRunning() {
+        stallLock.withLock {
+            guard stallTimer == nil else { return }
+            let timer = DispatchSource.makeTimerSource(
+                queue: DispatchQueue.global(qos: .utility)
+            )
+            timer.schedule(
+                deadline: .now() + .seconds(1),
+                repeating: .seconds(1),
+                leeway: .milliseconds(200)
+            )
+            timer.setEventHandler { [weak self] in
+                self?.reportReadStallIfNeeded()
             }
+            timer.resume()
+            stallTimer = timer
         }
-        stallLock.unlock()
+    }
+
+    private func stopStallTimer() {
+        pendingReadStartNanos.store(0, ordering: .relaxed)
+        let timer = stallLock.withLock { () -> DispatchSourceTimer? in
+            let active = stallTimer
+            stallTimer = nil
+            lastStallReportNanos = 0
+            return active
+        }
+        timer?.cancel()
+    }
+
+    private func beginReadWatch() {
+        pendingReadStartNanos.store(DispatchTime.now().uptimeNanoseconds, ordering: .relaxed)
     }
 
     private func endReadWatch() {
-        stallLock.lock()
-        pendingReadStart = nil
-        stallMonitor?.cancel()
-        stallMonitor = nil
-        stallLock.unlock()
+        pendingReadStartNanos.store(0, ordering: .relaxed)
     }
 
     private func reportReadStallIfNeeded() {
-        let now = Date()
-        let started: Date? = stallLock.withLock {
-            guard let started = pendingReadStart,
-                  now.timeIntervalSince(started) >= 2,
-                  lastStallReport.map({ now.timeIntervalSince($0) >= 2 }) ?? true else { return nil }
-            lastStallReport = now
-            return started
+        let started = pendingReadStartNanos.load(ordering: .relaxed)
+        guard started != 0 else { return }
+        let now = DispatchTime.now().uptimeNanoseconds
+        guard now >= started, now - started >= 2_000_000_000 else { return }
+        let shouldReport = stallLock.withLock { () -> Bool in
+            if lastStallReportNanos != 0 && now >= lastStallReportNanos && now - lastStallReportNanos < 2_000_000_000 {
+                return false
+            }
+            lastStallReportNanos = now
+            return true
         }
-        guard let started else { return }
+        guard shouldReport else { return }
         let info = self.info
         let streamIndex = info?.streamIndex ?? -1
         let queued = demuxSession?.queuedPacketCount(streamIndex: streamIndex) ?? -1
-        let elapsed = String(format: "%.1f", now.timeIntervalSince(started))
+        let elapsed = String(format: "%.1f", Double(now - started) / 1_000_000_000.0)
         let summary = "audio.read.stall seconds=\(elapsed) codec=\(info?.codecName ?? "unknown") channels=\(info?.channelCount ?? 0) index=\(streamIndex) queued=\(queued)"
         logger.info("\(summary, privacy: .public)")
     }
 
     func prepare(url: URL, asset: PlaybackAsset?, startTime: CMTime, streamIndex: Int?) async throws {
+        ensureStallTimerRunning()
         let source = FFmpegSourceLocator.argument(for: url)
         _ = try await managed.prepare(
             allocate: { [operations] in operations.allocate() },
@@ -261,7 +281,10 @@ final class FFmpegAudioSampleProvider: AudioSampleProvider, @unchecked Sendable 
         }
     }
 
-    func cancel() { managed.cancel() }
+    func cancel() {
+        stopStallTimer()
+        managed.cancel()
+    }
     deinit { cancel() }
 
     func probeTracks(in url: URL, asset: PlaybackAsset?) async throws -> [PlaybackAudioTrack] {
@@ -274,28 +297,30 @@ final class FFmpegAudioSampleProvider: AudioSampleProvider, @unchecked Sendable 
     }
 }
 
-private func attachFFmpegAudioDiagnosticMetadata(_ metadata: PBFFmpegAudioSampleMetadata, to sample: CMSampleBuffer) {
-    let cookieSource = switch metadata.cookieSource {
-    case PBFFmpegAudioCookieSourceExtradata: "extradata"
-    case PBFFmpegAudioCookieSourceSynthesized: "synthesized"
-    case PBFFmpegAudioCookieSourceFilterOutput: "filterOutput"
-    default: "unavailable"
+final class FFmpegAudioMetadataBox: NSObject, @unchecked Sendable {
+    let metadata: PBFFmpegAudioSampleMetadata
+
+    init(_ metadata: PBFFmpegAudioSampleMetadata) {
+        self.metadata = metadata
     }
-    let values: [String: Any] = [
-        "packetPTS": metadata.packetPTS,
-        "packetDTS": metadata.packetDTS,
-        "packetDuration": metadata.packetDuration,
-        "timeBaseNumerator": metadata.timeBaseNumerator,
-        "timeBaseDenominator": metadata.timeBaseDenominator,
-        "payloadByteCount": metadata.payloadByteCount,
-        "cookieSource": cookieSource,
-        "trueHDDecoderInputPacketCount": metadata.trueHDDecoderInputPacketCount,
-        "trueHDDecoderBatchCount": metadata.trueHDDecoderBatchCount,
-        "trueHDAggregatedDecoderBatchCount": metadata.trueHDAggregatedDecoderBatchCount,
-        "trueHDOutputSampleBufferCount": metadata.trueHDOutputSampleBufferCount,
-        "trueHDLastDecoderBatchInputPacketCount": metadata.trueHDLastDecoderBatchInputPacketCount
-    ]
-    CMSetAttachment(sample, key: "com.enchron.playbackcore.ffmpegAudioMetadata" as CFString, value: values as CFDictionary, attachmentMode: kCMAttachmentMode_ShouldNotPropagate)
+
+    var cookieSourceLabel: String {
+        switch metadata.cookieSource {
+        case PBFFmpegAudioCookieSourceExtradata: "extradata"
+        case PBFFmpegAudioCookieSourceSynthesized: "synthesized"
+        case PBFFmpegAudioCookieSourceFilterOutput: "filterOutput"
+        default: "unavailable"
+        }
+    }
+}
+
+private func attachFFmpegAudioDiagnosticMetadata(_ metadata: PBFFmpegAudioSampleMetadata, to sample: CMSampleBuffer) {
+    CMSetAttachment(
+        sample,
+        key: "com.enchron.playbackcore.ffmpegAudioMetadata" as CFString,
+        value: FFmpegAudioMetadataBox(metadata),
+        attachmentMode: kCMAttachmentMode_ShouldNotPropagate
+    )
 }
 
 enum AudioSampleProviderError: LocalizedError {

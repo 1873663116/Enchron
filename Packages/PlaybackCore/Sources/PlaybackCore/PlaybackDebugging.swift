@@ -1,5 +1,6 @@
 import Foundation
 import PlaybackFFmpegBridge
+import Synchronization
 
 public struct PlaybackDebugEvent: Codable, Equatable, Sendable {
     public var schemaVersion: Int
@@ -204,11 +205,16 @@ enum PlaybackCleanupStep {
 
 public final class PlaybackDiagnosticsStore: @unchecked Sendable {
     private let lock = NSLock()
+    private let listenerCount = Atomic<Int>(0)
+    private let eventSequence = Atomic<UInt64>(0)
     private var currentSnapshot = PlaybackDebugSnapshotV1()
-    private var sequenceNumber: UInt64 = 0
     private var timelineControlSequence: UInt64 = 0
     private var subscribers: [UUID: AsyncStream<PlaybackDebugEvent>.Continuation] = [:]
     private var observers: [UUID: @Sendable (PlaybackDebugEvent) -> Void] = [:]
+
+    public var hasEventListeners: Bool {
+        listenerCount.load(ordering: .relaxed) > 0
+    }
 
     public init() {}
 
@@ -217,6 +223,7 @@ public final class PlaybackDiagnosticsStore: @unchecked Sendable {
             let all = Array(subscribers.values)
             observers.removeAll()
             subscribers.removeAll()
+            listenerCount.store(0, ordering: .relaxed)
             return all
         }
         continuations.forEach { $0.finish() }
@@ -233,7 +240,11 @@ public final class PlaybackDiagnosticsStore: @unchecked Sendable {
     public func events() -> AsyncStream<PlaybackDebugEvent> {
         let id = UUID()
         return AsyncStream(bufferingPolicy: .bufferingNewest(256)) { continuation in
-            lock.withLock { subscribers[id] = continuation }
+            lock.withLock {
+                if subscribers.updateValue(continuation, forKey: id) == nil {
+                    listenerCount.wrappingAdd(1, ordering: .releasing)
+                }
+            }
             continuation.onTermination = { [weak self] _ in self?.removeSubscriber(id) }
         }
     }
@@ -244,19 +255,32 @@ public final class PlaybackDiagnosticsStore: @unchecked Sendable {
         node: PlaybackNode? = nil,
         kind: String,
         outcome: NodeOutcome? = nil,
-        details: [String: String] = [:]
+        details: @autoclosure () -> [String: String] = [:]
     ) -> PlaybackDebugEvent {
+        let seq = eventSequence.wrappingAdd(1, ordering: .relaxed).newValue
+        guard listenerCount.load(ordering: .acquiring) > 0 else {
+            return PlaybackDebugEvent(
+                schemaVersion: 1,
+                sequenceNumber: seq,
+                timestamp: Date(timeIntervalSinceReferenceDate: 0),
+                mediaSessionID: mediaSessionID,
+                node: node,
+                kind: kind,
+                outcome: outcome,
+                details: [:]
+            )
+        }
+        let resolvedDetails = details()
         let (event, continuations, eventObservers) = lock.withLock { () -> (PlaybackDebugEvent, [AsyncStream<PlaybackDebugEvent>.Continuation], [@Sendable (PlaybackDebugEvent) -> Void]) in
-            sequenceNumber += 1
             let event = PlaybackDebugEvent(
                 schemaVersion: 1,
-                sequenceNumber: sequenceNumber,
+                sequenceNumber: seq,
                 timestamp: Date(),
                 mediaSessionID: mediaSessionID,
                 node: node,
                 kind: kind,
                 outcome: outcome,
-                details: details
+                details: resolvedDetails
             )
             return (event, Array(subscribers.values), Array(observers.values))
         }
@@ -265,14 +289,39 @@ public final class PlaybackDiagnosticsStore: @unchecked Sendable {
         return event
     }
 
+    func emitIfObserved(
+        mediaSessionID: String? = nil,
+        node: PlaybackNode? = nil,
+        kind: @autoclosure () -> String,
+        outcome: NodeOutcome? = nil,
+        details: @autoclosure () -> [String: String] = [:]
+    ) {
+        guard listenerCount.load(ordering: .relaxed) > 0 else { return }
+        _ = emit(
+            mediaSessionID: mediaSessionID,
+            node: node,
+            kind: kind(),
+            outcome: outcome,
+            details: details()
+        )
+    }
+
     func addEventObserver(_ observer: @escaping @Sendable (PlaybackDebugEvent) -> Void) -> UUID {
         let id = UUID()
-        lock.withLock { observers[id] = observer }
+        lock.withLock {
+            if observers.updateValue(observer, forKey: id) == nil {
+                listenerCount.wrappingAdd(1, ordering: .releasing)
+            }
+        }
         return id
     }
 
     func removeEventObserver(_ id: UUID) {
-        lock.withLock { observers.removeValue(forKey: id) }
+        lock.withLock {
+            if observers.removeValue(forKey: id) != nil {
+                listenerCount.wrappingSubtract(1, ordering: .releasing)
+            }
+        }
     }
 
     public func recordSession(_ session: MediaSessionRecord?) {
@@ -442,7 +491,13 @@ public final class PlaybackDiagnosticsStore: @unchecked Sendable {
     public func recordError(_ message: String?) { lock.withLock { currentSnapshot.lastError = message } }
     public func recordStaleRejection() { lock.withLock { currentSnapshot.staleRejectionCount += 1 } }
     public func reset() { lock.withLock { currentSnapshot = PlaybackDebugSnapshotV1() } }
-    private func removeSubscriber(_ id: UUID) { lock.withLock { subscribers.removeValue(forKey: id) } }
+    private func removeSubscriber(_ id: UUID) {
+        lock.withLock {
+            if subscribers.removeValue(forKey: id) != nil {
+                listenerCount.wrappingSubtract(1, ordering: .releasing)
+            }
+        }
+    }
 
     private func refreshTimelineControlStateLocked(_ refreshedState: PlaybackTimelineControlStateRecord) {
         var refreshed = refreshedState

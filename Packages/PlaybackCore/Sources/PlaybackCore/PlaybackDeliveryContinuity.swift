@@ -240,14 +240,14 @@ struct PlaybackDeliveryContinuity: Sendable {
         reading: PlaybackTimelineClockReading,
         mediaState: PlaybackDeliveryContinuityMediaState
     ) -> PlaybackDeliveryContinuityObservation? {
-        let activeRequiredLanes = mediaState.requiredLanes.subtracting(
-            mediaState.providerEndedLanes
-        )
         guard case .starved(let starvation) = phase,
               starvation.run == run,
               reading.mediaTime.isNumeric,
-              CMTimeCompare(reading.mediaTime, starvation.frozenMediaTime) > 0,
-              activeRequiredLanes
+              CMTimeCompare(reading.mediaTime, starvation.frozenMediaTime) > 0 else { return nil }
+        let activeRequiredLanes = mediaState.requiredLanes.subtracting(
+            mediaState.providerEndedLanes
+        )
+        guard activeRequiredLanes
                 == Set(starvation.baselinePresentationEndByLane.keys) else { return nil }
 
         var recoveredEnds: [PlaybackDeliveryLane: CMTime] = [:]

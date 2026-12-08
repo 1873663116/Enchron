@@ -229,7 +229,7 @@ actor HTTPRangeFile: BluRayDiscRandomAccessFile {
         if let buffer, buffer.range.clamped(to: requested) == requested {
             let lower = Int(requested.lowerBound - buffer.range.lowerBound)
             let upper = Int(requested.upperBound - buffer.range.lowerBound)
-            return buffer.data.subdata(in: lower..<upper)
+            return buffer.data[lower..<upper]
         }
         let sequential = lastReadEnd == offset
         let window = min(max(readAhead, 262_144), 1_048_576)
@@ -247,7 +247,7 @@ actor HTTPRangeFile: BluRayDiscRandomAccessFile {
         }
         let sliceLower = Int(requested.lowerBound - range.lowerBound)
         let sliceUpper = Int(requested.upperBound - range.lowerBound)
-        return response.data.subdata(in: sliceLower..<sliceUpper)
+        return response.data[sliceLower..<sliceUpper]
     }
 
     private struct RangeResponse {

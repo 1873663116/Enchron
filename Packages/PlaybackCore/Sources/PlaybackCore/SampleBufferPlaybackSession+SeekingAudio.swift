@@ -57,9 +57,14 @@ extension SampleBufferPlaybackSession {
             || (diagnostics.durationSeconds > 0
                 && abs(target - diagnostics.durationSeconds) <= 1.0 / 60_000)
         if seeksToKnownEnd {
-            let reset = await resetVideoLane(
+            let reset = (try? await resetVideoLane(
                 removingDisplayedImage: removingDisplayedImage,
                 reason: "seekEnd"
+            )) ?? VideoLaneResetTimings(
+                deliveryStoppedMilliseconds: 0,
+                providerCancelMilliseconds: 0,
+                flushMilliseconds: 0,
+                framesInFlight: 0
             )
             recordSeekTeardown(
                 started: teardownStarted,
@@ -71,13 +76,13 @@ extension SampleBufferPlaybackSession {
         }
 
         do {
-            try demuxSession?.seek(to: target)
             let attachment = try await openVideoAttachment(
                 url: sourceURL,
                 asset: sourceAsset,
                 seconds: target,
                 removingDisplayedImage: removingDisplayedImage,
-                reason: "seek"
+                reason: "seek",
+                overlappingDemuxSeekTarget: target
             )
             videoProviderReopened = attachment.providerReopened
             recordSeekTeardown(

@@ -24,8 +24,9 @@ extension SampleBufferPlaybackSession {
 
     func resetVideoLane(
         removingDisplayedImage: Bool,
-        reason: String
-    ) async -> VideoLaneResetTimings {
+        reason: String,
+        overlappingDemuxSeekTarget: Double? = nil
+    ) async throws -> VideoLaneResetTimings {
         let started = ContinuousClock.now
         stopVideoDelivery()
         discardPendingVideoSample()
@@ -38,6 +39,14 @@ extension SampleBufferPlaybackSession {
             provider.cancel()
         }
         let providerCancelled = ContinuousClock.now
+        let seekTask: Task<Void, Error>?
+        if let seekTarget = overlappingDemuxSeekTarget, let demux = demuxSession {
+            seekTask = Task.detached(priority: .userInitiated) {
+                try demux.seek(to: seekTarget)
+            }
+        } else {
+            seekTask = nil
+        }
         await rendererSink.flush(removingDisplayedImage: removingDisplayedImage)
         clearRendererFlushRecovery()
         discardVideoFramesInFlight()
@@ -63,6 +72,9 @@ extension SampleBufferPlaybackSession {
             "audioRendererStatus": audioRendererStatusLabel,
             "audioRendererError": audioRenderer.error?.localizedDescription ?? currentAudioRendererError ?? "none"
         ])
+        if let seekTask {
+            try await seekTask.value
+        }
         let flushed = ContinuousClock.now
         return VideoLaneResetTimings(
             deliveryStoppedMilliseconds: Self.millisecondValue(from: started, to: deliveryStopped),
@@ -79,12 +91,14 @@ extension SampleBufferPlaybackSession {
         seconds: Double,
         removingDisplayedImage: Bool,
         reason: String,
-        startsProvider: Bool = true
+        startsProvider: Bool = true,
+        overlappingDemuxSeekTarget: Double? = nil
     ) async throws -> VideoAttachmentResult {
         let epochBefore = demuxSession?.currentEpoch()
-        let reset = await resetVideoLane(
+        let reset = try await resetVideoLane(
             removingDisplayedImage: removingDisplayedImage,
-            reason: reason
+            reason: reason,
+            overlappingDemuxSeekTarget: overlappingDemuxSeekTarget
         )
         let reopenStarted = ContinuousClock.now
         try await provider.prepare(

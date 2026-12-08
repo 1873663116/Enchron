@@ -46,6 +46,10 @@ typedef struct {
     int64_t accountedBytesRead;
     PBBlurayReader *disc;
     AVIOContext *discIO;
+    bool hasCachedDiscClip;
+    uint32_t cachedDiscClipIndex;
+    uint32_t cachedDiscClipCount;
+    PBBlurayClipInfo cachedDiscClip;
 } PBFFmpegSourceReadContext;
 
 typedef struct PBFFmpegPacketNode {
@@ -87,6 +91,7 @@ struct PBFFmpegDemuxSource {
     pthread_cond_t changed;
     pthread_t readThread;
     bool readThreadStarted;
+    bool readThreadSleeping;
     bool stopsReadThread;
     bool reachedEnd;
     int readResult;
@@ -274,6 +279,8 @@ struct PBFFmpegAudioReader {
     CMAudioFormatDescriptionRef formatDescription;
     char codecName[64];
     AVCodecParameters *codecParameters;
+    uint8_t *trueHDBatchBuffer;
+    size_t trueHDBatchCapacity;
     uint64_t trueHDDecoderInputPacketCount;
     uint64_t trueHDDecoderBatchCount;
     uint64_t trueHDAggregatedDecoderBatchCount;
@@ -408,13 +415,30 @@ static int monitored_av_read_frame(PBFFmpegSourceReadMonitor *monitor, AVFormatC
             return result;
         }
         PBBlurayClipInfo clip;
-        uint32_t clipIndex = 0;
-        for (; clipIndex < PBBlurayReaderClipCount(readContext->disc); clipIndex++) {
-            if (PBBlurayReaderClipAt(readContext->disc, clipIndex, &clip) &&
-                (uint64_t)packet->pos >= clip.byteStart &&
-                (uint64_t)packet->pos < clip.byteEnd) break;
+        uint32_t clipCount = readContext->hasCachedDiscClip
+            ? readContext->cachedDiscClipCount
+            : PBBlurayReaderClipCount(readContext->disc);
+        uint32_t clipIndex = clipCount;
+        if (readContext->hasCachedDiscClip &&
+            (uint64_t)packet->pos >= readContext->cachedDiscClip.byteStart &&
+            (uint64_t)packet->pos < readContext->cachedDiscClip.byteEnd) {
+            clipIndex = readContext->cachedDiscClipIndex;
+            clip = readContext->cachedDiscClip;
+        } else {
+            for (uint32_t candidate = 0; candidate < clipCount; candidate++) {
+                if (PBBlurayReaderClipAt(readContext->disc, candidate, &clip) &&
+                    (uint64_t)packet->pos >= clip.byteStart &&
+                    (uint64_t)packet->pos < clip.byteEnd) {
+                    clipIndex = candidate;
+                    readContext->hasCachedDiscClip = true;
+                    readContext->cachedDiscClipIndex = candidate;
+                    readContext->cachedDiscClipCount = clipCount;
+                    readContext->cachedDiscClip = clip;
+                    break;
+                }
+            }
         }
-        if (clipIndex < PBBlurayReaderClipCount(readContext->disc)) {
+        if (clipIndex < clipCount) {
             AVStream *stream = context->streams[packet->stream_index];
             if (stream->codecpar->codec_type == AVMEDIA_TYPE_AUDIO &&
                 packet->pts != AV_NOPTS_VALUE &&
@@ -431,21 +455,25 @@ static int monitored_av_read_frame(PBFFmpegSourceReadMonitor *monitor, AVFormatC
             );
             if (packet->pts != AV_NOPTS_VALUE) packet->pts += offset;
             if (packet->dts != AV_NOPTS_VALUE) packet->dts += offset;
-            for (uint32_t ordinal = 0; ordinal < clip.streamCount; ordinal++) {
-                PBBlurayStreamInfo current, first;
-                if (!PBBlurayReaderStreamAt(readContext->disc, clipIndex, ordinal, &current) ||
-                    current.pid != stream->id ||
-                    !PBBlurayReaderStreamAt(readContext->disc, 0, ordinal, &first) ||
-                    first.kind != current.kind || first.codingType != current.codingType) continue;
-                for (unsigned int index = 0; index < context->nb_streams; index++) {
-                    if (context->streams[index]->id == first.pid) {
-                        av_packet_rescale_ts(packet, stream->time_base,
-                                             context->streams[index]->time_base);
-                        packet->stream_index = (int)index;
-                        break;
+            if (clipIndex > 0) {
+                for (uint32_t ordinal = 0; ordinal < clip.streamCount; ordinal++) {
+                    PBBlurayStreamInfo current, first;
+                    if (!PBBlurayReaderStreamAt(readContext->disc, clipIndex, ordinal, &current) ||
+                        current.pid != stream->id ||
+                        !PBBlurayReaderStreamAt(readContext->disc, 0, ordinal, &first) ||
+                        first.kind != current.kind || first.codingType != current.codingType) continue;
+                    if (first.pid != current.pid) {
+                        for (unsigned int index = 0; index < context->nb_streams; index++) {
+                            if (context->streams[index]->id == first.pid) {
+                                av_packet_rescale_ts(packet, stream->time_base,
+                                                     context->streams[index]->time_base);
+                                packet->stream_index = (int)index;
+                                break;
+                            }
+                        }
                     }
+                    break;
                 }
-                break;
             }
         }
         return result;
@@ -960,7 +988,9 @@ static void *demux_source_read_loop(void *opaque) {
         while (!source->stopsReadThread &&
                !source->reachedEnd &&
                !demux_source_needs_more_data(source)) {
+            source->readThreadSleeping = true;
             pthread_cond_wait(&source->changed, &source->lock);
+            source->readThreadSleeping = false;
         }
         bool stop = source->stopsReadThread || source->reachedEnd;
         pthread_mutex_unlock(&source->lock);
@@ -1027,6 +1057,7 @@ static void *demux_source_read_loop(void *opaque) {
             pthread_mutex_unlock(&source->lock);
             break;
         }
+        bool shouldWakeConsumers = false;
         if (packet->stream_index >= 0 &&
             (unsigned int)packet->stream_index < source->queueCount) {
             int64_t timestamp = packet_timestamp_microseconds(source, packet);
@@ -1043,7 +1074,6 @@ static void *demux_source_read_loop(void *opaque) {
                 int64_t replayThrough = source->replayThroughTimestamps[streamIndex];
                 if (timestamp != AV_NOPTS_VALUE && timestamp <= replayThrough) {
                     av_packet_unref(packet);
-                    pthread_cond_broadcast(&source->changed);
                     pthread_mutex_unlock(&source->lock);
                     continue;
                 }
@@ -1062,6 +1092,7 @@ static void *demux_source_read_loop(void *opaque) {
                 if (!node) {
                     source->readResult = AVERROR(ENOMEM);
                     source->reachedEnd = true;
+                    shouldWakeConsumers = true;
                 } else {
                     node->timestampMicroseconds = timestamp;
                     node->durationMicroseconds =
@@ -1082,11 +1113,16 @@ static void *demux_source_read_loop(void *opaque) {
                     trim_retained_packet_queue(source, queue);
                     trim_auxiliary_packet_queue(source, queue);
                     source->lastQueuedTimestamps[streamIndex] = timestamp;
+                    if (queue->waiters > 0) {
+                        shouldWakeConsumers = true;
+                    }
                 }
             }
         }
         av_packet_unref(packet);
-        pthread_cond_broadcast(&source->changed);
+        if (shouldWakeConsumers) {
+            pthread_cond_broadcast(&source->changed);
+        }
         pthread_mutex_unlock(&source->lock);
     }
     av_packet_free(&packet);
@@ -1274,7 +1310,9 @@ static int copy_next_demux_packet(
         pthread_mutex_unlock(&source->lock);
         return AVERROR(ENOMEM);
     }
-    pthread_cond_broadcast(&source->changed);
+    if (source->readThreadSleeping) {
+        pthread_cond_broadcast(&source->changed);
+    }
     while (!queue->head && !source->reachedEnd &&
            !cancellation_requested(cancelled)) {
         pthread_cond_wait(&source->changed, &source->lock);
@@ -1290,7 +1328,9 @@ static int copy_next_demux_packet(
         return result;
     }
     dequeue_demux_packet_locked(source, queue, packet);
-    pthread_cond_broadcast(&source->changed);
+    if (source->readThreadSleeping && demux_source_needs_more_data(source)) {
+        pthread_cond_broadcast(&source->changed);
+    }
     pthread_mutex_unlock(&source->lock);
     return 0;
 }
@@ -1329,7 +1369,6 @@ static void return_packet_node_list(PBFFmpegDemuxSource *source, PBFFmpegPacketN
         return_packet_node(source, node);
         node = next;
     }
-    pthread_cond_broadcast(&source->changed);
     pthread_mutex_unlock(&source->lock);
 }
 
@@ -1365,7 +1404,9 @@ static int copy_next_demux_packet_batch(
             pthread_mutex_unlock(&source->lock);
             return AVERROR(ENOMEM);
         }
-        pthread_cond_broadcast(&source->changed);
+        if (source->readThreadSleeping) {
+            pthread_cond_broadcast(&source->changed);
+        }
         while (!queue->head && !source->reachedEnd &&
                !cancellation_requested(cancelled)) {
             pthread_cond_wait(&source->changed, &source->lock);
@@ -1406,7 +1447,9 @@ static int copy_next_demux_packet_batch(
         release_packet_queue_bytes(source, queue, batchByteCount);
         update_packet_queue_buffered_duration(queue);
         *availableNodes = batchHead;
-        pthread_cond_broadcast(&source->changed);
+        if (source->readThreadSleeping && demux_source_needs_more_data(source)) {
+            pthread_cond_broadcast(&source->changed);
+        }
         pthread_mutex_unlock(&source->lock);
     }
 
@@ -1751,7 +1794,7 @@ static int open_media_source(
     int result = 0;
     const AVInputFormat *format = NULL;
     if (sourceReadContext && sourceReadContext->disc) {
-        const int bufferSize = 32768;
+        const int bufferSize = 262144;
         uint8_t *buffer = av_malloc(bufferSize);
         if (!buffer) return AVERROR(ENOMEM);
         sourceReadContext->discIO = avio_alloc_context(
@@ -2720,15 +2763,124 @@ static OSStatus create_format_from_source(
 }
 
 static const uint8_t *find_start_code(const uint8_t *position, const uint8_t *end, size_t *length) {
-    for (const uint8_t *cursor = position; cursor + 3 <= end; cursor++) {
-        if (cursor[0] != 0 || cursor[1] != 0) continue;
-        if (cursor[2] == 1) { *length = 3; return cursor; }
-        if (cursor + 4 <= end && cursor[2] == 0 && cursor[3] == 1) {
-            *length = 4;
-            return cursor;
+    const uint8_t *cursor = position;
+    while (cursor + 3 <= end) {
+        const uint8_t *hit = memchr(cursor, 0, (size_t)(end - cursor - 2));
+        if (!hit) return NULL;
+        if (hit[1] == 0) {
+            if (hit[2] == 1) {
+                *length = 3;
+                return hit;
+            }
+            if (hit + 4 <= end && hit[2] == 0 && hit[3] == 1) {
+                *length = 4;
+                return hit;
+            }
         }
+        cursor = hit + 1;
     }
     return NULL;
+}
+
+static void pb_free_av_buffer_block(
+    void *refcon,
+    void *doomedMemoryBlock,
+    size_t sizeInBytes
+) {
+    (void)doomedMemoryBlock;
+    (void)sizeInBytes;
+    AVBufferRef *bufferRef = (AVBufferRef *)refcon;
+    av_buffer_unref(&bufferRef);
+}
+
+static void pb_free_malloc_block(
+    void *refcon,
+    void *doomedMemoryBlock,
+    size_t sizeInBytes
+) {
+    (void)refcon;
+    (void)sizeInBytes;
+    free(doomedMemoryBlock);
+}
+
+static OSStatus create_zero_copy_block_buffer(
+    const AVPacket *packet,
+    const uint8_t *bytes,
+    size_t byteCount,
+    uint8_t **ownedMallocBuffer,
+    CMBlockBufferRef *blockOut
+) {
+    if (ownedMallocBuffer && *ownedMallocBuffer && bytes == *ownedMallocBuffer) {
+        CMBlockBufferCustomBlockSource blockSource;
+        blockSource.version = kCMBlockBufferCustomBlockSourceVersion;
+        blockSource.AllocateBlock = NULL;
+        blockSource.FreeBlock = pb_free_malloc_block;
+        blockSource.refCon = NULL;
+        OSStatus status = CMBlockBufferCreateWithMemoryBlock(
+            kCFAllocatorDefault,
+            *ownedMallocBuffer,
+            byteCount,
+            NULL,
+            &blockSource,
+            0,
+            byteCount,
+            0,
+            blockOut
+        );
+        if (status == noErr) {
+            *ownedMallocBuffer = NULL;
+        }
+        return status;
+    }
+    if (packet && packet->buf && packet->buf->data &&
+        bytes >= packet->buf->data &&
+        (size_t)(bytes - packet->buf->data) <= packet->buf->size &&
+        byteCount <= packet->buf->size - (size_t)(bytes - packet->buf->data)) {
+        AVBufferRef *bufferRef = av_buffer_ref(packet->buf);
+        if (bufferRef) {
+            CMBlockBufferCustomBlockSource blockSource;
+            blockSource.version = kCMBlockBufferCustomBlockSourceVersion;
+            blockSource.AllocateBlock = NULL;
+            blockSource.FreeBlock = pb_free_av_buffer_block;
+            blockSource.refCon = bufferRef;
+            OSStatus status = CMBlockBufferCreateWithMemoryBlock(
+                kCFAllocatorDefault,
+                (void *)bytes,
+                byteCount,
+                NULL,
+                &blockSource,
+                0,
+                byteCount,
+                0,
+                blockOut
+            );
+            if (status != noErr) {
+                av_buffer_unref(&bufferRef);
+            }
+            return status;
+        }
+    }
+    CMBlockBufferRef block = NULL;
+    OSStatus status = CMBlockBufferCreateWithMemoryBlock(
+        kCFAllocatorDefault,
+        NULL,
+        byteCount,
+        kCFAllocatorDefault,
+        NULL,
+        0,
+        byteCount,
+        0,
+        &block
+    );
+    if (status == noErr) {
+        status = CMBlockBufferReplaceDataBytes(bytes, block, 0, byteCount);
+    }
+    if (status == noErr) {
+        *blockOut = block;
+    } else if (block) {
+        CFRelease(block);
+    }
+    return status;
 }
 
 static int buffer_bootstrap_packet(PBFFmpegReader *reader, const AVPacket *packet) {
@@ -4329,6 +4481,43 @@ uint32_t PBFFmpegDemuxSourceGetSubscriberCount(PBFFmpegDemuxSource *source) {
     return count;
 }
 
+bool PBFFmpegDemuxSourceCopyBufferDiagnostics(
+    PBFFmpegDemuxSource *source,
+    PBFFmpegDemuxBufferDiagnostics *diagnosticsOut
+) {
+    if (!source || !diagnosticsOut) return false;
+    pthread_mutex_lock(&source->lock);
+    int64_t shortest = INT64_MAX;
+    bool found = false;
+    uint32_t subscriberCount = 0;
+    if (source->queues) {
+        for (unsigned int index = 0; index < source->queueCount; index++) {
+            const PBFFmpegPacketQueue *queue = &source->queues[index];
+            if (queue->subscribers == 0) continue;
+            subscriberCount++;
+            if (queue->bufferedDurationMicroseconds < shortest) {
+                shortest = queue->bufferedDurationMicroseconds;
+            }
+            found = true;
+        }
+    }
+    diagnosticsOut->mode = source->bufferConfiguration.mode;
+    diagnosticsOut->bufferedDurationSeconds = found
+        ? (double)shortest / AV_TIME_BASE
+        : 0;
+    diagnosticsOut->targetDurationSeconds = source->bufferConfiguration.targetDurationSeconds;
+    diagnosticsOut->forwardBufferedBytes = source->forwardBufferedByteCount;
+    diagnosticsOut->forwardLimitBytes = source->bufferConfiguration.forwardByteLimit;
+    diagnosticsOut->auxiliaryBufferedBytes = source->auxiliaryBufferedByteCount;
+    diagnosticsOut->backwardBufferedBytes = source->retainedByteCount;
+    diagnosticsOut->backwardLimitBytes = source->bufferConfiguration.backwardByteLimit;
+    diagnosticsOut->reconnectAttemptCount = source->reconnectAttemptCount;
+    diagnosticsOut->subscriberCount = subscriberCount;
+    diagnosticsOut->readFrameCount = source->readFrameCount;
+    pthread_mutex_unlock(&source->lock);
+    return true;
+}
+
 unsigned int PBFFmpegDemuxSourceGetReconnectAttemptCount(PBFFmpegDemuxSource *source) {
     if (!source) return 0;
     pthread_mutex_lock(&source->lock);
@@ -4939,6 +5128,36 @@ static bool prepare_profile7_base_layer_sample_bytes(
         return false;
     }
     size_t packetSize = (size_t)packet->size;
+    if (reader->pendingHEVCParameterSetSize == 0) {
+        size_t scanOffset = 0;
+        bool sawVCL = false;
+        bool hasTrailingParameterSet = false;
+        while (scanOffset + lengthSize <= packetSize) {
+            uint32_t nalSize = 0;
+            for (size_t index = 0; index < lengthSize; index++) {
+                nalSize = (nalSize << 8) | packet->data[scanOffset + index];
+            }
+            scanOffset += lengthSize;
+            if (nalSize == 0 || nalSize > packetSize - scanOffset) {
+                set_error(errorBuffer, errorBufferSize, "Profile 7 base-layer sample has invalid HEVC NAL lengths");
+                return false;
+            }
+            uint8_t nalType = (packet->data[scanOffset] >> 1) & 0x3f;
+            if (nalType <= PB_HEVC_NAL_TYPE_LAST_VCL) sawVCL = true;
+            if (sawVCL && is_hevc_parameter_set(nalType)) {
+                hasTrailingParameterSet = true;
+            }
+            scanOffset += nalSize;
+        }
+        if (scanOffset != packetSize) {
+            set_error(errorBuffer, errorBufferSize, "Profile 7 base-layer sample is not length-prefixed HEVC");
+            return false;
+        }
+        if (!hasTrailingParameterSet) {
+            return true;
+        }
+    }
+
     uint8_t *output = malloc(reader->pendingHEVCParameterSetSize + packetSize);
     uint8_t *nextParameterSets = malloc(packetSize);
     if (!output || !nextParameterSets) {
@@ -5052,23 +5271,19 @@ static PBFFmpegReadResult copy_compressed_sample(
                 set_error(errorBuffer, errorBufferSize, "Convert Annex-B packet to length-prefixed sample failed");
                 return PBFFmpegReadResultError;
             }
+            free(preparedBytes);
+            preparedBytes = NULL;
             sampleBytes = convertedBytes;
         }
+        uint8_t **ownedBuffer = convertedBytes ? &convertedBytes : (preparedBytes ? &preparedBytes : NULL);
         CMBlockBufferRef block = NULL;
-        OSStatus status = CMBlockBufferCreateWithMemoryBlock(
-            kCFAllocatorDefault,
-            NULL,
+        OSStatus status = create_zero_copy_block_buffer(
+            packet,
+            sampleBytes,
             sampleByteCount,
-            kCFAllocatorDefault,
-            NULL,
-            0,
-            sampleByteCount,
-            0,
+            ownedBuffer,
             &block
         );
-        if (status == noErr) {
-            status = CMBlockBufferReplaceDataBytes(sampleBytes, block, 0, sampleByteCount);
-        }
         int64_t presentationTimestamp = packet->pts != AV_NOPTS_VALUE ? packet->pts : packet->dts;
         int64_t decodeTimestamp = packet->dts != AV_NOPTS_VALUE ? packet->dts : presentationTimestamp;
         if (presentationTimestamp != AV_NOPTS_VALUE) presentationTimestamp -= reader->startTimestamp;
@@ -5614,6 +5829,7 @@ void PBFFmpegAudioReaderDestroy(PBFFmpegAudioReader *reader) {
     if (reader == NULL) return;
     if (reader->formatDescription) CFRelease(reader->formatDescription);
     free(reader->pendingPCMData);
+    free(reader->trueHDBatchBuffer);
     av_audio_fifo_free(reader->decodedAudioFifo);
     if (reader->decodedBatchData) {
         av_freep(&reader->decodedBatchData[0]);
@@ -5683,6 +5899,8 @@ static int aggregate_truehd_decoder_packet(PBFFmpegAudioReader *reader) {
     );
     int64_t accumulatedDuration = FFMAX(reader->packet->duration, 0);
     unsigned int packetCount = 1;
+    size_t appendedBytes = 0;
+    int batchResult = 0;
     while (accumulatedDuration < targetDuration &&
            packetCount < PB_TRUEHD_DECODER_PACKET_BATCH_LIMIT) {
         int result = read_next_audio_packet(reader, reader->decoderBatchPacket);
@@ -5690,23 +5908,66 @@ static int aggregate_truehd_decoder_packet(PBFFmpegAudioReader *reader) {
             reader->inputEnded = true;
             reader->inputReadResult = result;
             if (result == AVERROR_EOF) break;
-            return result;
+            batchResult = result;
+            break;
         }
         if (reader->decoderBatchPacket->stream_index != reader->audioStreamIndex) {
             av_packet_unref(reader->decoderBatchPacket);
             continue;
         }
-        int packetSize = reader->packet->size;
-        result = av_grow_packet(reader->packet, reader->decoderBatchPacket->size);
-        if (result < 0) {
-            av_packet_unref(reader->decoderBatchPacket);
-            return result;
+        size_t chunkSize = (size_t)reader->decoderBatchPacket->size;
+        if (chunkSize > 0) {
+            if (appendedBytes > SIZE_MAX - chunkSize) {
+                av_packet_unref(reader->decoderBatchPacket);
+                batchResult = AVERROR(ENOMEM);
+                break;
+            }
+            size_t required = appendedBytes + chunkSize;
+            if (required > reader->trueHDBatchCapacity) {
+                size_t nextCapacity = reader->trueHDBatchCapacity > 0
+                    ? reader->trueHDBatchCapacity
+                    : 16384;
+                while (nextCapacity < required) {
+                    if (nextCapacity > SIZE_MAX / 2) {
+                        nextCapacity = required;
+                        break;
+                    }
+                    nextCapacity *= 2;
+                }
+                uint8_t *grown = realloc(reader->trueHDBatchBuffer, nextCapacity);
+                if (!grown) {
+                    av_packet_unref(reader->decoderBatchPacket);
+                    batchResult = AVERROR(ENOMEM);
+                    break;
+                }
+                reader->trueHDBatchBuffer = grown;
+                reader->trueHDBatchCapacity = nextCapacity;
+            }
+            memcpy(
+                reader->trueHDBatchBuffer + appendedBytes,
+                reader->decoderBatchPacket->data,
+                chunkSize
+            );
+            appendedBytes += chunkSize;
         }
-        memcpy(reader->packet->data + packetSize, reader->decoderBatchPacket->data, reader->decoderBatchPacket->size);
         reader->packet->duration += reader->decoderBatchPacket->duration;
         accumulatedDuration += FFMAX(reader->decoderBatchPacket->duration, 0);
         packetCount++;
         av_packet_unref(reader->decoderBatchPacket);
+    }
+    if (batchResult < 0) {
+        return batchResult;
+    }
+    if (appendedBytes > 0) {
+        if (appendedBytes > (size_t)(INT_MAX - reader->packet->size)) {
+            return AVERROR(ENOMEM);
+        }
+        int initialSize = reader->packet->size;
+        int growResult = av_grow_packet(reader->packet, (int)appendedBytes);
+        if (growResult < 0) {
+            return growResult;
+        }
+        memcpy(reader->packet->data + initialSize, reader->trueHDBatchBuffer, appendedBytes);
     }
     reader->trueHDDecoderInputPacketCount += packetCount;
     reader->trueHDDecoderBatchCount++;
@@ -5736,19 +5997,25 @@ static PBFFmpegReadResult emit_pending_decoded_audio_sample(
     }
 
     CMBlockBufferRef block = NULL;
+    CMBlockBufferCustomBlockSource blockSource;
+    blockSource.version = kCMBlockBufferCustomBlockSourceVersion;
+    blockSource.AllocateBlock = NULL;
+    blockSource.FreeBlock = pb_free_malloc_block;
+    blockSource.refCon = NULL;
     OSStatus status = CMBlockBufferCreateWithMemoryBlock(
         kCFAllocatorDefault,
-        NULL,
+        reader->pendingPCMData,
         reader->pendingPCMByteCount,
-        kCFAllocatorDefault,
         NULL,
+        &blockSource,
         0,
         reader->pendingPCMByteCount,
         0,
         &block
     );
     if (status == noErr) {
-        status = CMBlockBufferReplaceDataBytes(reader->pendingPCMData, block, 0, reader->pendingPCMByteCount);
+        reader->pendingPCMData = NULL;
+        reader->pendingPCMCapacity = 0;
     }
     CMSampleTimingInfo timing = {
         .duration = CMTimeMake(1, reader->sampleRate),
@@ -5771,6 +6038,9 @@ static PBFFmpegReadResult emit_pending_decoded_audio_sample(
     }
     if (block) CFRelease(block);
     if (status != noErr) {
+        reader->pendingPCMByteCount = 0;
+        reader->pendingPCMFrameCount = 0;
+        memset(&reader->pendingPCMMetadata, 0, sizeof(reader->pendingPCMMetadata));
         char message[160];
         snprintf(message, sizeof(message), "Create aggregated PCM CMSampleBuffer failed (%d)", (int)status);
         set_error(errorBuffer, errorBufferSize, message);
@@ -6135,20 +6405,13 @@ static PBFFmpegReadResult create_audio_sample(
     }
     size_t byteCount = (size_t)packet->size;
     CMBlockBufferRef block = NULL;
-    OSStatus status = CMBlockBufferCreateWithMemoryBlock(
-        kCFAllocatorDefault,
-        NULL,
+    OSStatus status = create_zero_copy_block_buffer(
+        packet,
+        packet->data,
         byteCount,
-        kCFAllocatorDefault,
         NULL,
-        0,
-        byteCount,
-        0,
         &block
     );
-    if (status == noErr) {
-        status = CMBlockBufferReplaceDataBytes(packet->data, block, 0, byteCount);
-    }
     CMItemCount sampleCount = 1;
     const AudioStreamBasicDescription *asbd =
         CMAudioFormatDescriptionGetStreamBasicDescription(reader->formatDescription);
@@ -6472,6 +6735,53 @@ static PBFFmpegReadResult create_decoded_audio_sample(
         );
         if (startSample < reader->nextPCMSample) startSample = reader->nextPCMSample;
     }
+    int minimumFrames = decoded_audio_minimum_buffer_frames(reader);
+    if (!completedPreviousFormatSample &&
+        av_audio_fifo_size(reader->decodedAudioFifo) == 0 &&
+        frame->nb_samples >= minimumFrames) {
+        int outputCapacity = swr_get_out_samples(reader->resampler, frame->nb_samples);
+        if (outputCapacity <= 0 ||
+            reserve_pending_decoded_audio_capacity(
+                reader,
+                outputCapacity,
+                errorBuffer,
+                errorBufferSize
+            ) < 0) {
+            if (outputCapacity <= 0) {
+                set_error(errorBuffer, errorBufferSize, "Decoded audio conversion produced no capacity");
+            }
+            return PBFFmpegReadResultError;
+        }
+        uint8_t *outputData[1] = {
+            reader->pendingPCMData + reader->pendingPCMByteCount,
+        };
+        int convertedSamples = swr_convert(
+            reader->resampler,
+            outputData,
+            outputCapacity,
+            (const uint8_t **)frame->extended_data,
+            frame->nb_samples
+        );
+        if (convertedSamples <= 0) {
+            if (convertedSamples < 0) {
+                set_av_error(errorBuffer, errorBufferSize, "Convert decoded audio to interleaved PCM", convertedSamples);
+            } else {
+                set_error(errorBuffer, errorBufferSize, "Decoded audio conversion produced no samples");
+            }
+            return PBFFmpegReadResultError;
+        }
+        reader->pendingPCMStartSample = startSample;
+        reader->pendingPCMMetadata.packetPTS = frameTimestamp;
+        reader->pendingPCMMetadata.packetDTS = AV_NOPTS_VALUE;
+        reader->pendingPCMMetadata.timeBaseNumerator = reader->timeBase.num;
+        reader->pendingPCMMetadata.timeBaseDenominator = reader->timeBase.den;
+        reader->pendingPCMMetadata.cookieSource = PBFFmpegAudioCookieSourceUnavailable;
+        reader->pendingPCMByteCount =
+            (size_t)convertedSamples * (size_t)reader->channelCount * sizeof(float);
+        reader->pendingPCMFrameCount = convertedSamples;
+        reader->nextPCMSample = startSample + convertedSamples;
+        return emit_pending_decoded_audio_sample(reader, sampleOut, metadataOut, errorBuffer, errorBufferSize);
+    }
     if (av_audio_fifo_size(reader->decodedAudioFifo) == 0) {
         reader->decodedFifoStartSample = startSample;
         reader->decodedFifoStartTimestamp = frameTimestamp;
@@ -6492,7 +6802,6 @@ static PBFFmpegReadResult create_decoded_audio_sample(
         if (metadataOut) *metadataOut = completedPreviousFormatMetadata;
         return PBFFmpegReadResultSample;
     }
-    int minimumFrames = decoded_audio_minimum_buffer_frames(reader);
     int availableFrames = av_audio_fifo_size(reader->decodedAudioFifo);
     if (availableFrames < minimumFrames) {
         return PBFFmpegReadResultEnd;
