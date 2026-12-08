@@ -1,10 +1,7 @@
 import SwiftUI
 
 public enum ButtonIconTier {
-    case compact
-    case standard
-    case primary
-    case label
+    case compact, standard, primary, label
 
     public var artworkSize: CGFloat {
         switch self {
@@ -28,36 +25,16 @@ public enum ButtonIconTier {
 public struct ButtonSymbol: View {
     let systemName: String
     let tier: ButtonIconTier
-
-    public init(
-        systemName: String,
-        tier: ButtonIconTier = .standard
-    ) {
-        self.systemName = systemName
-        self.tier = tier
-    }
-
-    public var body: some View {
-        Image(systemName: systemName)
-            .font(tier.font)
-            .frame(width: tier.artworkSize, height: tier.artworkSize)
-    }
+    public init(systemName: String, tier: ButtonIconTier = .standard) { self.systemName = systemName; self.tier = tier }
+    public var body: some View { Image(systemName: systemName).font(tier.font).frame(width: tier.artworkSize, height: tier.artworkSize) }
 }
 
 struct ButtonIconLabel: View {
-    let title: String
-    let systemName: String
-
-    init(title: String, systemName: String) {
-        self.title = title
-        self.systemName = systemName
-    }
-
+    let title, systemName: String
     var body: some View {
         HStack(spacing: DesignTokens.Spacing.xs) {
             ButtonSymbol(systemName: systemName, tier: .label)
-            Text(title)
-                .font(DesignTokens.Typography.metadata)
+            Text(title).font(DesignTokens.Typography.metadata)
         }
     }
 }

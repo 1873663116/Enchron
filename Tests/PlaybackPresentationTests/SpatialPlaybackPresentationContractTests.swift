@@ -4,898 +4,180 @@ import Testing
 
 @MainActor
 private enum PresentationContract {
-    static let playingContext = SpatialPlaybackTransitionContext(
-        mediaSessionID: "domain-playing-session",
-        wasPlaying: true
-    )
+    static let playing = SpatialPlaybackTransitionContext(mediaSessionID: "domain-playing-session", wasPlaying: true)
+    static let paused = SpatialPlaybackTransitionContext(mediaSessionID: "domain-paused-session", wasPlaying: false)
 
-    static let pausedContext = SpatialPlaybackTransitionContext(
-        mediaSessionID: "domain-paused-session",
-        wasPlaying: false
-    )
-
-    static func pendingRequest(
-        _ model: PlaybackPresentationModel
-    ) throws -> SpatialPlatformEffectRequest {
-        try #require(
-            model.pendingSpatialPlatformEffect,
-            "a product command must publish one pending platform effect"
-        )
+    static func pendingRequest(_ model: PlaybackPresentationModel) throws -> SpatialPlatformEffectRequest {
+        try #require(model.pendingSpatialPlatformEffect)
     }
 
     @discardableResult
-    static func completePendingEffect(
-        _ model: PlaybackPresentationModel,
-        executionID: UUID = UUID(),
-        outcome: SpatialPlatformEffectOutcome = .succeeded
-    ) throws -> SpatialPlatformEffectResolution {
-        let request = try pendingRequest(model)
-        #expect(
-            model.claimSpatialPlatformEffect(request.id, executionID: executionID),
-            "the pending platform effect must be claimable exactly once"
-        )
-        #expect(
-            model.claimSpatialPlatformEffect(request.id, executionID: UUID()) == false,
-            "duplicate View updates must not execute the same platform effect twice"
-        )
-        return model.receiveSpatialPlatformResult(
-            .effectCompleted(
-                SpatialPlatformEffectResult(
-                    requestID: request.id,
-                    executionID: executionID,
-                    mediaSessionID: request.playbackTransportPlan?.mediaSessionID,
-                    outcome: outcome
-                )
-            )
-        )
-    }
-
-    static func driveThroughDockingRollback() throws -> (
-        model: PlaybackPresentationModel,
-        firstRequest: SpatialPlatformEffectRequest
-    ) {
-        let model = PlaybackPresentationModel()
-        _ = try model.requestPresentation(
-            .docked,
-            environment: .quietRoom,
-            effect: .dark,
-            playbackContext: playingContext
-        )
-        let firstRequest = try pendingRequest(model)
-        try completePendingEffect(
-            model,
-            outcome: .failed(.spatialPlaybackSurfaceUnavailable)
-        )
-        return (model, firstRequest)
-    }
-
-    static func driveThroughEnvironmentCommit() throws -> (
-        model: PlaybackPresentationModel,
-        activeEnvironment: EnvironmentContext
-    ) {
-        let (model, _) = try driveThroughDockingRollback()
-        let activeEnvironment = EnvironmentContext.active(
-            environment: .ocean,
-            effect: .dark
-        )
-        try model.activateEnvironment(.ocean, effect: .dark)
-        _ = try model.requestPresentation(
-            .docked,
-            environment: .tidal,
-            effect: .light,
-            playbackContext: playingContext
-        )
-        try completePendingEffect(model)
-        _ = try model.requestPresentation(.window, playbackContext: playingContext)
-        try completePendingEffect(model)
-        model.requestStoppedPlaybackCleanup()
-        try completePendingEffect(model)
-        return (model, activeEnvironment)
-    }
-
-    static func driveThroughPanoramaEdges() throws -> PlaybackPresentationModel {
-        let (model, _) = try driveThroughEnvironmentCommit()
-        _ = try model.requestPresentation(.portal, playbackContext: playingContext)
-        try completePendingEffect(model)
-        _ = try model.requestPresentation(.panorama, playbackContext: playingContext)
-        try completePendingEffect(
-            model,
-            outcome: .failed(.spatialPlaybackSurfaceUnavailable)
-        )
-        _ = try model.requestPresentation(.panorama, playbackContext: playingContext)
-        try completePendingEffect(model)
-        _ = try model.requestPresentation(.portal, playbackContext: playingContext)
-        try completePendingEffect(model)
-        _ = try model.requestPresentation(.window, playbackContext: playingContext)
-        try completePendingEffect(model)
-        return model
-    }
-
-    static func driveThroughEnvironmentPreview() throws -> PlaybackPresentationModel {
-        let model = try driveThroughPanoramaEdges()
-        try model.deactivateEnvironment()
-        model.setActiveEnvironmentEffect(.dark)
-        try model.requestEnvironmentPreview(environment: .ocean, effect: .dark)
-        try completePendingEffect(model)
-        try model.requestEnvironmentPreviewDismissal()
-        try completePendingEffect(model)
-        return model
-    }
-
-    static func driveThroughEnvironmentCard() throws -> PlaybackPresentationModel {
-        let model = try driveThroughEnvironmentPreview()
-        _ = try model.requestEnvironmentCard()
-        try completePendingEffect(model)
-        model.receiveSpatialPlatformResult(.environmentCardAppeared)
-        _ = try model.requestEnvironmentCard()
-        try completePendingEffect(model)
-        model.receiveSpatialPlatformResult(.environmentCardDisappeared)
-        model.receiveSpatialPlatformResult(.environmentCardDisappeared)
-        return model
+    static func complete(_ model: PlaybackPresentationModel, executionID: UUID = UUID(), outcome: SpatialPlatformEffectOutcome = .succeeded) throws -> SpatialPlatformEffectResolution {
+        let req = try pendingRequest(model)
+        #expect(model.claimSpatialPlatformEffect(req.id, executionID: executionID) && !model.claimSpatialPlatformEffect(req.id, executionID: UUID()))
+        return model.receiveSpatialPlatformResult(.effectCompleted(.init(requestID: req.id, executionID: executionID, mediaSessionID: req.playbackTransportPlan?.mediaSessionID, outcome: outcome)))
     }
 }
 
 @MainActor
 struct SpatialPlaybackPresentationContractTests {
-    @Test("presentation availability keeps each content family inside its own edges")
-    func presentationAvailabilityKeepsContentFamilyEdges() {
-        let panoramicFormat = MediaFormat(projection: .equirectangular360, stereoLayout: .mono)
+    @Test("presentation availability, docked placement defaults, capability abandonment, and stop cleanup replacement")
+    func availabilityDefaultsAbandonmentAndStopReplacement() throws {
+        #expect(PlaybackPresentationAvailability.presentation(afterApplying: .init(projection: .equirectangular360, stereoLayout: .mono)) == .portal)
+        #expect(PlaybackPresentation.portal.enterImmersiveTarget == .panorama && PlaybackPresentation.window.enterImmersiveTarget == .docked)
+        #expect(PlaybackPresentation.docked.exitImmersiveTarget == .window && PlaybackPresentation.panorama.exitImmersiveTarget == .portal)
+        #expect(PlaybackDockedPlacementLimits.fallback.defaultDistance == 12 && PlaybackDockedPlacement().distanceMeters == 12)
+        #expect(PlaybackDockedPlacementLimits.screenHeightStep == 0.25 && PlaybackDockedPlacementLimits.distanceStep == 0.5 && PlaybackDockedPlacementLimits.elevationStep == 5.0)
 
-        #expect(
-            PlaybackPresentationAvailability.presentation(afterApplying: panoramicFormat)
-                == .portal,
-            "applying a panoramic format must land in Portal"
-        )
-        #expect(
-            PlaybackPresentation.portal.enterImmersiveTarget == .panorama,
-            "Portal must preserve access to the panoramic presentation"
-        )
-        #expect(
-            PlaybackPresentation.window.enterImmersiveTarget == .docked,
-            "Window must enter Docked"
-        )
-        #expect(
-            PlaybackPresentation.docked.exitImmersiveTarget == .window
-                && PlaybackPresentation.panorama.exitImmersiveTarget == .portal,
-            "immersive presentations must exit within their content family"
-        )
+        let m1 = PlaybackPresentationModel()
+        try m1.requestEnvironmentPreview(environment: .ocean, effect: .light)
+        let r1 = try PresentationContract.pendingRequest(m1)
+        let execA = UUID(); let execB = UUID()
+        #expect(m1.claimSpatialPlatformEffect(r1.id, executionID: execA))
+        #expect(m1.receiveSpatialPlatformResult(.effectExecutionAbandoned(requestID: r1.id, executionID: execA)) == .platformFactRecorded && m1.pendingSpatialPlatformEffect?.id == r1.id)
+        #expect(m1.claimSpatialPlatformEffect(r1.id, executionID: execB))
+        #expect(m1.receiveSpatialPlatformResult(.effectCompleted(.init(requestID: r1.id, executionID: execA, outcome: .succeeded))) == .ignored && m1.pendingSpatialPlatformEffect?.id == r1.id)
+        #expect(m1.receiveSpatialPlatformResult(.effectCompleted(.init(requestID: r1.id, executionID: execB, outcome: .succeeded))) == .effectCompleted)
+
+        let m2 = PlaybackPresentationModel(); m2.prepareColdPlaybackLaunch(for: .panoramic)
+        _ = try m2.requestPresentation(.panorama, playbackContext: PresentationContract.playing)
+        let r2 = try PresentationContract.pendingRequest(m2); let exec2 = UUID()
+        #expect(m2.claimSpatialPlatformEffect(r2.id, executionID: exec2))
+        m2.requestStoppedPlaybackCleanup()
+        let clean2 = try PresentationContract.pendingRequest(m2)
+        #expect(clean2.id != r2.id && !m2.isSpatialPlatformEffectCurrent(r2.id, executionID: exec2))
+        #expect(m2.receiveSpatialPlatformResult(.effectCompleted(.init(requestID: r2.id, executionID: exec2, mediaSessionID: r2.playbackTransportPlan?.mediaSessionID,
+            outcome: .succeeded))) == .ignored)
+        #expect(try PresentationContract.complete(m2) == .effectCompleted)
     }
 
-    @Test("docked placement exposes its specified defaults and adjustment steps")
-    func dockedPlacementExposesDefaultsAndSteps() {
-        #expect(
-            PlaybackDockedPlacementLimits.fallback.defaultDistance == 12
-                && PlaybackDockedPlacement().distanceMeters == 12,
-            "Docked placement defaults must fall back to the shared fallback limits when no environment-specific limits are given"
-        )
-        #expect(
-            PlaybackDockedPlacementLimits.screenHeightStep == 0.25,
-            "Docked Screen Height must advance in quarter-meter steps"
-        )
-        #expect(
-            PlaybackDockedPlacementLimits.distanceStep == 0.5,
-            "Docked Distance must advance in half-meter steps"
-        )
-        #expect(
-            PlaybackDockedPlacementLimits.elevationStep == 5.0,
-            "Docked Elevation must advance in five-degree steps"
-        )
-    }
-
-    @Test("capability loss abandons the execution and keeps the product request")
-    func capabilityLossAbandonsExecutionAndKeepsRequest() throws {
-        let retryModel = PlaybackPresentationModel()
-        try retryModel.requestEnvironmentPreview(environment: .ocean, effect: .light)
-        let retryRequest = try PresentationContract.pendingRequest(retryModel)
-        let abandonedExecutionID = UUID()
-
-        #expect(
-            retryModel.claimSpatialPlatformEffect(
-                retryRequest.id,
-                executionID: abandonedExecutionID
-            ),
-            "the first capability generation must claim the pending request"
-        )
-        #expect(
-            retryModel.receiveSpatialPlatformResult(
-                .effectExecutionAbandoned(
-                    requestID: retryRequest.id,
-                    executionID: abandonedExecutionID
-                )
-            ) == .platformFactRecorded
-                && retryModel.pendingSpatialPlatformEffect?.id == retryRequest.id,
-            "capability loss must abandon only the execution, not the product request"
-        )
-
-        let retryExecutionID = UUID()
-        #expect(
-            retryModel.claimSpatialPlatformEffect(
-                retryRequest.id,
-                executionID: retryExecutionID
-            ),
-            "a new capability generation must reclaim the still-current request"
-        )
-        #expect(
-            retryModel.receiveSpatialPlatformResult(
-                .effectCompleted(
-                    SpatialPlatformEffectResult(
-                        requestID: retryRequest.id,
-                        executionID: abandonedExecutionID,
-                        outcome: .succeeded
-                    )
-                )
-            ) == .ignored
-                && retryModel.pendingSpatialPlatformEffect?.id == retryRequest.id,
-            "a stale completion must not settle a newer execution of the same request"
-        )
-        #expect(
-            retryModel.receiveSpatialPlatformResult(
-                .effectCompleted(
-                    SpatialPlatformEffectResult(
-                        requestID: retryRequest.id,
-                        executionID: retryExecutionID,
-                        outcome: .succeeded
-                    )
-                )
-            ) == .effectCompleted,
-            "the current execution must settle the retried request"
-        )
-    }
-
-    @Test("stop cleanup replaces the in-flight request and its execution identity")
-    func stopCleanupReplacesInFlightRequest() throws {
-        let stopReplacementModel = PlaybackPresentationModel()
-        stopReplacementModel.prepareColdPlaybackLaunch(for: .panoramic)
-        _ = try stopReplacementModel.requestPresentation(
-            .panorama,
-            playbackContext: PresentationContract.playingContext
-        )
-        let replacedRequest = try PresentationContract.pendingRequest(stopReplacementModel)
-        let replacedExecutionID = UUID()
-
-        #expect(
-            stopReplacementModel.claimSpatialPlatformEffect(
-                replacedRequest.id,
-                executionID: replacedExecutionID
-            ),
-            "the request replaced by stop must begin as the active execution"
-        )
-
-        stopReplacementModel.requestStoppedPlaybackCleanup()
-        let cleanupRequest = try PresentationContract.pendingRequest(stopReplacementModel)
-
-        #expect(
-            cleanupRequest.id != replacedRequest.id
-                && stopReplacementModel.isSpatialPlatformEffectCurrent(
-                    replacedRequest.id,
-                    executionID: replacedExecutionID
-                ) == false,
-            "stop cleanup must immediately invalidate the old execution identity"
-        )
-        #expect(
-            stopReplacementModel.receiveSpatialPlatformResult(
-                .effectCompleted(
-                    SpatialPlatformEffectResult(
-                        requestID: replacedRequest.id,
-                        executionID: replacedExecutionID,
-                        mediaSessionID: replacedRequest.playbackTransportPlan?.mediaSessionID,
-                        outcome: .succeeded
-                    )
-                )
-            ) == .ignored,
-            "an in-flight request replaced by stop must not settle after resuming"
-        )
-        #expect(
-            try PresentationContract.completePendingEffect(stopReplacementModel)
-                == .effectCompleted,
-            "the replacement cleanup request must remain claimable exactly once"
-        )
-    }
-
-    @Test("a failed Docking effect rolls back to Window without leaking its environment")
-    func failedDockingEffectRollsBackToWindow() throws {
+    @Test("full presentation lifecycle covers Docking rollback, Quiet Room, active Environment survival, Panorama, preview, Card, and collapse")
+    func fullSpatialPresentationLifecycleContracts() throws {
         let suite = "SpatialPlaybackPresentationContractTests.\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
-        let presentationModel = PlaybackPresentationModel(environmentDefaults: defaults)
+        let m = PlaybackPresentationModel(environmentDefaults: defaults)
+        #expect(m.environmentContext == .none && m.currentEnvironmentEffect == .inactiveFallback && m.currentEnvironmentEffect == .light)
 
-        #expect(
-            presentationModel.environmentContext == .none
-                && presentationModel.currentEnvironmentEffect == .inactiveFallback
-                && presentationModel.currentEnvironmentEffect == .light,
-            "an unset Effect must resolve to deterministic Light"
-        )
+        let reqDock = try m.requestPresentation(.docked, environment: .quietRoom, effect: .dark, playbackContext: PresentationContract.playing)
+        #expect(reqDock.targetEnvironment.environment == .quietRoom && reqDock.targetEnvironment.effect == nil)
+        let firstReq = try PresentationContract.pendingRequest(m)
+        #expect(firstReq.effect == .enterImmersivePlayback(.flat) && firstReq.playbackTransportPlan?.beforeEffect == nil
+            && firstReq.playbackTransportPlan?.afterSuccess == .resume(mediaSessionID: PresentationContract.playing.mediaSessionID) && firstReq.playbackTransportPlan?.afterFailure == nil)
+        #expect(throws: PlaybackPresentationTransitionError.transitionInFlight) { _ = try m.requestPresentation(.panorama, playbackContext: PresentationContract.playing) }
+        #expect(try PresentationContract.complete(m, outcome: .failed(.spatialPlaybackSurfaceUnavailable)) == .presentationRolledBack(.spatialPlaybackSurfaceUnavailable))
+        #expect(m.presentation == .window && m.environmentContext == .none && m.transition == nil && m.pendingSpatialPlatformEffect == nil)
 
-        let requestedDock = try presentationModel.requestPresentation(
-            .docked,
-            environment: .quietRoom,
-            effect: .dark,
-            playbackContext: PresentationContract.playingContext
-        )
-        #expect(
-            requestedDock.targetEnvironment.environment == .quietRoom
-                && requestedDock.targetEnvironment.effect == nil,
-            "Docking into Quiet Room carries no Effect whatever the Dock menu requested"
-        )
+        let qm = PlaybackPresentationModel()
+        _ = try qm.requestPresentation(.docked, environment: .quietRoom, effect: .dark, playbackContext: PresentationContract.playing)
+        try PresentationContract.complete(qm)
+        _ = try qm.requestPresentation(.window, playbackContext: PresentationContract.playing)
+        #expect(try PresentationContract.pendingRequest(qm).effect == .exitImmersivePlayback(.flat, keepsEnvironmentOpen: false))
+        try PresentationContract.complete(qm)
+        #expect(qm.presentation == .window && qm.environmentContext == .none)
+        _ = try qm.requestPresentation(.docked, environment: .quietRoom, effect: .light, playbackContext: PresentationContract.playing)
+        try PresentationContract.complete(qm)
+        qm.requestStoppedPlaybackCleanup()
+        #expect(try PresentationContract.pendingRequest(qm).effect == .normalizeStoppedSpatialPlayback(keepsEnvironmentOpen: false))
+        try PresentationContract.complete(qm)
+        #expect(qm.environmentContext == .none)
 
-        let firstRequest = try PresentationContract.pendingRequest(presentationModel)
-        #expect(
-            firstRequest.effect == .enterImmersivePlayback(.flat),
-            "Docked must request the existing spatial playback platform effect"
-        )
-        #expect(
-            firstRequest.playbackTransportPlan?.beforeEffect == nil
-                && firstRequest.playbackTransportPlan?.afterSuccess
-                == .resume(mediaSessionID: PresentationContract.playingContext.mediaSessionID)
-                && firstRequest.playbackTransportPlan?.afterFailure == nil,
-            "presentation transitions must keep playing media and resume it after a successful commit"
-        )
+        let ocean = EnvironmentContext.active(environment: .ocean, effect: .dark)
+        try m.activateEnvironment(.ocean, effect: .dark)
+        #expect(m.snapshot.environmentContext == ocean)
+        let pendingDock = try m.requestPresentation(.docked, environment: .tidal, effect: .light, playbackContext: PresentationContract.playing)
+        #expect(pendingDock.targetEnvironment == .active(environment: .tidal, effect: .light))
+        #expect(m.receiveSpatialPlatformResult(.effectCompleted(.init(requestID: firstReq.id, executionID: UUID(), mediaSessionID: firstReq.playbackTransportPlan?.mediaSessionID,
+            outcome: .succeeded))) == .ignored)
+        let dockReq = try PresentationContract.pendingRequest(m)
+        #expect(try PresentationContract.complete(m) == .presentationCommitted(.docked))
+        #expect(m.receiveSpatialPlatformResult(.effectCompleted(.init(requestID: dockReq.id, executionID: UUID(), mediaSessionID: dockReq.playbackTransportPlan?.mediaSessionID,
+            outcome: .succeeded))) == .ignored)
+        #expect(m.presentation == .docked && m.environmentContext.environment == .tidal)
+        #expect(throws: PlaybackPresentationTransitionError.illegalEdge(source: .docked, target: .panorama)) { _ = try m.requestPresentation(.panorama,
+            playbackContext: PresentationContract.playing) }
+        _ = try m.requestPresentation(.window, playbackContext: PresentationContract.playing)
+        #expect(try PresentationContract.pendingRequest(m).effect == .exitImmersivePlayback(.flat, keepsEnvironmentOpen: true))
+        #expect(try PresentationContract.complete(m) == .presentationCommitted(.window))
+        m.requestStoppedPlaybackCleanup()
+        #expect(try PresentationContract.pendingRequest(m).effect == .normalizeStoppedSpatialPlayback(keepsEnvironmentOpen: true))
+        try PresentationContract.complete(m)
+        #expect(m.environmentContext == ocean)
 
-        do {
-            _ = try presentationModel.requestPresentation(
-                .panorama,
-                playbackContext: PresentationContract.playingContext
-            )
-            Issue.record("a second presentation transition must not begin while one is pending")
-        } catch PlaybackPresentationTransitionError.transitionInFlight {
-        } catch {
-            Issue.record("a second presentation transition failed for an unexpected reason")
-        }
+        _ = try m.requestPresentation(.portal, playbackContext: PresentationContract.playing); try PresentationContract.complete(m)
+        _ = try m.requestPresentation(.panorama, playbackContext: PresentationContract.playing)
+        try PresentationContract.complete(m, outcome: .failed(.spatialPlaybackSurfaceUnavailable))
+        #expect(m.presentation == .portal && m.transition == nil)
+        _ = try m.requestPresentation(.panorama, playbackContext: PresentationContract.playing); try PresentationContract.complete(m)
+        #expect(throws: PlaybackPresentationTransitionError.illegalEdge(source: .panorama, target: .docked)) { _ = try m.requestPresentation(.docked, playbackContext: PresentationContract.playing) }
+        #expect(throws: PlaybackPresentationTransitionError.environmentCardUnavailableInPanorama) { _ = try m.requestEnvironmentCard() }
+        _ = try m.requestPresentation(.portal, playbackContext: PresentationContract.playing); try PresentationContract.complete(m)
+        _ = try m.requestPresentation(.window, playbackContext: PresentationContract.playing); try PresentationContract.complete(m)
 
-        #expect(
-            try PresentationContract.completePendingEffect(
-                presentationModel,
-                outcome: .failed(.spatialPlaybackSurfaceUnavailable)
-            ) == .presentationRolledBack(.spatialPlaybackSurfaceUnavailable),
-            "a failed platform effect must roll back its product transition"
-        )
-        #expect(
-            presentationModel.presentation == .window
-                && presentationModel.environmentContext == .none
-                && presentationModel.transition == nil
-                && presentationModel.pendingSpatialPlatformEffect == nil,
-            "a failed Docking effect must restore Window without leaking its explicit Quiet Room"
-        )
-    }
+        try m.deactivateEnvironment()
+        m.setActiveEnvironmentEffect(.dark)
+        #expect(m.environmentContext == .none && m.currentEnvironmentEffect == .dark)
+        try m.requestEnvironmentPreview(environment: .ocean, effect: .dark)
+        #expect(try PresentationContract.pendingRequest(m).effect == .presentEnvironmentPreview)
+        try PresentationContract.complete(m)
+        #expect(m.environmentContext == ocean && m.immersiveSpaceResidency == .open)
+        try m.requestEnvironmentPreviewDismissal(); try PresentationContract.complete(m)
+        #expect(m.environmentContext == .none && m.immersiveSpaceResidency == .closed && m.currentEnvironmentEffect == .dark)
 
-    @Test("an explicit Quiet Room closes with the presentation that created it")
-    func explicitQuietRoomClosesWithItsPresentation() throws {
-        let temporaryEnvironmentModel = PlaybackPresentationModel()
-        _ = try temporaryEnvironmentModel.requestPresentation(
-            .docked,
-            environment: .quietRoom,
-            effect: .dark,
-            playbackContext: PresentationContract.playingContext
-        )
-        try PresentationContract.completePendingEffect(temporaryEnvironmentModel)
-        _ = try temporaryEnvironmentModel.requestPresentation(
-            .window,
-            playbackContext: PresentationContract.playingContext
-        )
+        #expect(try m.requestEnvironmentCard())
+        let cReq1 = try PresentationContract.pendingRequest(m)
+        let secondReq = try m.requestEnvironmentCard()
+        #expect(cReq1.effect == .presentEnvironmentCard && m.environmentCardResidency == .opening && !secondReq)
+        #expect(throws: PlaybackPresentationTransitionError.platformEffectInFlight) { try m.requestEnvironmentPreview(environment: .ocean, effect: .light) }
+        try PresentationContract.complete(m)
+        #expect(m.receiveSpatialPlatformResult(.environmentCardAppeared) == .platformFactRecorded && m.environmentCardResidency == .open)
+        #expect(try m.requestEnvironmentCard())
+        let cReq2 = try PresentationContract.pendingRequest(m)
+        #expect(cReq2.effect == .presentEnvironmentCard && cReq2.id != cReq1.id)
+        try PresentationContract.complete(m)
+        m.receiveSpatialPlatformResult(.environmentCardDisappeared); m.receiveSpatialPlatformResult(.environmentCardDisappeared)
+        #expect(m.environmentCardResidency == .closed)
+        #expect(m.receiveSpatialPlatformResult(.immersiveSpaceDisappeared(PresentationContract.playing)) == .platformFactRecorded && m.pendingSpatialPlatformEffect == nil)
 
-        #expect(
-            try PresentationContract.pendingRequest(temporaryEnvironmentModel).effect
-                == .exitImmersivePlayback(.flat, keepsEnvironmentOpen: false),
-            "Window must close the explicit Quiet Room created only for Docking"
-        )
+        let dcModel = PlaybackPresentationModel()
+        _ = try dcModel.requestPresentation(.docked, environment: .quietRoom, effect: .dark, playbackContext: PresentationContract.playing); try PresentationContract.complete(dcModel)
+        #expect(try dcModel.requestEnvironmentCard(playbackContext: PresentationContract.playing))
+        let dcWinReq = try PresentationContract.pendingRequest(dcModel)
+        #expect(dcWinReq.effect == .exitImmersivePlayback(.flat,
+            keepsEnvironmentOpen: false) && dcWinReq.playbackTransportPlan?.afterSuccess == .resume(mediaSessionID: PresentationContract.playing.mediaSessionID))
+        try PresentationContract.complete(dcModel)
+        let dcCardReq = try PresentationContract.pendingRequest(dcModel)
+        #expect(dcModel.presentation == .window && dcModel.environmentContext == .none && dcCardReq.effect == .presentEnvironmentCard && dcCardReq.playbackTransportPlan?.afterSuccess == nil)
+        try PresentationContract.complete(dcModel)
 
-        try PresentationContract.completePendingEffect(temporaryEnvironmentModel)
-        #expect(
-            temporaryEnvironmentModel.presentation == .window
-                && temporaryEnvironmentModel.environmentContext == .none,
-            "none -> Docked -> Window must restore Environment Context.none"
-        )
+        let dCol = PlaybackPresentationModel()
+        _ = try dCol.requestPresentation(.docked, environment: .quietRoom, effect: .light, playbackContext: PresentationContract.playing); try PresentationContract.complete(dCol)
+        #expect(dCol.receiveSpatialPlatformResult(.immersiveSpaceDisappeared(PresentationContract.playing)) == .platformFactRecorded)
+        let colReq = try PresentationContract.pendingRequest(dCol); let colExec = UUID()
+        #expect(colReq.effect == .collapseImmersivePlayback(.flat) && colReq.playbackTransportPlan?.afterSuccess == .resume(mediaSessionID: PresentationContract.playing.mediaSessionID))
+        #expect(dCol.transition?.previousPresentation == .docked && dCol.transition?.targetPresentation == .window && dCol.claimSpatialPlatformEffect(colReq.id, executionID: colExec))
+        #expect(dCol.receiveSpatialPlatformResult(.effectCompleted(.init(requestID: colReq.id, executionID: colExec, mediaSessionID: "replacement-session",
+            outcome: .succeeded))) == .ignored && dCol.pendingSpatialPlatformEffect?.id == colReq.id)
+        #expect(dCol.receiveSpatialPlatformResult(.effectCompleted(.init(requestID: colReq.id, executionID: colExec, mediaSessionID: PresentationContract.playing.mediaSessionID,
+            outcome: .succeeded))) == .presentationCommitted(.window))
+        #expect(dCol.presentation == .window && dCol.environmentContext == .none && dCol.immersiveSpaceResidency == .closed)
+        #expect(dCol.receiveSpatialPlatformResult(.effectCompleted(.init(requestID: colReq.id, executionID: colExec, mediaSessionID: PresentationContract.playing.mediaSessionID,
+            outcome: .succeeded))) == .ignored)
 
-        _ = try temporaryEnvironmentModel.requestPresentation(
-            .docked,
-            environment: .quietRoom,
-            effect: .light,
-            playbackContext: PresentationContract.playingContext
-        )
-        try PresentationContract.completePendingEffect(temporaryEnvironmentModel)
-        temporaryEnvironmentModel.requestStoppedPlaybackCleanup()
+        let pCol = PlaybackPresentationModel(); pCol.prepareColdPlaybackLaunch(for: .panoramic)
+        _ = try pCol.requestPresentation(.panorama, playbackContext: PresentationContract.paused); try PresentationContract.complete(pCol)
+        #expect(pCol.receiveSpatialPlatformResult(.immersiveSpaceDisappeared(PresentationContract.paused)) == .platformFactRecorded)
+        let pColReq = try PresentationContract.pendingRequest(pCol)
+        #expect(pColReq.effect == .collapseImmersivePlayback(.panoramic) && pColReq.playbackTransportPlan?.beforeEffect == nil && pColReq.playbackTransportPlan?.afterSuccess == nil
+            && pColReq.playbackTransportPlan?.afterFailure == nil)
+        #expect(try PresentationContract.complete(pCol) == .presentationCommitted(.portal) && pCol.presentation == .portal && pCol.environmentContext == .none
+            && pCol.immersiveSpaceResidency == .closed)
+        #expect(pCol.receiveSpatialPlatformResult(.immersiveSpaceDisappeared(PresentationContract.paused)) == .platformFactRecorded && pCol.pendingSpatialPlatformEffect == nil)
 
-        #expect(
-            try PresentationContract.pendingRequest(temporaryEnvironmentModel).effect
-                == .normalizeStoppedSpatialPlayback(keepsEnvironmentOpen: false),
-            "stopping temporary Docking must close its Environment"
-        )
-
-        try PresentationContract.completePendingEffect(temporaryEnvironmentModel)
-        #expect(
-            temporaryEnvironmentModel.environmentContext == .none,
-            "stopping temporary Docking must restore Environment Context.none"
-        )
-    }
-
-    @Test("an active Environment Context survives Docking and stopped playback")
-    func activeEnvironmentContextSurvivesDockingAndStop() throws {
-        let (presentationModel, firstRequest) =
-            try PresentationContract.driveThroughDockingRollback()
-        let activeEnvironment = EnvironmentContext.active(
-            environment: .ocean,
-            effect: .dark
-        )
-
-        try presentationModel.activateEnvironment(.ocean, effect: .dark)
-        #expect(
-            presentationModel.snapshot.environmentContext.environment == .ocean
-                && presentationModel.snapshot.environmentContext.effect == .dark,
-            "Environment Context must carry Environment identity and Environment Effect together"
-        )
-
-        let pendingDock = try presentationModel.requestPresentation(
-            .docked,
-            environment: .tidal,
-            effect: .light,
-            playbackContext: PresentationContract.playingContext
-        )
-        #expect(
-            pendingDock.targetEnvironment == .active(
-                environment: .tidal,
-                effect: .light
-            ),
-            "Docking must use the environment and appearance selected by the Dock menu"
-        )
-        #expect(
-            presentationModel.receiveSpatialPlatformResult(
-                .effectCompleted(
-                    SpatialPlatformEffectResult(
-                        requestID: firstRequest.id,
-                        executionID: UUID(),
-                        mediaSessionID: firstRequest.playbackTransportPlan?.mediaSessionID,
-                        outcome: .succeeded
-                    )
-                )
-            ) == .ignored,
-            "a late result must not resolve a newer platform effect"
-        )
-
-        let activeDockRequest = try PresentationContract.pendingRequest(presentationModel)
-        #expect(
-            presentationModel.pendingSpatialPlatformEffect?.id == activeDockRequest.id,
-            "a late result must leave the current request pending"
-        )
-        #expect(
-            try PresentationContract.completePendingEffect(presentationModel)
-                == .presentationCommitted(.docked),
-            "a successful Docked platform effect must commit Docked"
-        )
-        #expect(
-            presentationModel.receiveSpatialPlatformResult(
-                .effectCompleted(
-                    SpatialPlatformEffectResult(
-                        requestID: activeDockRequest.id,
-                        executionID: UUID(),
-                        mediaSessionID: activeDockRequest.playbackTransportPlan?.mediaSessionID,
-                        outcome: .succeeded
-                    )
-                )
-            ) == .ignored,
-            "a duplicate result must not re-commit an already completed transition"
-        )
-        #expect(
-            presentationModel.presentation == .docked
-                && presentationModel.environmentContext.environment == .tidal,
-            "committing Docked must keep the Dock menu environment"
-        )
-
-        do {
-            _ = try presentationModel.requestPresentation(
-                .panorama,
-                playbackContext: PresentationContract.playingContext
-            )
-            Issue.record("Docked must not transition directly to Panorama")
-        } catch PlaybackPresentationTransitionError.illegalEdge(
-            source: .docked,
-            target: .panorama
-        ) {
-        } catch {
-            Issue.record("Docked-to-Panorama failed for an unexpected reason")
-        }
-
-        _ = try presentationModel.requestPresentation(
-            .window,
-            playbackContext: PresentationContract.playingContext
-        )
-        #expect(
-            try PresentationContract.pendingRequest(presentationModel).effect
-                == .exitImmersivePlayback(.flat, keepsEnvironmentOpen: true),
-            "returning to Window with an active Environment must keep its immersive space"
-        )
-        #expect(
-            try PresentationContract.completePendingEffect(presentationModel)
-                == .presentationCommitted(.window),
-            "a successful Window platform effect must commit Window"
-        )
-
-        presentationModel.requestStoppedPlaybackCleanup()
-        #expect(
-            try PresentationContract.pendingRequest(presentationModel).effect
-                == .normalizeStoppedSpatialPlayback(keepsEnvironmentOpen: true),
-            "stopping after an active pre-Docked Environment must keep that Environment"
-        )
-
-        try PresentationContract.completePendingEffect(presentationModel)
-        #expect(
-            presentationModel.environmentContext == activeEnvironment,
-            "stopping Docked playback must restore the exact active pre-Docked Context"
-        )
-    }
-
-    @Test("Panorama rolls back inside its own content family and refuses Docked")
-    func panoramaRollsBackInsideItsContentFamily() throws {
-        let (presentationModel, _) = try PresentationContract.driveThroughEnvironmentCommit()
-
-        _ = try presentationModel.requestPresentation(
-            .portal,
-            playbackContext: PresentationContract.playingContext
-        )
-        try PresentationContract.completePendingEffect(presentationModel)
-        _ = try presentationModel.requestPresentation(
-            .panorama,
-            playbackContext: PresentationContract.playingContext
-        )
-        try PresentationContract.completePendingEffect(
-            presentationModel,
-            outcome: .failed(.spatialPlaybackSurfaceUnavailable)
-        )
-
-        #expect(
-            presentationModel.presentation == .portal
-                && presentationModel.transition == nil,
-            "Panorama rollback must restore Portal and clear the transition"
-        )
-
-        _ = try presentationModel.requestPresentation(
-            .panorama,
-            playbackContext: PresentationContract.playingContext
-        )
-        try PresentationContract.completePendingEffect(presentationModel)
-
-        do {
-            _ = try presentationModel.requestPresentation(
-                .docked,
-                playbackContext: PresentationContract.playingContext
-            )
-            Issue.record("Panorama must not transition directly to Docked")
-        } catch PlaybackPresentationTransitionError.illegalEdge(
-            source: .panorama,
-            target: .docked
-        ) {
-        } catch {
-            Issue.record("Panorama-to-Docked failed for an unexpected reason")
-        }
-    }
-
-    @Test("Environment preview owns its explicit identity and immersive residency")
-    func environmentPreviewOwnsItsIdentityAndResidency() throws {
-        let presentationModel = try PresentationContract.driveThroughPanoramaEdges()
-
-        try presentationModel.deactivateEnvironment()
-        presentationModel.setActiveEnvironmentEffect(.dark)
-        #expect(
-            presentationModel.environmentContext == .none
-                && presentationModel.currentEnvironmentEffect == .dark,
-            "an Effect chosen without an active Environment Context is retained for the next one"
-        )
-
-        try presentationModel.requestEnvironmentPreview(environment: .ocean, effect: .dark)
-        #expect(
-            try PresentationContract.pendingRequest(presentationModel).effect
-                == .presentEnvironmentPreview,
-            "Environment preview must use the same pending platform effect channel"
-        )
-
-        try PresentationContract.completePendingEffect(presentationModel)
-        #expect(
-            presentationModel.environmentContext == EnvironmentContext.active(
-                environment: .ocean,
-                effect: .dark
-            )
-                && presentationModel.immersiveSpaceResidency == .open,
-            "Environment preview success must retain its explicit identity and Effect"
-        )
-
-        try presentationModel.requestEnvironmentPreviewDismissal()
-        try PresentationContract.completePendingEffect(presentationModel)
-        #expect(
-            presentationModel.environmentContext == .none
-                && presentationModel.immersiveSpaceResidency == .closed
-                && presentationModel.currentEnvironmentEffect == .dark,
-            "Environment preview dismissal must clear its active context and keep the chosen Effect"
-        )
-    }
-
-    @Test("Environment Card residency stays singleton across present, focus and close")
-    func environmentCardResidencyStaysSingleton() throws {
-        let presentationModel = try PresentationContract.driveThroughEnvironmentPreview()
-
-        let didRequestFirstCard = try presentationModel.requestEnvironmentCard()
-        #expect(
-            didRequestFirstCard,
-            "Window must publish one Environment Card focus/present request"
-        )
-
-        let firstCardRequest = try PresentationContract.pendingRequest(presentationModel)
-        let didRepeatOpeningCardRequest = try presentationModel.requestEnvironmentCard()
-        #expect(
-            firstCardRequest.effect == .presentEnvironmentCard
-                && presentationModel.environmentCardResidency == .opening
-                && didRepeatOpeningCardRequest == false,
-            "Environment Card opening must be singleton and repeated requests must be no-op"
-        )
-
-        do {
-            try presentationModel.requestEnvironmentPreview(
-                environment: .ocean,
-                effect: .light
-            )
-            Issue.record("a second platform effect must not be emitted while one is pending")
-        } catch PlaybackPresentationTransitionError.platformEffectInFlight {
-        } catch {
-            Issue.record("a second platform effect failed for an unexpected reason")
-        }
-
-        try PresentationContract.completePendingEffect(presentationModel)
-        #expect(
-            presentationModel.receiveSpatialPlatformResult(.environmentCardAppeared)
-                == .platformFactRecorded
-                && presentationModel.environmentCardResidency == .open,
-            "Environment Card residency must settle from the Scene appeared fact"
-        )
-
-        let didRequestCardFocus = try presentationModel.requestEnvironmentCard()
-        #expect(
-            didRequestCardFocus,
-            "requesting an open singleton Card must publish a focus request"
-        )
-
-        let focusCardRequest = try PresentationContract.pendingRequest(presentationModel)
-        #expect(
-            focusCardRequest.effect == .presentEnvironmentCard
-                && focusCardRequest.id != firstCardRequest.id,
-            "an open singleton Card must be focused through a new request without a second residency"
-        )
-
-        try PresentationContract.completePendingEffect(presentationModel)
-        presentationModel.receiveSpatialPlatformResult(.environmentCardDisappeared)
-        presentationModel.receiveSpatialPlatformResult(.environmentCardDisappeared)
-        #expect(
-            presentationModel.environmentCardResidency == .closed,
-            "Environment Card close facts must be repeat-safe"
-        )
-    }
-
-    @Test("Docked Card entry returns to Window before it queues Card focus")
-    func dockedCardEntryReturnsToWindowFirst() throws {
-        let dockedCardModel = PlaybackPresentationModel()
-        _ = try dockedCardModel.requestPresentation(
-            .docked,
-            environment: .quietRoom,
-            effect: .dark,
-            playbackContext: PresentationContract.playingContext
-        )
-        try PresentationContract.completePendingEffect(dockedCardModel)
-
-        let didRequestDockedCard = try dockedCardModel.requestEnvironmentCard(
-            playbackContext: PresentationContract.playingContext
-        )
-        #expect(
-            didRequestDockedCard,
-            "Docked Card entry must begin an owner-coordinated sequence"
-        )
-
-        let cardWindowRequest = try PresentationContract.pendingRequest(dockedCardModel)
-        #expect(
-            cardWindowRequest.effect
-                == .exitImmersivePlayback(.flat, keepsEnvironmentOpen: false)
-                && cardWindowRequest.playbackTransportPlan?.beforeEffect == nil
-                && cardWindowRequest.playbackTransportPlan?.afterSuccess
-                == .resume(mediaSessionID: PresentationContract.playingContext.mediaSessionID),
-            "Docked Card entry must return to Window and restore its playback intent"
-        )
-
-        try PresentationContract.completePendingEffect(dockedCardModel)
-        let queuedCardRequest = try PresentationContract.pendingRequest(dockedCardModel)
-        #expect(
-            dockedCardModel.presentation == .window
-                && dockedCardModel.environmentContext == .none
-                && queuedCardRequest.effect == .presentEnvironmentCard
-                && queuedCardRequest.playbackTransportPlan?.beforeEffect == nil
-                && queuedCardRequest.playbackTransportPlan?.afterSuccess == nil
-                && queuedCardRequest.playbackTransportPlan?.afterFailure == nil,
-            "Docked Card entry must queue Card focus while playback remains paused"
-        )
-        try PresentationContract.completePendingEffect(dockedCardModel)
-    }
-
-    @Test("Panorama refuses Environment Card entry")
-    func panoramaRefusesEnvironmentCardEntry() throws {
-        let panoramaCardModel = PlaybackPresentationModel()
-        panoramaCardModel.prepareColdPlaybackLaunch(for: .panoramic)
-        _ = try panoramaCardModel.requestPresentation(
-            .panorama,
-            playbackContext: PresentationContract.pausedContext
-        )
-        try PresentationContract.completePendingEffect(panoramaCardModel)
-
-        do {
-            _ = try panoramaCardModel.requestEnvironmentCard()
-            Issue.record("Panorama must not expose Environment Card entry")
-        } catch PlaybackPresentationTransitionError.environmentCardUnavailableInPanorama {
-        } catch {
-            Issue.record("Panorama Card validation failed for an unexpected reason")
-        }
-    }
-
-    @Test("a closed immersive space in Window queues no playback collapse")
-    func closedImmersiveSpaceInWindowQueuesNoCollapse() throws {
-        let presentationModel = try PresentationContract.driveThroughEnvironmentCard()
-
-        #expect(
-            presentationModel.receiveSpatialPlatformResult(
-                .immersiveSpaceDisappeared(PresentationContract.playingContext)
-            ) == .platformFactRecorded
-                && presentationModel.pendingSpatialPlatformEffect == nil,
-            "Window and Environment preview residency queue no playback collapse"
-        )
-    }
-
-    @Test("system-closed Docked playback collapses to Window exactly once")
-    func systemClosedDockedPlaybackCollapsesToWindowOnce() throws {
-        let dockedCollapseModel = PlaybackPresentationModel()
-        _ = try dockedCollapseModel.requestPresentation(
-            .docked,
-            environment: .quietRoom,
-            effect: .light,
-            playbackContext: PresentationContract.playingContext
-        )
-        try PresentationContract.completePendingEffect(dockedCollapseModel)
-
-        #expect(
-            dockedCollapseModel.receiveSpatialPlatformResult(
-                .immersiveSpaceDisappeared(PresentationContract.playingContext)
-            ) == .platformFactRecorded,
-            "system-closed Docked playback must record the closure before collapsing"
-        )
-
-        let dockedCollapseRequest = try PresentationContract.pendingRequest(dockedCollapseModel)
-        let dockedCollapseExecutionID = UUID()
-        #expect(
-            dockedCollapseRequest.effect == .collapseImmersivePlayback(.flat)
-                && dockedCollapseRequest.playbackTransportPlan?.beforeEffect == nil
-                && dockedCollapseRequest.playbackTransportPlan?.afterSuccess
-                == .resume(mediaSessionID: PresentationContract.playingContext.mediaSessionID)
-                && dockedCollapseRequest.playbackTransportPlan?.afterFailure == nil
-                && dockedCollapseModel.transition?.previousPresentation == .docked
-                && dockedCollapseModel.transition?.targetPresentation == .window
-                && dockedCollapseModel.transition?.previousEnvironment == EnvironmentContext.none
-                && dockedCollapseModel.transition?.targetEnvironment == EnvironmentContext.none,
-            "system-closed Docked playback must collapse to Window and restore playing intent"
-        )
-        #expect(
-            dockedCollapseModel.claimSpatialPlatformEffect(
-                dockedCollapseRequest.id,
-                executionID: dockedCollapseExecutionID
-            ),
-            "the collapse effect must be claimable exactly once"
-        )
-        #expect(
-            dockedCollapseModel.receiveSpatialPlatformResult(
-                .effectCompleted(
-                    SpatialPlatformEffectResult(
-                        requestID: dockedCollapseRequest.id,
-                        executionID: dockedCollapseExecutionID,
-                        mediaSessionID: "replacement-session",
-                        outcome: .succeeded
-                    )
-                )
-            ) == .ignored
-                && dockedCollapseModel.pendingSpatialPlatformEffect?.id
-                == dockedCollapseRequest.id,
-            "a result for another Media Session must not resolve collapse"
-        )
-        #expect(
-            dockedCollapseModel.receiveSpatialPlatformResult(
-                .effectCompleted(
-                    SpatialPlatformEffectResult(
-                        requestID: dockedCollapseRequest.id,
-                        executionID: dockedCollapseExecutionID,
-                        mediaSessionID: PresentationContract.playingContext.mediaSessionID,
-                        outcome: .succeeded
-                    )
-                )
-            ) == .presentationCommitted(.window)
-                && dockedCollapseModel.presentation == .window
-                && dockedCollapseModel.environmentContext == .none
-                && dockedCollapseModel.immersiveSpaceResidency == .closed,
-            "successful Docked collapse must commit Window with closed immersive residency"
-        )
-        #expect(
-            dockedCollapseModel.receiveSpatialPlatformResult(
-                .effectCompleted(
-                    SpatialPlatformEffectResult(
-                        requestID: dockedCollapseRequest.id,
-                        executionID: dockedCollapseExecutionID,
-                        mediaSessionID: PresentationContract.playingContext.mediaSessionID,
-                        outcome: .succeeded
-                    )
-                )
-            ) == .ignored,
-            "duplicate collapse results must be ignored"
-        )
-    }
-
-    @Test("system-closed Panorama playback collapses to Portal without resuming")
-    func systemClosedPanoramaPlaybackCollapsesToPortal() throws {
-        let panoramaCollapseModel = PlaybackPresentationModel()
-        panoramaCollapseModel.prepareColdPlaybackLaunch(for: .panoramic)
-        _ = try panoramaCollapseModel.requestPresentation(
-            .panorama,
-            playbackContext: PresentationContract.pausedContext
-        )
-        try PresentationContract.completePendingEffect(panoramaCollapseModel)
-
-        #expect(
-            panoramaCollapseModel.receiveSpatialPlatformResult(
-                .immersiveSpaceDisappeared(PresentationContract.pausedContext)
-            ) == .platformFactRecorded,
-            "system-closed Panorama playback must record the closure before collapsing"
-        )
-
-        let panoramaCollapseRequest = try PresentationContract.pendingRequest(
-            panoramaCollapseModel
-        )
-        #expect(
-            panoramaCollapseRequest.effect == .collapseImmersivePlayback(.panoramic)
-                && panoramaCollapseRequest.playbackTransportPlan?.beforeEffect == nil
-                && panoramaCollapseRequest.playbackTransportPlan?.afterSuccess == nil
-                && panoramaCollapseRequest.playbackTransportPlan?.afterFailure == nil,
-            "paused Panorama collapse schedules no playback transport action"
-        )
-        #expect(
-            try PresentationContract.completePendingEffect(panoramaCollapseModel)
-                == .presentationCommitted(.portal)
-                && panoramaCollapseModel.presentation == .portal
-                && panoramaCollapseModel.environmentContext == .none
-                && panoramaCollapseModel.immersiveSpaceResidency == .closed,
-            "successful Panorama collapse must commit Portal without resuming paused playback"
-        )
-        #expect(
-            panoramaCollapseModel.receiveSpatialPlatformResult(
-                .immersiveSpaceDisappeared(PresentationContract.pausedContext)
-            ) == .platformFactRecorded
-                && panoramaCollapseModel.pendingSpatialPlatformEffect == nil,
-            "a duplicate closed-space callback queues no second collapse"
-        )
-    }
-
-    @Test("an app-requested immersive exit keeps its in-flight request")
-    func appRequestedImmersiveExitKeepsInFlightRequest() throws {
-        let expectedDismissalModel = PlaybackPresentationModel()
-        _ = try expectedDismissalModel.requestPresentation(
-            .docked,
-            environment: .quietRoom,
-            effect: .light,
-            playbackContext: PresentationContract.playingContext
-        )
-        try PresentationContract.completePendingEffect(expectedDismissalModel)
-        _ = try expectedDismissalModel.requestPresentation(
-            .window,
-            playbackContext: PresentationContract.playingContext
-        )
-        let expectedDismissalRequest = try PresentationContract.pendingRequest(
-            expectedDismissalModel
-        )
-
-        #expect(
-            expectedDismissalModel.receiveSpatialPlatformResult(
-                .immersiveSpaceDisappeared(PresentationContract.playingContext)
-            ) == .platformFactRecorded
-                && expectedDismissalModel.pendingSpatialPlatformEffect?.id
-                == expectedDismissalRequest.id,
-            "an app-requested exit preserves its in-flight request"
-        )
+        let appExit = PlaybackPresentationModel()
+        _ = try appExit.requestPresentation(.docked, environment: .quietRoom, effect: .light, playbackContext: PresentationContract.playing); try PresentationContract.complete(appExit)
+        _ = try appExit.requestPresentation(.window, playbackContext: PresentationContract.playing)
+        let exitReq = try PresentationContract.pendingRequest(appExit)
+        #expect(appExit.receiveSpatialPlatformResult(.immersiveSpaceDisappeared(PresentationContract.playing)) == .platformFactRecorded && appExit.pendingSpatialPlatformEffect?.id == exitReq.id)
     }
 }

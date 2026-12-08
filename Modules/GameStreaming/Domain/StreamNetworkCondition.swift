@@ -12,32 +12,22 @@ public enum StreamNetworkCondition {
         public var streamingRemotely: Bool
         public var packetSize: Int
         public var vpnDetected: Bool
-
         public var readableValue: String {
             "remote=\(streamingRemotely);vpn=\(vpnDetected);packetSize=\(packetSize)"
         }
     }
-
     public static let localPacketSize = 1392
     public static let remotePacketSize = 1024
-
     public static func plan(for address: HostAddress, vpnActive: Bool = vpnDetected()) -> Plan {
         let remoteByAddress = !isPrivateAddress(address.host)
         let streamingRemotely = remoteByAddress || vpnActive
-        return Plan(
-            streamingRemotely: streamingRemotely,
-            packetSize: streamingRemotely ? remotePacketSize : localPacketSize,
-            vpnDetected: vpnActive
-        )
+        return Plan(streamingRemotely: streamingRemotely, packetSize: streamingRemotely ? remotePacketSize : localPacketSize, vpnDetected: vpnActive)
     }
-
     /// Private IPv4 (RFC 1918), loopback, link-local and IPv6 unique-local and
     /// link-local addresses are local. A host name is treated as local, because
     /// the name resolution has already produced the address that was dialed.
     public static func isPrivateAddress(_ host: String) -> Bool {
-        if host.isEmpty || host == "localhost" || host.hasSuffix(".local") {
-            return true
-        }
+        if host.isEmpty || host == "localhost" || host.hasSuffix(".local") { return true }
         let parts = host.split(separator: ".").compactMap { Int($0) }
         if parts.count == 4, parts.allSatisfy({ (0...255).contains($0) }) {
             if parts[0] == 10 { return true }
@@ -49,15 +39,12 @@ public enum StreamNetworkCondition {
         }
         if host.contains(":") {
             let lowered = host.lowercased()
-            if lowered.hasPrefix("fe80") || lowered.hasPrefix("fc") || lowered.hasPrefix("fd") {
-                return true
-            }
+            if lowered.hasPrefix("fe80") || lowered.hasPrefix("fc") || lowered.hasPrefix("fd") { return true }
             if lowered == "::1" { return true }
             return false
         }
         return true
     }
-
     /// A tunnel interface appears as `utun`, `ipsec`, `ppp` or `tap`. The check
     /// only decides packet size, so a false positive costs one extra small
     /// packet class, never a failed session.

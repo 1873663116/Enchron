@@ -6,25 +6,21 @@ public nonisolated protocol NetworkConnectivityWaiting: Sendable {
 }
 
 nonisolated final class NetworkMonitor: NetworkConnectivityWaiting, @unchecked Sendable {
-    public var isConnected: Bool {
-        stateLock.withLock { _isConnected }
-    }
+    public var isConnected: Bool { stateLock.withLock { _isConnected } }
 
     private let monitor = NWPathMonitor()
     private let queue = DispatchQueue(label: "com.enchron.networkmonitor")
     private let stateLock = NSLock()
-    private var _isConnected: Bool = true
+    private var _isConnected = true
 
     init() {
         monitor.pathUpdateHandler = { [weak self] path in
-            self?.setIsConnected(path.status == .satisfied)
+            self?.stateLock.withLock { self?._isConnected = path.status == .satisfied }
         }
         monitor.start(queue: queue)
     }
 
-    deinit {
-        monitor.cancel()
-    }
+    deinit { monitor.cancel() }
 
     func waitForConnection(timeout: Duration) async -> Bool {
         if isConnected { return true }
@@ -36,16 +32,8 @@ nonisolated final class NetworkMonitor: NetworkConnectivityWaiting, @unchecked S
         }
         return false
     }
-
-    private func setIsConnected(_ value: Bool) {
-        stateLock.withLock {
-            _isConnected = value
-        }
-    }
 }
 
 public nonisolated enum MediaSourceServices {
-    public static func makeNetworkConnectivityWaiter() -> any NetworkConnectivityWaiting {
-        NetworkMonitor()
-    }
+    public static func makeNetworkConnectivityWaiter() -> any NetworkConnectivityWaiting { NetworkMonitor() }
 }

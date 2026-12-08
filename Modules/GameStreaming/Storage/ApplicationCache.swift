@@ -10,29 +10,20 @@ public final class ApplicationCacheStore: @unchecked Sendable {
         public var hostID: String
         public var fetchedAt: Date
         public var applications: [Application]
-
         public init(hostID: String, fetchedAt: Date, applications: [Application]) {
-            self.hostID = hostID
-            self.fetchedAt = fetchedAt
-            self.applications = applications
+            self.hostID = hostID; self.fetchedAt = fetchedAt; self.applications = applications
         }
     }
-
     public struct Application: Codable, Sendable {
         public var id: String
         public var name: String
         public var hdrSupported: Bool
-
         public init(id: String, name: String, hdrSupported: Bool) {
-            self.id = id
-            self.name = name
-            self.hdrSupported = hdrSupported
+            self.id = id; self.name = name; self.hdrSupported = hdrSupported
         }
     }
-
     private let directory: URL
     private let lock = NSLock()
-
     public init(directory: URL? = nil) {
         if let directory {
             self.directory = directory
@@ -42,40 +33,27 @@ public final class ApplicationCacheStore: @unchecked Sendable {
             self.directory = base.appendingPathComponent("enchron-app-lists", isDirectory: true)
         }
     }
-
     public func load(hostID: String) -> [Application]? {
         lock.withLock {
             guard let data = try? Data(contentsOf: fileURL(hostID: hostID)),
                   let entry = try? JSONDecoder().decode(Entry.self, from: data)
-            else {
-                return nil
-            }
+            else { return nil }
             return entry.applications
         }
     }
-
     public func save(hostID: String, applications: [Application], now: Date = Date()) {
         lock.withLock {
             do {
-                try FileManager.default.createDirectory(
-                    at: directory,
-                    withIntermediateDirectories: true
-                )
+                try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
                 let entry = Entry(hostID: hostID, fetchedAt: now, applications: applications)
                 let data = try JSONEncoder().encode(entry)
                 try data.write(to: fileURL(hostID: hostID), options: .atomic)
-            } catch {
-                NSLog("[Moonlight] application cache write failed: %@", String(describing: error))
-            }
+            } catch { NSLog("[Moonlight] application cache write failed: %@", String(describing: error)) }
         }
     }
-
     public func remove(hostID: String) {
-        lock.withLock {
-            try? FileManager.default.removeItem(at: fileURL(hostID: hostID))
-        }
+        lock.withLock { try? FileManager.default.removeItem(at: fileURL(hostID: hostID)) }
     }
-
     private func fileURL(hostID: String) -> URL {
         let safe = hostID.replacingOccurrences(of: "/", with: "-")
         return directory.appendingPathComponent("host-\(safe).json")
@@ -88,27 +66,16 @@ public actor ArtworkFetchLimiter {
     private let limit: Int
     private var active = 0
     private var waiters: [CheckedContinuation<Void, Never>] = []
-
-    public init(limit: Int = 4) {
-        self.limit = limit
-    }
-
+    public init(limit: Int = 4) { self.limit = limit }
     public func acquire() async {
-        if active < limit {
-            active += 1
-            return
-        }
+        if active < limit { active += 1; return }
         await withCheckedContinuation { continuation in
             waiters.append(continuation)
         }
         active += 1
     }
-
     public func release() {
         active = max(active - 1, 0)
-        if let next = waiters.first {
-            waiters.removeFirst()
-            next.resume()
-        }
+        if let next = waiters.first { waiters.removeFirst(); next.resume() }
     }
 }

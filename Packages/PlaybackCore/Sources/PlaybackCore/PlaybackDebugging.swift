@@ -37,20 +37,9 @@ public struct MediaSessionDebugSummary: Codable, Equatable, Sendable {
 }
 
 public enum PlaybackActivationReapplyVerificationOutcome: String, Codable, Sendable {
-    case monitoring
-    case waitingForSufficientMedia
-    case rateAlreadyActive
-    case queued
-    case reapplied
-    case invalidatedByNewActivation
-    case invalidatedBySeek
-    case invalidatedByPause
-    case invalidatedByRateChange
-    case invalidatedByEpochChange
-    case invalidatedByStop
-    case invalidatedByClose
-    case staleBeforeReapply
-    case timedOut
+    case monitoring, waitingForSufficientMedia, rateAlreadyActive, queued, reapplied
+    case invalidatedByNewActivation, invalidatedBySeek, invalidatedByPause, invalidatedByRateChange
+    case invalidatedByEpochChange, invalidatedByStop, invalidatedByClose, staleBeforeReapply, timedOut
 }
 
 public struct PlaybackActivationReapplyVerificationRecord: Codable, Equatable, Sendable {
@@ -72,15 +61,11 @@ public struct PlaybackActivationReapplyVerificationRecord: Codable, Equatable, S
 }
 
 public enum PlaybackTimelineProgressRecoveryOutcome: String, Codable, Sendable {
-    case stalled
-    case reanchorApplied
-    case resumed
-    case notResumed
+    case stalled, reanchorApplied, resumed, notResumed
 }
 
 public enum PlaybackTimelineProgressDetectionSource: String, Codable, Sendable {
-    case blockedLanes
-    case hostWatchdog
+    case blockedLanes, hostWatchdog
 }
 
 public struct PlaybackTimelineProgressRecoveryRecord: Codable, Equatable, Sendable {
@@ -112,27 +97,11 @@ public struct PlaybackTimelineProgressRecoveryRecord: Codable, Equatable, Sendab
 }
 
 public enum PlaybackTimelineControlReason: String, Codable, Equatable, Sendable {
-    case activationReapply
-    case audioTrackRollback
-    case audioTrackRollbackFailure
-    case audioTrackSelection
-    case close
-    case decoderBootstrap
-    case decoderBootstrapPreActivation
-    case deliveryLagRecovery
-    case displayStallRecovery
-    case firstSample
-    case initialTimelineAnchor
-    case inputTruncated
-    case pause
-    case play
-    case playbackEnded
-    case rateChange
-    case rendererFailure
-    case restoreEndedPresentation
-    case seek
-    case seekToEnd
-    case timelineProgressRecovery
+    case activationReapply, audioTrackRollback, audioTrackRollbackFailure, audioTrackSelection
+    case close, decoderBootstrap, decoderBootstrapPreActivation, deliveryLagRecovery
+    case displayStallRecovery, firstSample, initialTimelineAnchor, inputTruncated
+    case pause, play, playbackEnded, rateChange, rendererFailure
+    case restoreEndedPresentation, seek, seekToEnd, timelineProgressRecovery
 }
 
 public struct PlaybackTimelineRateActivationRecord: Codable, Equatable, Sendable {
@@ -230,10 +199,7 @@ public struct PlaybackDebugSnapshotV1: Codable, Equatable, Sendable {
 }
 
 enum PlaybackCleanupStep {
-    case videoProviderCancelled
-    case audioProviderCancelled
-    case audioRendererFlushed
-    case videoRendererFlushed
+    case videoProviderCancelled, audioProviderCancelled, audioRendererFlushed, videoRendererFlushed
 }
 
 public final class PlaybackDiagnosticsStore: @unchecked Sendable {
@@ -247,31 +213,28 @@ public final class PlaybackDiagnosticsStore: @unchecked Sendable {
     public init() {}
 
     deinit {
-        lock.lock()
-        let continuations = Array(subscribers.values)
-        observers.removeAll()
-        subscribers.removeAll()
-        lock.unlock()
+        let continuations = lock.withLock { () -> [AsyncStream<PlaybackDebugEvent>.Continuation] in
+            let all = Array(subscribers.values)
+            observers.removeAll()
+            subscribers.removeAll()
+            return all
+        }
         continuations.forEach { $0.finish() }
     }
 
     public func snapshot() -> PlaybackDebugSnapshotV1 {
-        lock.lock()
-        defer { lock.unlock() }
-        var result = currentSnapshot
-        result.generatedAt = Date()
-        return result
+        lock.withLock {
+            var result = currentSnapshot
+            result.generatedAt = Date()
+            return result
+        }
     }
 
     public func events() -> AsyncStream<PlaybackDebugEvent> {
         let id = UUID()
         return AsyncStream(bufferingPolicy: .bufferingNewest(256)) { continuation in
-            lock.lock()
-            subscribers[id] = continuation
-            lock.unlock()
-            continuation.onTermination = { [weak self] _ in
-                self?.removeSubscriber(id)
-            }
+            lock.withLock { subscribers[id] = continuation }
+            continuation.onTermination = { [weak self] _ in self?.removeSubscriber(id) }
         }
     }
 
@@ -283,217 +246,121 @@ public final class PlaybackDiagnosticsStore: @unchecked Sendable {
         outcome: NodeOutcome? = nil,
         details: [String: String] = [:]
     ) -> PlaybackDebugEvent {
-        lock.lock()
-        sequenceNumber += 1
-        let event = PlaybackDebugEvent(
-            schemaVersion: 1,
-            sequenceNumber: sequenceNumber,
-            timestamp: Date(),
-            mediaSessionID: mediaSessionID,
-            node: node,
-            kind: kind,
-            outcome: outcome,
-            details: details
-        )
-        let continuations = Array(subscribers.values)
-        let eventObservers = Array(observers.values)
-        lock.unlock()
-        for continuation in continuations {
-            continuation.yield(event)
+        let (event, continuations, eventObservers) = lock.withLock { () -> (PlaybackDebugEvent, [AsyncStream<PlaybackDebugEvent>.Continuation], [@Sendable (PlaybackDebugEvent) -> Void]) in
+            sequenceNumber += 1
+            let event = PlaybackDebugEvent(
+                schemaVersion: 1,
+                sequenceNumber: sequenceNumber,
+                timestamp: Date(),
+                mediaSessionID: mediaSessionID,
+                node: node,
+                kind: kind,
+                outcome: outcome,
+                details: details
+            )
+            return (event, Array(subscribers.values), Array(observers.values))
         }
-        for observer in eventObservers {
-            observer(event)
-        }
+        continuations.forEach { $0.yield(event) }
+        eventObservers.forEach { $0(event) }
         return event
     }
 
-    func addEventObserver(
-        _ observer: @escaping @Sendable (PlaybackDebugEvent) -> Void
-    ) -> UUID {
+    func addEventObserver(_ observer: @escaping @Sendable (PlaybackDebugEvent) -> Void) -> UUID {
         let id = UUID()
-        lock.lock()
-        observers[id] = observer
-        lock.unlock()
+        lock.withLock { observers[id] = observer }
         return id
     }
 
     func removeEventObserver(_ id: UUID) {
-        lock.lock()
-        observers.removeValue(forKey: id)
-        lock.unlock()
+        lock.withLock { observers.removeValue(forKey: id) }
     }
 
     public func recordSession(_ session: MediaSessionRecord?) {
-        lock.lock()
-        defer { lock.unlock() }
-        if let session {
-            currentSnapshot.mediaSession = MediaSessionDebugSummary(session)
-            currentSnapshot.lifecycle = session.lifecycle
-        } else {
-            currentSnapshot.lastMediaSession = currentSnapshot.mediaSession
-            currentSnapshot.mediaSession = nil
-            currentSnapshot.lifecycle = .idle
+        lock.withLock {
+            if let session {
+                currentSnapshot.mediaSession = MediaSessionDebugSummary(session)
+                currentSnapshot.lifecycle = session.lifecycle
+            } else {
+                currentSnapshot.lastMediaSession = currentSnapshot.mediaSession
+                currentSnapshot.mediaSession = nil
+                currentSnapshot.lifecycle = .idle
+            }
         }
     }
 
-    public func recordProviderOpen(_ record: ProviderOpenSnapshot) {
-        lock.lock()
-        defer { lock.unlock() }
-        currentSnapshot.providerOpen = record
-    }
+    public func recordProviderOpen(_ record: ProviderOpenSnapshot) { lock.withLock { currentSnapshot.providerOpen = record } }
+    public func recordOpenRejection(_ record: OpenRejectionRecord) { lock.withLock { currentSnapshot.lastOpenRejection = record } }
+    public func recordControlRejection(_ record: ControlRejectionRecord) { lock.withLock { currentSnapshot.lastControlRejection = record } }
 
-    public func recordOpenRejection(_ record: OpenRejectionRecord) {
-        lock.lock()
-        defer { lock.unlock() }
-        currentSnapshot.lastOpenRejection = record
-    }
-
-    public func recordControlRejection(_ record: ControlRejectionRecord) {
-        lock.lock()
-        defer { lock.unlock() }
-        currentSnapshot.lastControlRejection = record
-    }
-
-    public func recordFailure(
-        _ record: PlaybackFailureRecord,
-        recordsLastError: Bool = true
-    ) {
-        lock.lock()
-        defer { lock.unlock() }
-        currentSnapshot.lastFailure = record
-        if recordsLastError {
-            currentSnapshot.lastError = record.message
+    public func recordFailure(_ record: PlaybackFailureRecord, recordsLastError: Bool = true) {
+        lock.withLock {
+            currentSnapshot.lastFailure = record
+            if recordsLastError { currentSnapshot.lastError = record.message }
         }
     }
 
     public func recordOperation(_ record: PlaybackOperationRecord) {
-        lock.lock()
-        defer { lock.unlock() }
-        if record.state == .running {
-            currentSnapshot.currentOperation = record
-        } else {
-            if currentSnapshot.currentOperation?.operationID == record.operationID {
-                currentSnapshot.currentOperation = nil
-            }
-            currentSnapshot.lastCompletedOperation = record
-            if record.kind == .open {
-                currentSnapshot.lastOpenOperation = record
+        lock.withLock {
+            if record.state == .running {
+                currentSnapshot.currentOperation = record
+            } else {
+                if currentSnapshot.currentOperation?.operationID == record.operationID { currentSnapshot.currentOperation = nil }
+                currentSnapshot.lastCompletedOperation = record
+                if record.kind == .open { currentSnapshot.lastOpenOperation = record }
             }
         }
     }
 
-    public func recordVideoTrack(_ record: VideoTrackRecord) {
-        lock.lock()
-        defer { lock.unlock() }
-        currentSnapshot.videoTrack = record
-    }
-
-    public func recordAudioTrack(_ record: AudioTrackRecord?) {
-        lock.lock()
-        defer { lock.unlock() }
-        currentSnapshot.audioTrack = record
-    }
-
-    public func recordAvailableAudioTracks(_ tracks: [PlaybackAudioTrack]) {
-        lock.lock()
-        defer { lock.unlock() }
-        currentSnapshot.availableAudioTracks = tracks
-    }
-
-    public func recordSubtitleState(_ record: SubtitleStateRecord?) {
-        lock.lock()
-        defer { lock.unlock() }
-        currentSnapshot.subtitleState = record
-    }
+    public func recordVideoTrack(_ record: VideoTrackRecord) { lock.withLock { currentSnapshot.videoTrack = record } }
+    public func recordAudioTrack(_ record: AudioTrackRecord?) { lock.withLock { currentSnapshot.audioTrack = record } }
+    public func recordAvailableAudioTracks(_ tracks: [PlaybackAudioTrack]) { lock.withLock { currentSnapshot.availableAudioTracks = tracks } }
+    public func recordSubtitleState(_ record: SubtitleStateRecord?) { lock.withLock { currentSnapshot.subtitleState = record } }
 
     public func recordMediaEvent(_ record: MediaEventRecord) {
-        lock.lock()
-        defer { lock.unlock() }
-        currentSnapshot.lastMediaEvent = record
-        currentSnapshot.streamEpoch = record.streamEpoch
-        currentSnapshot.formatRevision = record.formatRevision
+        lock.withLock {
+            currentSnapshot.lastMediaEvent = record
+            currentSnapshot.streamEpoch = record.streamEpoch
+            currentSnapshot.formatRevision = record.formatRevision
+        }
     }
 
     public func recordVideoSample(_ record: VideoSampleRecord) {
-        lock.lock()
-        defer { lock.unlock() }
-        currentSnapshot.lastVideoSample = record
-        currentSnapshot.streamEpoch = record.streamEpoch
-        currentSnapshot.formatRevision = record.formatRevision
-        currentSnapshot.sampleCount += 1
-    }
-
-    public func recordAudioSample(_ record: AudioSampleRecord) {
-        lock.lock()
-        defer { lock.unlock() }
-        currentSnapshot.lastAudioSample = record
-        currentSnapshot.audioSampleBufferCount += 1
-    }
-
-    public func recordRendererInput(_ record: RendererInputRecord) {
-        lock.lock()
-        defer { lock.unlock() }
-        currentSnapshot.lastRendererInput = record
-        switch record.outcome {
-        case .accepted:
-            currentSnapshot.lastAcceptedRendererInput = record
-            currentSnapshot.acceptedRendererInputCount += 1
-        case .deferredByBackpressure:
-            currentSnapshot.backpressureCount += 1
-        case .rejectedAsStale:
-            currentSnapshot.staleRejectionCount += 1
-        case .failed:
-            break
+        lock.withLock {
+            currentSnapshot.lastVideoSample = record
+            currentSnapshot.streamEpoch = record.streamEpoch
+            currentSnapshot.formatRevision = record.formatRevision
+            currentSnapshot.sampleCount += 1
         }
     }
 
-    public func recordDecoderBootstrap(_ record: DecoderBootstrapRecord?) {
-        lock.lock()
-        defer { lock.unlock() }
-        currentSnapshot.decoderBootstrap = record
+    public func recordAudioSample(_ record: AudioSampleRecord) {
+        lock.withLock {
+            currentSnapshot.lastAudioSample = record
+            currentSnapshot.audioSampleBufferCount += 1
+        }
     }
 
-    public func recordRendererState(_ record: RendererStateRecord) {
-        lock.lock()
-        defer { lock.unlock() }
-        currentSnapshot.rendererState = record
+    public func recordRendererInput(_ record: RendererInputRecord) {
+        lock.withLock {
+            currentSnapshot.lastRendererInput = record
+            switch record.outcome {
+            case .accepted:
+                currentSnapshot.lastAcceptedRendererInput = record
+                currentSnapshot.acceptedRendererInputCount += 1
+            case .deferredByBackpressure: currentSnapshot.backpressureCount += 1
+            case .rejectedAsStale: currentSnapshot.staleRejectionCount += 1
+            case .failed: break
+            }
+        }
     }
 
-    public func recordAudioRendererState(_ record: AudioRendererStateRecord?) {
-        lock.lock()
-        defer { lock.unlock() }
-        currentSnapshot.audioRendererState = record
-    }
-
-    public func recordActivationReapplyVerification(
-        _ record: PlaybackActivationReapplyVerificationRecord
-    ) {
-        lock.lock()
-        defer { lock.unlock() }
-        currentSnapshot.activationReapplyVerification = record
-    }
-
-    public func recordTimelineProgressRecovery(
-        _ record: PlaybackTimelineProgressRecoveryRecord
-    ) {
-        lock.lock()
-        defer { lock.unlock() }
-        currentSnapshot.timelineProgressRecovery = record
-    }
-
-    public func recordDeliveryContinuity(
-        _ observation: PlaybackDeliveryContinuityObservation
-    ) {
-        lock.lock()
-        defer { lock.unlock() }
-        currentSnapshot.deliveryContinuity = observation
-    }
-
-    func recordTimelineControlState(_ refreshedState: PlaybackTimelineControlStateRecord) {
-        lock.lock()
-        defer { lock.unlock() }
-        refreshTimelineControlStateLocked(refreshedState)
-    }
+    public func recordDecoderBootstrap(_ record: DecoderBootstrapRecord?) { lock.withLock { currentSnapshot.decoderBootstrap = record } }
+    public func recordRendererState(_ record: RendererStateRecord) { lock.withLock { currentSnapshot.rendererState = record } }
+    public func recordAudioRendererState(_ record: AudioRendererStateRecord?) { lock.withLock { currentSnapshot.audioRendererState = record } }
+    public func recordActivationReapplyVerification(_ record: PlaybackActivationReapplyVerificationRecord) { lock.withLock { currentSnapshot.activationReapplyVerification = record } }
+    public func recordTimelineProgressRecovery(_ record: PlaybackTimelineProgressRecoveryRecord) { lock.withLock { currentSnapshot.timelineProgressRecovery = record } }
+    public func recordDeliveryContinuity(_ observation: PlaybackDeliveryContinuityObservation) { lock.withLock { currentSnapshot.deliveryContinuity = observation } }
+    func recordTimelineControlState(_ refreshedState: PlaybackTimelineControlStateRecord) { lock.withLock { refreshTimelineControlStateLocked(refreshedState) } }
 
     @discardableResult
     func beginTimelineRateActivation(
@@ -504,12 +371,10 @@ public final class PlaybackDiagnosticsStore: @unchecked Sendable {
         capturedVideoDeliveryGeneration: UInt64?,
         currentState: PlaybackTimelineControlStateRecord
     ) -> UInt64 {
-        lock.lock()
-        defer { lock.unlock() }
-        timelineControlSequence &+= 1
-        refreshTimelineControlStateLocked(currentState)
-        currentSnapshot.timelineControlState?.lastRateActivation =
-            PlaybackTimelineRateActivationRecord(
+        lock.withLock {
+            timelineControlSequence &+= 1
+            refreshTimelineControlStateLocked(currentState)
+            currentSnapshot.timelineControlState?.lastRateActivation = PlaybackTimelineRateActivationRecord(
                 reason: reason,
                 mediaTimeSeconds: mediaTimeSeconds,
                 hostTimeSeconds: hostTimeSeconds,
@@ -518,18 +383,15 @@ public final class PlaybackDiagnosticsStore: @unchecked Sendable {
                 currentVideoDeliveryGeneration: currentVideoDeliveryGeneration,
                 capturedVideoDeliveryGeneration: capturedVideoDeliveryGeneration
             )
-        return timelineControlSequence
+            return timelineControlSequence
+        }
     }
 
     func recordTimelineRateActivationReturned(sequence: UInt64) {
-        lock.lock()
-        defer { lock.unlock() }
-        guard currentSnapshot.timelineControlState?.lastRateActivation?.sequence
-                == sequence else {
-            return
+        lock.withLock {
+            guard currentSnapshot.timelineControlState?.lastRateActivation?.sequence == sequence else { return }
+            currentSnapshot.timelineControlState?.lastRateActivation?.synchronousApplicationReturned = true
         }
-        currentSnapshot.timelineControlState?
-            .lastRateActivation?.synchronousApplicationReturned = true
     }
 
     func recordTimelineStop(
@@ -539,98 +401,53 @@ public final class PlaybackDiagnosticsStore: @unchecked Sendable {
         capturedVideoDeliveryGeneration: UInt64?,
         currentState: PlaybackTimelineControlStateRecord
     ) {
-        lock.lock()
-        defer { lock.unlock() }
-        timelineControlSequence &+= 1
-        refreshTimelineControlStateLocked(currentState)
-        currentSnapshot.timelineControlState?.lastStop = PlaybackTimelineStopRecord(
-            reason: reason,
-            mediaTimeSeconds: mediaTimeSeconds,
-            sequence: timelineControlSequence,
-            currentVideoDeliveryGeneration: currentVideoDeliveryGeneration,
-            capturedVideoDeliveryGeneration: capturedVideoDeliveryGeneration
-        )
+        lock.withLock {
+            timelineControlSequence &+= 1
+            refreshTimelineControlStateLocked(currentState)
+            currentSnapshot.timelineControlState?.lastStop = PlaybackTimelineStopRecord(
+                reason: reason,
+                mediaTimeSeconds: mediaTimeSeconds,
+                sequence: timelineControlSequence,
+                currentVideoDeliveryGeneration: currentVideoDeliveryGeneration,
+                capturedVideoDeliveryGeneration: capturedVideoDeliveryGeneration
+            )
+        }
     }
 
     func recordCleanupStep(_ step: PlaybackCleanupStep) {
-        lock.lock()
-        defer { lock.unlock() }
-        var state = currentSnapshot.cleanupState ?? PlaybackCleanupStateRecord()
-        switch step {
-        case .videoProviderCancelled:
-            state.videoProviderCancelled = true
-        case .audioProviderCancelled:
-            state.audioProviderCancelled = true
-        case .audioRendererFlushed:
-            state.audioRendererFlushed = true
-        case .videoRendererFlushed:
-            state.videoRendererFlushed = true
+        lock.withLock {
+            var state = currentSnapshot.cleanupState ?? PlaybackCleanupStateRecord()
+            switch step {
+            case .videoProviderCancelled: state.videoProviderCancelled = true
+            case .audioProviderCancelled: state.audioProviderCancelled = true
+            case .audioRendererFlushed: state.audioRendererFlushed = true
+            case .videoRendererFlushed: state.videoRendererFlushed = true
+            }
+            currentSnapshot.cleanupState = state
         }
-        currentSnapshot.cleanupState = state
     }
 
-    public func recordRealityKitBinding(_ record: RealityKitBindingRecord?) {
-        lock.lock()
-        defer { lock.unlock() }
-        currentSnapshot.realityKitBinding = record
+    public func recordRealityKitBinding(_ record: RealityKitBindingRecord?) { lock.withLock { currentSnapshot.realityKitBinding = record } }
+    public func recordPresentationBinding(_ record: PresentationBindingRecord?) { lock.withLock { currentSnapshot.presentationBinding = record } }
+    public func recordPresentationState(_ record: PresentationStateRecord?) { lock.withLock { currentSnapshot.presentationState = record } }
+
+    public func recordPlatform(_ platform: String, hardwareDisplayFacts: FactAvailability) {
+        lock.withLock {
+            currentSnapshot.platform = platform
+            currentSnapshot.ffmpegBuildConfiguration = String(cString: PBFFmpegBuildConfiguration())
+            currentSnapshot.hardwareDisplayFacts = hardwareDisplayFacts
+        }
     }
 
-    public func recordPresentationBinding(_ record: PresentationBindingRecord?) {
-        lock.lock()
-        defer { lock.unlock() }
-        currentSnapshot.presentationBinding = record
-    }
+    public func recordError(_ message: String?) { lock.withLock { currentSnapshot.lastError = message } }
+    public func recordStaleRejection() { lock.withLock { currentSnapshot.staleRejectionCount += 1 } }
+    public func reset() { lock.withLock { currentSnapshot = PlaybackDebugSnapshotV1() } }
+    private func removeSubscriber(_ id: UUID) { lock.withLock { subscribers.removeValue(forKey: id) } }
 
-    public func recordPresentationState(_ record: PresentationStateRecord?) {
-        lock.lock()
-        defer { lock.unlock() }
-        currentSnapshot.presentationState = record
-    }
-
-    public func recordPlatform(
-        _ platform: String,
-        hardwareDisplayFacts: FactAvailability
-    ) {
-        lock.lock()
-        defer { lock.unlock() }
-        currentSnapshot.platform = platform
-        currentSnapshot.ffmpegBuildConfiguration = String(
-            cString: PBFFmpegBuildConfiguration()
-        )
-        currentSnapshot.hardwareDisplayFacts = hardwareDisplayFacts
-    }
-
-    public func recordError(_ message: String?) {
-        lock.lock()
-        defer { lock.unlock() }
-        currentSnapshot.lastError = message
-    }
-
-    public func recordStaleRejection() {
-        lock.lock()
-        defer { lock.unlock() }
-        currentSnapshot.staleRejectionCount += 1
-    }
-
-    public func reset() {
-        lock.lock()
-        defer { lock.unlock() }
-        currentSnapshot = PlaybackDebugSnapshotV1()
-    }
-
-    private func removeSubscriber(_ id: UUID) {
-        lock.lock()
-        defer { lock.unlock() }
-        subscribers.removeValue(forKey: id)
-    }
-
-    private func refreshTimelineControlStateLocked(
-        _ refreshedState: PlaybackTimelineControlStateRecord
-    ) {
-        var refreshedState = refreshedState
-        refreshedState.lastRateActivation =
-            currentSnapshot.timelineControlState?.lastRateActivation
-        refreshedState.lastStop = currentSnapshot.timelineControlState?.lastStop
-        currentSnapshot.timelineControlState = refreshedState
+    private func refreshTimelineControlStateLocked(_ refreshedState: PlaybackTimelineControlStateRecord) {
+        var refreshed = refreshedState
+        refreshed.lastRateActivation = currentSnapshot.timelineControlState?.lastRateActivation
+        refreshed.lastStop = currentSnapshot.timelineControlState?.lastStop
+        currentSnapshot.timelineControlState = refreshed
     }
 }

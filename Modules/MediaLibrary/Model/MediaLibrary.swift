@@ -7,12 +7,7 @@ nonisolated extension FileBrowsingDomain {
         public let parentID: UUID?
         public let createdAt: Date?
 
-        public init(
-            id: UUID = UUID(),
-            name: String,
-            parentID: UUID? = nil,
-            createdAt: Date? = Date()
-        ) {
+        public init(id: UUID = UUID(), name: String, parentID: UUID? = nil, createdAt: Date? = Date()) {
             self.id = id
             self.name = name
             self.parentID = parentID
@@ -64,28 +59,20 @@ nonisolated extension FileBrowsingDomain {
         }
 
         private enum CodingKeys: String, CodingKey {
-            case id
-            case name
-            case locator
-            case sizeInBytes
-            case modifiedAt
-            case fileExtension
-            case remoteEntityTag
-            case remoteSourceKey
-            case content
+            case id, name, locator, sizeInBytes, modifiedAt, fileExtension, remoteEntityTag, remoteSourceKey, content
         }
 
         public init(from decoder: any Decoder) throws {
-            let container = try decoder.container(keyedBy: CodingKeys.self)
-            id = try container.decode(UUID.self, forKey: .id)
-            name = try container.decode(String.self, forKey: .name)
-            locator = try container.decode(Locator.self, forKey: .locator)
-            sizeInBytes = try container.decode(Int64.self, forKey: .sizeInBytes)
-            modifiedAt = try container.decode(Date.self, forKey: .modifiedAt)
-            fileExtension = try container.decode(String.self, forKey: .fileExtension)
-            remoteEntityTag = try container.decodeIfPresent(String.self, forKey: .remoteEntityTag)
-            remoteSourceKey = try container.decodeIfPresent(String.self, forKey: .remoteSourceKey)
-            content = try container.decodeIfPresent(Content.self, forKey: .content) ?? .mediaFile
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            id = try c.decode(UUID.self, forKey: .id)
+            name = try c.decode(String.self, forKey: .name)
+            locator = try c.decode(Locator.self, forKey: .locator)
+            sizeInBytes = try c.decode(Int64.self, forKey: .sizeInBytes)
+            modifiedAt = try c.decode(Date.self, forKey: .modifiedAt)
+            fileExtension = try c.decode(String.self, forKey: .fileExtension)
+            remoteEntityTag = try c.decodeIfPresent(String.self, forKey: .remoteEntityTag)
+            remoteSourceKey = try c.decodeIfPresent(String.self, forKey: .remoteSourceKey)
+            content = try c.decodeIfPresent(Content.self, forKey: .content) ?? .mediaFile
         }
     }
 
@@ -103,12 +90,9 @@ nonisolated extension FileBrowsingDomain {
 
             public var errorDescription: String? {
                 switch self {
-                case .emptyFolderName:
-                    return "Folder name is required."
-                case .duplicateFolderName:
-                    return "A library folder with this name already exists here."
-                case .folderNotFound:
-                    return "The library folder no longer exists."
+                case .emptyFolderName: "Folder name is required."
+                case .duplicateFolderName: "A library folder with this name already exists here."
+                case .folderNotFound: "The library folder no longer exists."
                 }
             }
         }
@@ -120,10 +104,7 @@ nonisolated extension FileBrowsingDomain {
 
         private struct FailableDecodable<Wrapped: Decodable>: Decodable {
             let value: Wrapped?
-
-            init(from decoder: any Decoder) throws {
-                value = try? Wrapped(from: decoder)
-            }
+            init(from decoder: any Decoder) throws { value = try? Wrapped(from: decoder) }
         }
 
         private var allFolders: [LibraryFolder] = []
@@ -132,200 +113,114 @@ nonisolated extension FileBrowsingDomain {
 
         public init() {}
 
-        private enum CodingKeys: String, CodingKey {
-            case allFolders
-            case entries
-            case importedDirectories
-        }
+        private enum CodingKeys: String, CodingKey { case allFolders, entries, importedDirectories }
 
         public init(from decoder: any Decoder) throws {
-            let container = try decoder.container(keyedBy: CodingKeys.self)
-            allFolders = try container.decode([LibraryFolder].self, forKey: .allFolders)
-            entries = try container.decode([FailableDecodable<Entry>].self, forKey: .entries)
-                .compactMap(\.value)
-            importedDirectories = try container.decodeIfPresent(
-                [ImportedDirectory].self,
-                forKey: .importedDirectories
-            ) ?? []
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            allFolders = try c.decode([LibraryFolder].self, forKey: .allFolders)
+            entries = try c.decode([FailableDecodable<Entry>].self, forKey: .entries).compactMap(\.value)
+            importedDirectories = try c.decodeIfPresent([ImportedDirectory].self, forKey: .importedDirectories) ?? []
         }
 
         public func encode(to encoder: any Encoder) throws {
-            var container = encoder.container(keyedBy: CodingKeys.self)
-            try container.encode(allFolders, forKey: .allFolders)
-            try container.encode(entries, forKey: .entries)
-            try container.encode(importedDirectories, forKey: .importedDirectories)
+            var c = encoder.container(keyedBy: CodingKeys.self)
+            try c.encode(allFolders, forKey: .allFolders)
+            try c.encode(entries, forKey: .entries)
+            try c.encode(importedDirectories, forKey: .importedDirectories)
         }
 
         @discardableResult
         public mutating func createFolder(named name: String, in parentID: UUID? = nil) throws -> LibraryFolder {
-            let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmedName.isEmpty else { throw LibraryError.emptyFolderName }
-            if let parentID, !allFolders.contains(where: { $0.id == parentID }) {
-                throw LibraryError.folderNotFound
-            }
-            guard !containsFolder(named: trimmedName, in: parentID) else {
-                throw LibraryError.duplicateFolderName
-            }
-            let folder = LibraryFolder(name: trimmedName, parentID: parentID)
+            let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { throw LibraryError.emptyFolderName }
+            try requireFolder(parentID)
+            guard !containsFolder(named: trimmed, in: parentID) else { throw LibraryError.duplicateFolderName }
+            let folder = LibraryFolder(name: trimmed, parentID: parentID)
             allFolders.append(folder)
             return folder
         }
 
         public mutating func add(_ reference: MediaReference, to folderID: UUID? = nil) throws {
-            if let folderID, !allFolders.contains(where: { $0.id == folderID }) {
-                throw LibraryError.folderNotFound
-            }
+            try requireFolder(folderID)
             entries.append(Entry(folderID: folderID, reference: reference))
         }
 
         public mutating func renameFolder(_ folderID: UUID, to name: String) throws {
-            let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmedName.isEmpty else { throw LibraryError.emptyFolderName }
-            guard let index = allFolders.firstIndex(where: { $0.id == folderID }) else {
-                throw LibraryError.folderNotFound
-            }
+            let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { throw LibraryError.emptyFolderName }
+            guard let index = allFolders.firstIndex(where: { $0.id == folderID }) else { throw LibraryError.folderNotFound }
             let folder = allFolders[index]
-            guard !containsFolder(
-                named: trimmedName,
-                in: folder.parentID,
-                excluding: folderID
-            ) else {
-                throw LibraryError.duplicateFolderName
-            }
-            allFolders[index] = LibraryFolder(
-                id: folder.id,
-                name: trimmedName,
-                parentID: folder.parentID,
-                createdAt: folder.createdAt
-            )
+            guard !containsFolder(named: trimmed, in: folder.parentID, excluding: folderID) else { throw LibraryError.duplicateFolderName }
+            allFolders[index] = LibraryFolder(id: folder.id, name: trimmed, parentID: folder.parentID, createdAt: folder.createdAt)
         }
 
         public mutating func removeFolder(_ folderID: UUID) {
             guard let removedRoot = allFolders.first(where: { $0.id == folderID }) else { return }
             var removedIDs: Set<UUID> = [folderID]
-            while let child = allFolders.first(where: { folder in
-                folder.parentID.map(removedIDs.contains) == true && !removedIDs.contains(folder.id)
-            }) {
+            while let child = allFolders.first(where: { $0.parentID.map(removedIDs.contains) == true && !removedIDs.contains($0.id) }) {
                 removedIDs.insert(child.id)
             }
             for index in entries.indices where entries[index].folderID.map(removedIDs.contains) == true {
-                entries[index] = Entry(
-                    folderID: removedRoot.parentID,
-                    reference: entries[index].reference
-                )
+                entries[index] = Entry(folderID: removedRoot.parentID, reference: entries[index].reference)
             }
             allFolders.removeAll { removedIDs.contains($0.id) }
             importedDirectories.removeAll { removedIDs.contains($0.rootFolderID) }
         }
 
-        public mutating func moveReference(_ referenceID: UUID, to folderID: UUID?) throws {
-            try moveReferences([referenceID], to: folderID)
-        }
+        public mutating func moveReference(_ referenceID: UUID, to folderID: UUID?) throws { try moveReferences([referenceID], to: folderID) }
 
         public mutating func moveReferences(_ referenceIDs: Set<UUID>, to folderID: UUID?) throws {
-            if let folderID, !allFolders.contains(where: { $0.id == folderID }) {
-                throw LibraryError.folderNotFound
-            }
+            try requireFolder(folderID)
             for index in entries.indices where referenceIDs.contains(entries[index].reference.id) {
                 entries[index] = Entry(folderID: folderID, reference: entries[index].reference)
             }
         }
 
-        public mutating func removeReference(_ referenceID: UUID) {
-            removeReferences([referenceID])
-        }
+        public mutating func removeReference(_ referenceID: UUID) { removeReferences([referenceID]) }
+        public mutating func removeReferences(_ referenceIDs: Set<UUID>) { entries.removeAll { referenceIDs.contains($0.reference.id) } }
+        public func folders(in parentID: UUID?) -> [LibraryFolder] { allFolders.filter { $0.parentID == parentID } }
+        public func references(in folderID: UUID?) -> [MediaReference] { entries.lazy.filter { $0.folderID == folderID }.map(\.reference) }
+        public func folder(id: UUID) -> LibraryFolder? { allFolders.first { $0.id == id } }
 
-        public mutating func removeReferences(_ referenceIDs: Set<UUID>) {
-            entries.removeAll { referenceIDs.contains($0.reference.id) }
-        }
-
-        public func folders(in parentID: UUID?) -> [LibraryFolder] {
-            allFolders.filter { $0.parentID == parentID }
-        }
-
-        public func references(in folderID: UUID?) -> [MediaReference] {
-            entries.lazy.filter { $0.folderID == folderID }.map(\.reference)
-        }
-
-        public func folder(id: UUID) -> LibraryFolder? {
-            allFolders.first { $0.id == id }
-        }
-
-        mutating func importDirectory(
-            _ snapshot: ImportedDirectorySnapshot,
-            into parentID: UUID?
-        ) throws -> LibraryFolder {
-            if let existing = importedDirectories.first(where: {
-                $0.sourceIdentity == snapshot.sourceIdentity
-            }), let folder = folder(id: existing.rootFolderID) {
+        mutating func importDirectory(_ snapshot: ImportedDirectorySnapshot, into parentID: UUID?) throws -> LibraryFolder {
+            if let existing = importedDirectories.first(where: { $0.sourceIdentity == snapshot.sourceIdentity }),
+               let folder = folder(id: existing.rootFolderID) {
                 return folder
             }
-
             let rootFolder = try createFolder(named: snapshot.name, in: parentID)
-            var folderIDsByRelativePath: [String: UUID] = ["": rootFolder.id]
-
+            var folderIDsByPath: [String: UUID] = ["": rootFolder.id]
             for directory in snapshot.directories.sorted(by: {
-                if $0.pathComponents.count != $1.pathComponents.count {
-                    return $0.pathComponents.count < $1.pathComponents.count
-                }
-                return $0.relativePath.localizedCaseInsensitiveCompare($1.relativePath)
-                    == .orderedAscending
+                $0.pathComponents.count != $1.pathComponents.count
+                    ? $0.pathComponents.count < $1.pathComponents.count
+                    : $0.relativePath.localizedCaseInsensitiveCompare($1.relativePath) == .orderedAscending
             }) {
-                guard let parentFolderID = folderIDsByRelativePath[directory.parentRelativePath] else {
-                    throw LibraryError.folderNotFound
-                }
-                let folder = try createFolder(named: directory.name, in: parentFolderID)
-                folderIDsByRelativePath[directory.relativePath] = folder.id
+                guard let parentFolderID = folderIDsByPath[directory.parentRelativePath] else { throw LibraryError.folderNotFound }
+                folderIDsByPath[directory.relativePath] = try createFolder(named: directory.name, in: parentFolderID).id
             }
-
-            for file in snapshot.files.sorted(by: {
-                $0.relativePath.localizedCaseInsensitiveCompare($1.relativePath)
-                    == .orderedAscending
-            }) {
-                guard let folderID = folderIDsByRelativePath[file.parentRelativePath] else {
-                    throw LibraryError.folderNotFound
-                }
-                try add(
-                    MediaReference(
-                        name: file.name,
-                        locator: .file(
-                            bookmark: snapshot.bookmark,
-                            relativePath: file.relativePath
-                        ),
-                        sizeInBytes: file.sizeInBytes,
-                        modifiedAt: file.modifiedAt,
-                        fileExtension: file.fileExtension
-                    ),
-                    to: folderID
+            for file in snapshot.files.sorted(by: { $0.relativePath.localizedCaseInsensitiveCompare($1.relativePath) == .orderedAscending }) {
+                guard let folderID = folderIDsByPath[file.parentRelativePath] else { throw LibraryError.folderNotFound }
+                let ref = MediaReference(
+                    name: file.name, locator: .file(bookmark: snapshot.bookmark, relativePath: file.relativePath),
+                    sizeInBytes: file.sizeInBytes, modifiedAt: file.modifiedAt, fileExtension: file.fileExtension
                 )
+                try add(ref, to: folderID)
             }
-
-            importedDirectories.append(ImportedDirectory(
-                rootFolderID: rootFolder.id,
-                sourceIdentity: snapshot.sourceIdentity,
-                bookmark: snapshot.bookmark
-            ))
+            importedDirectories.append(ImportedDirectory(rootFolderID: rootFolder.id, sourceIdentity: snapshot.sourceIdentity, bookmark: snapshot.bookmark))
             return rootFolder
         }
 
         public func nextReference(after referenceID: UUID) -> MediaReference? {
-            guard let currentIndex = entries.firstIndex(where: { $0.reference.id == referenceID }) else {
-                return nil
-            }
-            let currentFolderID = entries[currentIndex].folderID
-            return entries.dropFirst(currentIndex + 1).first { $0.folderID == currentFolderID }?.reference
+            guard let index = entries.firstIndex(where: { $0.reference.id == referenceID }) else { return nil }
+            let folderID = entries[index].folderID
+            return entries.dropFirst(index + 1).first { $0.folderID == folderID }?.reference
         }
 
-        private func containsFolder(
-            named name: String,
-            in parentID: UUID?,
-            excluding excludedID: UUID? = nil
-        ) -> Bool {
-            allFolders.contains { folder in
-                folder.id != excludedID
-                    && folder.parentID == parentID
-                    && folder.name.localizedCaseInsensitiveCompare(name) == .orderedSame
-            }
+        private func requireFolder(_ folderID: UUID?) throws {
+            if let folderID, !allFolders.contains(where: { $0.id == folderID }) { throw LibraryError.folderNotFound }
+        }
+
+        private func containsFolder(named name: String, in parentID: UUID?, excluding excludedID: UUID? = nil) -> Bool {
+            allFolders.contains { $0.id != excludedID && $0.parentID == parentID && $0.name.localizedCaseInsensitiveCompare(name) == .orderedSame }
         }
     }
 }

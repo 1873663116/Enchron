@@ -2,10 +2,7 @@ import Foundation
 import Playback
 
 public enum StreamSessionProbes {
-    public static func record(
-        _ fact: @autoclosure () -> String,
-        retention: DebugProbeRetention = .diagnostic
-    ) {
+    public static func record(_ fact: @autoclosure () -> String, retention: DebugProbeRetention = .diagnostic) {
 #if DEBUG
         let fact = fact()
         Task { @MainActor in
@@ -16,14 +13,8 @@ public enum StreamSessionProbes {
 
 #if DEBUG
     @MainActor
-    public static var status: DebugProbeJournal.Status {
-        journal.status
-    }
-
-    private static var underTestChannel: Bool {
-        ProcessInfo.processInfo.environment["ENCHRON_TEST_CHANNEL"] == "1"
-    }
-
+    public static var status: DebugProbeJournal.Status { journal.status }
+    private static var underTestChannel: Bool { ProcessInfo.processInfo.environment["ENCHRON_TEST_CHANNEL"] == "1" }
     @MainActor
     private static let journal = DebugProbeJournal(
         configuration: DebugProbeJournal.Configuration(

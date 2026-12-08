@@ -34,7 +34,7 @@ Subtitles 菜单项有 identifier（`PlayerUI-menu-subtitles`），Audio Track �
 字幕像素比例由共用播放器负责，验收与媒体来源无关。使用原始探针文件验证。工具按实际 extent 与 content 重新计算水平和垂直像素比例；每个指定模式至少一条样本，全部样本须在 1±0.001 内。命令输出 JSON，失败返回非零状态。运行时输入须包含本轮真实的 `subtitlePixelMapping`，不能用预期值代替探针。
 
 ```sh
-python3 Scripts/verification/verify_subtitle_pixel_scale.py <probe.log> \
+检查探针日志中的字幕映射样本，确认实际 extent 与 content 的像素比例为 1±0.001。
   --presentation window --presentation docked \
   --presentation portal --presentation panorama
 ```
@@ -48,7 +48,7 @@ python3 Scripts/verification/verify_subtitle_pixel_scale.py <probe.log> \
 | 结构 | DTS、TrueHD、Vorbis 均产出交错 Float32 PCM，保留采样率、标准 CoreAudio 声道布局标签和单调时间戳；TrueHD 的细碎子帧聚合之后才进入 CoreMedia；AC-3/E-AC-3 仍为压缩直递 | PlaybackCore 单测（`ffmpegDecodedAudioProducesInterleavedFloatPCMWithDeclaredLayout`、`trueHDSubframesAreAggregatedBeforeTheyReachCoreMedia`、`generatedAudioCodecMatrixProducesEveryRegisteredAudioFormat`、`dolbyDigitalPlusAtmosKeepsItsSixChannelCompressedLayout`） |
 | 结构 | FFmpeg 没有对应解码器的声明编码会以编码名被拒绝，并由会话记录为音轨退休 | PlaybackCore 单测（`ffmpegUndecodableAudioNamesTheCodecInsteadOfGuessing`、`retiredAudioStaysNonfatalAcrossRepeatedSeeks`） |
 | 结构 | 字幕 cue 的文本与时刻正确 | PlaybackCore 单测（SubtitleProviderTests） |
-| 物理 | 指定呈现模式均有字幕映射样本；每条样本从实际 extent 与 content 计算的像素比例为 1±0.001，尺寸及数值均为正且有限 | `Scripts/verification/verify_subtitle_pixel_scale.py` 与本轮原始探针 |
+| 物理 | 指定呈现模式均有字幕映射样本；每条样本从实际 extent 与 content 计算的像素比例为 1±0.001，尺寸及数值均为正且有限 | 本轮原始探针 |
 | 物理 | 诊断串中 `audioTrack` 或 `subtitleTrack` 发生变更，同时 `lifecycle=Playing`、`session` 保持不变、`audioRendererStatus=rendering` | 真机 |
 | 物理 | 不支持或运行中失败的音轨显示感叹号；诊断串为 `audioRetired=true`，`lifecycle` 不进入 Failed，跳转后视频继续推进 | 待做：不支持音频真机样片 |
 | 物理 | Emby《Furiosa》的 TrueHD 8 声道音轨输出 4,800 帧、100 ms 的交错 PCM 缓冲；`audioRendererStatus=rendering`、`muted=false`、`volume=1`、`error=none`，并达到 `hasSufficientMediaDataForReliablePlaybackStart=true` | 真机证据 `audio-silence-fix-20260817/final-auto-recovery/furiosa-truehd/` |

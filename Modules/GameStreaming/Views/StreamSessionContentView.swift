@@ -4,29 +4,22 @@ import SwiftUI
 public struct StreamSessionContentView: View {
     @Environment(StreamingModel.self) private var model
     @Environment(\.scenePhase) private var scenePhase
-
     public init() {}
-
     private var showsWeakNetworkHint: Bool {
         guard let session = model.session else { return false }
 #if DEBUG
-        if let injected = model.debugConnectionQuality {
-            return session.state == .streaming && injected == 1
-        }
+        if let injected = model.debugConnectionQuality { return session.state == .streaming && injected == 1 }
 #endif
         return session.state == .streaming && session.diagnostics.connectionQuality == 1
     }
-
     private var interruptedFailure: StreamFailure? {
         guard let session = model.session, case .interrupted = session.state else { return nil }
         return session.failure
     }
-
     private var showsPerformanceOverlay: Bool {
         guard model.settings.showPerformanceOverlay, let session = model.session else { return false }
         return session.state == .streaming
     }
-
     /// The numbers the session already tracks: what was negotiated, how fast it
     /// arrives, and how far behind the network is. Nothing here is sampled
     /// separately, so the overlay costs no extra work.
@@ -37,25 +30,13 @@ public struct StreamSessionContentView: View {
         if let negotiated {
             lines.append("\(negotiated.width)×\(negotiated.height)@\(negotiated.frameRate)")
             lines.append("\(negotiated.codec.displayName) · \(negotiated.audioChannels) 声道")
-        } else {
-            lines.append("协商中")
-        }
+        } else { lines.append("协商中") }
         var stats: [String] = []
-        if let fps = diagnostics.presentedFramesPerSecond {
-            stats.append("\(fps) fps")
-        }
-        if let bitrate = diagnostics.measuredBitrateKbps {
-            stats.append("\(bitrate) kbps")
-        }
-        if let rtt = diagnostics.estimatedRttMs {
-            stats.append("RTT \(rtt) ms")
-        }
-        if diagnostics.networkDroppedFrames > 0 {
-            stats.append("丢帧 \(diagnostics.networkDroppedFrames)")
-        }
-        if !stats.isEmpty {
-            lines.append(stats.joined(separator: " · "))
-        }
+        if let fps = diagnostics.presentedFramesPerSecond { stats.append("\(fps) fps") }
+        if let bitrate = diagnostics.measuredBitrateKbps { stats.append("\(bitrate) kbps") }
+        if let rtt = diagnostics.estimatedRttMs { stats.append("RTT \(rtt) ms") }
+        if diagnostics.networkDroppedFrames > 0 { stats.append("丢帧 \(diagnostics.networkDroppedFrames)") }
+        if !stats.isEmpty { lines.append(stats.joined(separator: " · ")) }
         return VStack(alignment: .leading, spacing: DesignTokens.Spacing.xs) {
             ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
                 Text(verbatim: line)
@@ -70,16 +51,11 @@ public struct StreamSessionContentView: View {
         .allowsHitTesting(false)
         .accessibilityIdentifier("Stream-Session-stats")
     }
-
     public var body: some View {
         ZStack {
             StreamFocusedInputCapture(
                 onKey: { usage, down, flags in
-                    model.sendKey(
-                        hidUsage: UInt32(usage.rawValue),
-                        down: down,
-                        modifierFlags: UInt32(flags.rawValue)
-                    )
+                    model.sendKey(hidUsage: UInt32(usage.rawValue), down: down, modifierFlags: UInt32(flags.rawValue))
                 }
             )
         }
@@ -92,9 +68,7 @@ public struct StreamSessionContentView: View {
                 .allowsHitTesting(false)
         }
         .overlay(alignment: .topLeading) {
-            if showsPerformanceOverlay, let session = model.session {
-                performanceOverlay(session)
-            }
+            if showsPerformanceOverlay, let session = model.session { performanceOverlay(session) }
         }
         .overlay(alignment: .top) {
             if showsWeakNetworkHint {
@@ -118,9 +92,7 @@ public struct StreamSessionContentView: View {
                     if failure.recovery == .reconnect || failure.recovery == .retry {
                         Button {
                             Task { try? await model.reconnect() }
-                        } label: {
-                            Text(verbatim: "重新连接")
-                        }
+                        } label: { Text(verbatim: "重新连接") }
                         .buttonStyle(.borderedProminent)
                     }
                 }
@@ -131,22 +103,10 @@ public struct StreamSessionContentView: View {
             }
         }
         .onChange(of: scenePhase) { _, phase in
-            StreamSessionProbes.record(
-                "window scene phase=\(String(describing: phase))"
-                    + " session=\(model.session?.id.rawValue ?? "none")",
-                retention: .evidence
-            )
-            if phase != .active {
-                model.releaseInputs(cause: "background")
-            }
+            StreamSessionProbes.record("window scene phase=\(String(describing: phase))" + " session=\(model.session?.id.rawValue ?? "none")", retention: .evidence)
+            if phase != .active { model.releaseInputs(cause: "background") }
         }
-        .onDisappear {
-            StreamSessionProbes.record(
-                "stream content disappeared session=\(model.session?.id.rawValue ?? "none")",
-                retention: .evidence
-            )
-            model.releaseInputs(cause: "disconnect")
-        }
+        .onDisappear { StreamSessionProbes.record("stream content disappeared session=\(model.session?.id.rawValue ?? "none")", retention: .evidence); model.releaseInputs(cause: "disconnect") }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("Stream-Session-content")
     }

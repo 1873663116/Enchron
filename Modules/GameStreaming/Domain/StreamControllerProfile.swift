@@ -10,11 +10,7 @@ public enum StreamControllerKind: UInt8, Sendable, Equatable {
 
 public struct StreamControllerCapabilities: OptionSet, Sendable, Equatable {
     public let rawValue: UInt16
-
-    public init(rawValue: UInt16) {
-        self.rawValue = rawValue
-    }
-
+    public init(rawValue: UInt16) { self.rawValue = rawValue }
     public static let analogTriggers = StreamControllerCapabilities(rawValue: 0x01)
     public static let rumble = StreamControllerCapabilities(rawValue: 0x02)
     public static let triggerRumble = StreamControllerCapabilities(rawValue: 0x04)
@@ -31,19 +27,8 @@ public struct StreamControllerArrival: Sendable, Equatable {
     public var kind: StreamControllerKind
     public var supportedButtons: Int32
     public var capabilities: StreamControllerCapabilities
-
-    public init(
-        controllerNumber: UInt8,
-        activeGamepadMask: UInt16,
-        kind: StreamControllerKind,
-        supportedButtons: Int32,
-        capabilities: StreamControllerCapabilities
-    ) {
-        self.controllerNumber = controllerNumber
-        self.activeGamepadMask = activeGamepadMask
-        self.kind = kind
-        self.supportedButtons = supportedButtons
-        self.capabilities = capabilities
+    public init(controllerNumber: UInt8, activeGamepadMask: UInt16, kind: StreamControllerKind, supportedButtons: Int32, capabilities: StreamControllerCapabilities) {
+        self.controllerNumber = controllerNumber; self.activeGamepadMask = activeGamepadMask; self.kind = kind; self.supportedButtons = supportedButtons; self.capabilities = capabilities
     }
 }
 

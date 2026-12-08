@@ -35,11 +35,10 @@ INSTRUCTION_ROOTS = (
     ".cursor/rules",
     ".github",
     "Config",
-    "Regression",
     "Scripts",
 )
 
-HISTORY_ROOTS = ("docs/archive",)
+HISTORY_ROOTS = ("docs/archive", "Regression", "Config/regression")
 
 DIGEST_BOUND_EVIDENCE_ROOTS = ("Regression/reviews",)
 

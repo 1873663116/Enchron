@@ -36,10 +36,11 @@ nonisolated public final class MediaSourcePreparationResources: @unchecked Senda
     public func cancel() {
         let retiring = lock.withLock {
             isCancelled = true
-            let retiring = (handles, servers)
-            handles = []
-            servers = []
-            return retiring
+            defer {
+                handles = []
+                servers = []
+            }
+            return (handles, servers)
         }
         retiring.0.forEach { $0.release() }
         retiring.1.forEach { $0.stop() }

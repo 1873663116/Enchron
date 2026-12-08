@@ -1,56 +1,29 @@
+import CryptoKit
 import Foundation
 import PlaybackFFmpegBridge
 import Testing
-import CryptoKit
 @testable import PlaybackCore
 
-private let tailMoovFixture = URL(fileURLWithPath: #filePath)
-    .deletingLastPathComponent()
-    .deletingLastPathComponent()
-    .deletingLastPathComponent()
-    .deletingLastPathComponent()
-    .deletingLastPathComponent()
-    .deletingLastPathComponent()
-    .appendingPathComponent(
-        "TestMedia/Samples/Spatial/MVHEVC-Apple-Official/" +
-            "spatial_lighthouse_flowers_waves_short.mov"
-    )
-
-private let resilienceFixture = URL(fileURLWithPath: #filePath)
-    .deletingLastPathComponent()
-    .deletingLastPathComponent()
-    .deletingLastPathComponent()
-    .deletingLastPathComponent()
-    .deletingLastPathComponent()
-    .deletingLastPathComponent()
+private let fixturesRoot = URL(fileURLWithPath: #filePath)
+    .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+    .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+private let tailMoovFixture = fixturesRoot
+    .appendingPathComponent("TestMedia/Samples/Spatial/MVHEVC-Apple-Official/spatial_lighthouse_flowers_waves_short.mov")
+private let resilienceFixture = fixturesRoot
     .appendingPathComponent("TestMedia/TestVectors/Enchron/PlaybackBehavior/av1-flac-avsync-10s.mkv")
-
-private let movFamilyLoopbackFixture = URL(fileURLWithPath: #filePath)
-    .deletingLastPathComponent()
-    .deletingLastPathComponent()
-    .deletingLastPathComponent()
-    .deletingLastPathComponent()
-    .deletingLastPathComponent()
-    .deletingLastPathComponent()
-    .appendingPathComponent(
-        "TestMedia/TestVectors/Enchron/PlaybackBehavior/sdr-bframe-video-only-15s.mp4"
-    )
+private let movFamilyLoopbackFixture = fixturesRoot
+    .appendingPathComponent("TestMedia/TestVectors/Enchron/PlaybackBehavior/sdr-bframe-video-only-15s.mp4")
 
 @_silgen_name("av_log_set_level")
 private func setFFmpegLogLevel(_ level: Int32)
 
 private func reportedError(_ buffer: [CChar]) -> String {
-    String(
-        decoding: buffer.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) },
-        as: UTF8.self
-    )
+    String(decoding: buffer.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self)
 }
 
-private func waitUntil(
-    timeout: TimeInterval,
-    pollInterval: TimeInterval = 0.01,
-    _ predicate: () -> Bool
-) -> Bool {
+private func errorBuffer() -> [CChar] { [CChar](repeating: 0, count: 512) }
+
+private func waitUntil(timeout: TimeInterval, pollInterval: TimeInterval = 0.01, _ predicate: () -> Bool) -> Bool {
     let deadline = Date().addingTimeInterval(timeout)
     while Date() < deadline {
         if predicate() { return true }
@@ -59,13 +32,46 @@ private func waitUntil(
     return predicate()
 }
 
-private func defaultDemuxBufferConfiguration(
-    isRemote: Bool
-) -> PBFFmpegDemuxBufferConfiguration {
-    PBFFmpegDemuxBufferConfigurationMake(
-        isRemote ? PBFFmpegDemuxBufferModeAutomatic : PBFFmpegDemuxBufferModeNone,
-        0
+private func defaultDemuxBufferConfiguration(isRemote: Bool) -> PBFFmpegDemuxBufferConfiguration {
+    PBFFmpegDemuxBufferConfigurationMake(isRemote ? PBFFmpegDemuxBufferModeAutomatic : PBFFmpegDemuxBufferModeNone, 0)
+}
+
+private func makeDemuxSource(
+    path: String,
+    isRemote: Bool,
+    configuration: PBFFmpegDemuxBufferConfiguration,
+    monitor: OpaquePointer? = nil
+) throws -> OpaquePointer {
+    var error = errorBuffer()
+    let source = path.withCString {
+        PBFFmpegDemuxSourceCreate($0, isRemote, configuration, monitor, &error, error.count)
+    }
+    return try #require(source, Comment(rawValue: reportedError(error)))
+}
+
+private func openVideoReader(on source: OpaquePointer) throws -> OpaquePointer {
+    var error = errorBuffer()
+    let reader = try #require(PBFFmpegReaderAllocate())
+    try #require(
+        PBFFmpegReaderOpenWithDemuxSource(reader, source, PBFFmpegModeCompressed, &error, error.count),
+        Comment(rawValue: reportedError(error))
     )
+    return reader
+}
+
+private func drainSamples(
+    _ reader: OpaquePointer,
+    _ error: inout [CChar],
+    keep: (CMSampleBuffer) -> Void = { _ in }
+) -> PBFFmpegReadResult {
+    var result = PBFFmpegReadResultSample
+    for _ in 0..<1_000 {
+        var sample: Unmanaged<CMSampleBuffer>?
+        result = PBFFmpegReaderCopyNextSample(reader, &sample, &error, error.count)
+        if result != PBFFmpegReadResultSample { return result }
+        if let buffer = sample?.takeRetainedValue() { keep(buffer) }
+    }
+    return result
 }
 
 private struct DemuxPrefetchObservation {
@@ -86,28 +92,10 @@ private func observeDemuxPrefetch(
     configuration: PBFFmpegDemuxBufferConfiguration,
     reachesStoppingCondition: (OpaquePointer) -> Bool
 ) throws -> DemuxPrefetchObservation {
-    var error = [CChar](repeating: 0, count: 512)
-    let source = path.withCString {
-        PBFFmpegDemuxSourceCreate(
-            $0,
-            isRemote,
-            configuration,
-            nil,
-            &error,
-            error.count
-        )
-    }
-    let openedSource = try #require(source, Comment(rawValue: reportedError(error)))
+    let openedSource = try makeDemuxSource(path: path, isRemote: isRemote, configuration: configuration)
     defer { PBFFmpegDemuxSourceDestroy(openedSource) }
-    let reader = try #require(PBFFmpegReaderAllocate())
+    let reader = try openVideoReader(on: openedSource)
     defer { PBFFmpegReaderDestroy(reader) }
-    try #require(PBFFmpegReaderOpenWithDemuxSource(
-        reader,
-        openedSource,
-        PBFFmpegModeCompressed,
-        &error,
-        error.count
-    ), Comment(rawValue: reportedError(error)))
     #expect(waitUntil(timeout: 3) { reachesStoppingCondition(openedSource) })
     let readFrameCount = PBFFmpegDemuxSourceGetReadFrameCount(openedSource)
     Thread.sleep(forTimeInterval: 0.15)
@@ -125,26 +113,17 @@ private func observeDemuxPrefetch(
 }
 
 @Test func demuxBufferDefaultsMatchMpvDesktopDefaults() {
-    let none = PBFFmpegDemuxBufferConfigurationMake(
-        PBFFmpegDemuxBufferModeNone,
-        0
-    )
+    let none = PBFFmpegDemuxBufferConfigurationMake(PBFFmpegDemuxBufferModeNone, 0)
     #expect(none.forwardByteLimit == 150 * 1_024 * 1_024)
     #expect(none.backwardByteLimit == 50 * 1_024 * 1_024)
     #expect(none.targetDurationSeconds == 1)
 
-    let automatic = PBFFmpegDemuxBufferConfigurationMake(
-        PBFFmpegDemuxBufferModeAutomatic,
-        0
-    )
+    let automatic = PBFFmpegDemuxBufferConfigurationMake(PBFFmpegDemuxBufferModeAutomatic, 0)
     #expect(automatic.forwardByteLimit == 150 * 1_024 * 1_024)
     #expect(automatic.backwardByteLimit == 50 * 1_024 * 1_024)
     #expect(automatic.targetDurationSeconds == 1_000 * 60 * 60)
 
-    let explicit = PBFFmpegDemuxBufferConfigurationMake(
-        PBFFmpegDemuxBufferModeBytes,
-        32 * 1_024 * 1_024
-    )
+    let explicit = PBFFmpegDemuxBufferConfigurationMake(PBFFmpegDemuxBufferModeBytes, 32 * 1_024 * 1_024)
     #expect(explicit.forwardByteLimit == 32 * 1_024 * 1_024)
     #expect(explicit.backwardByteLimit == 50 * 1_024 * 1_024)
     #expect(explicit.targetDurationSeconds == 1_000 * 60 * 60)
@@ -153,10 +132,7 @@ private func observeDemuxPrefetch(
 @Suite(.serialized)
 struct DemuxNetworkResilienceTests {
     @Test func localNoneStopsTheReadThreadAtTheDurationTarget() throws {
-        let configuration = PBFFmpegDemuxBufferConfigurationMake(
-            PBFFmpegDemuxBufferModeNone,
-            0
-        )
+        let configuration = PBFFmpegDemuxBufferConfigurationMake(PBFFmpegDemuxBufferModeNone, 0)
         let observation = try observeDemuxPrefetch(
             path: resilienceFixture.path,
             isRemote: false,
@@ -181,155 +157,73 @@ struct DemuxNetworkResilienceTests {
         #expect(observation.readFrameCountAfterSettling == observation.readFrameCount)
     }
 
-    @Test func aStreamNothingReadsCannotStopTheReadThread() throws {
+    @Test(arguments: [false, true])
+    func aStreamNobodyDrainsCannotStopTheReadThread(subscribesSubtitles: Bool) throws {
         let fixture = try bitmapSubtitleResilienceFixtureURL()
         let forwardLimitSmallerThanOneSubtitlePacket: Int64 = 2 * 1_024
-        var error = [CChar](repeating: 0, count: 512)
-        let source = fixture.path.withCString {
-            PBFFmpegDemuxSourceCreate(
-                $0,
-                false,
-                PBFFmpegDemuxBufferConfigurationMake(
-                    PBFFmpegDemuxBufferModeBytes,
-                    forwardLimitSmallerThanOneSubtitlePacket
-                ),
-                nil,
-                &error,
-                error.count
+        let openedSource = try makeDemuxSource(
+            path: fixture.path,
+            isRemote: false,
+            configuration: PBFFmpegDemuxBufferConfigurationMake(
+                PBFFmpegDemuxBufferModeBytes,
+                forwardLimitSmallerThanOneSubtitlePacket
+            )
+        )
+        defer { PBFFmpegDemuxSourceDestroy(openedSource) }
+        var subtitles: OpaquePointer?
+        if subscribesSubtitles {
+            var error = errorBuffer()
+            subtitles = try #require(
+                PBSubtitleFrameRendererCreateWithDemuxSource(openedSource, 1, 0, &error, error.count),
+                Comment(rawValue: reportedError(error))
             )
         }
-        let openedSource = try #require(source, Comment(rawValue: reportedError(error)))
-        defer { PBFFmpegDemuxSourceDestroy(openedSource) }
-        let reader = try #require(PBFFmpegReaderAllocate())
+        defer { if let subtitles { PBSubtitleFrameRendererDestroy(subtitles) } }
+        let reader = try openVideoReader(on: openedSource)
         defer { PBFFmpegReaderDestroy(reader) }
-        try #require(PBFFmpegReaderOpenWithDemuxSource(
-            reader,
-            openedSource,
-            PBFFmpegModeCompressed,
-            &error,
-            error.count
-        ), Comment(rawValue: reportedError(error)))
 
+        var error = errorBuffer()
         var samples = 0
         var reachedEnd = false
         let deadline = ContinuousClock.now + .seconds(10)
         while ContinuousClock.now < deadline {
             var sample: Unmanaged<CMSampleBuffer>?
-            let result = PBFFmpegReaderCopyNextSample(
-                reader,
-                &sample,
-                &error,
-                error.count
-            )
+            let result = PBFFmpegReaderCopyNextSample(reader, &sample, &error, error.count)
             if result == PBFFmpegReadResultEnd {
                 reachedEnd = true
                 break
             }
-            try #require(
-                result == PBFFmpegReadResultSample,
-                Comment(rawValue: reportedError(error))
-            )
+            try #require(result == PBFFmpegReadResultSample, Comment(rawValue: reportedError(error)))
             sample?.release()
             samples += 1
         }
 
         #expect(reachedEnd, "the reader stopped after \(samples) samples")
         #expect(PBFFmpegDemuxSourceGetForwardBufferedByteCount(openedSource) <= forwardLimitSmallerThanOneSubtitlePacket)
-        #expect(
-            PBFFmpegDemuxSourceGetRetainedByteCount(openedSource)
-                <= PBFFmpegDemuxSourceGetBackwardBufferByteLimit(openedSource)
-        )
-    }
-
-    @Test func aSubscribedSubtitleNobodyDrainsCannotStopTheReadThread() throws {
-        let fixture = try bitmapSubtitleResilienceFixtureURL()
-        let forwardLimitSmallerThanOneSubtitlePacket: Int64 = 2 * 1_024
-        var error = [CChar](repeating: 0, count: 512)
-        let source = fixture.path.withCString {
-            PBFFmpegDemuxSourceCreate(
-                $0,
-                false,
-                PBFFmpegDemuxBufferConfigurationMake(
-                    PBFFmpegDemuxBufferModeBytes,
-                    forwardLimitSmallerThanOneSubtitlePacket
-                ),
-                nil,
-                &error,
-                error.count
+        if subscribesSubtitles {
+            #expect(
+                PBFFmpegDemuxSourceGetAuxiliaryBufferedByteCount(openedSource) > forwardLimitSmallerThanOneSubtitlePacket,
+                "the undrained subtitle packets are not in the auxiliary pool, so they were counted somewhere that can park the reader"
+            )
+        } else {
+            #expect(
+                PBFFmpegDemuxSourceGetRetainedByteCount(openedSource)
+                    <= PBFFmpegDemuxSourceGetBackwardBufferByteLimit(openedSource)
             )
         }
-        let openedSource = try #require(source, Comment(rawValue: reportedError(error)))
-        defer { PBFFmpegDemuxSourceDestroy(openedSource) }
-        let bitmapSubtitleStreamIndex: Int32 = 1
-        let subtitles = try #require(
-            PBSubtitleFrameRendererCreateWithDemuxSource(
-                openedSource,
-                bitmapSubtitleStreamIndex,
-                0,
-                &error,
-                error.count
-            ),
-            Comment(rawValue: reportedError(error))
-        )
-        defer { PBSubtitleFrameRendererDestroy(subtitles) }
-        let reader = try #require(PBFFmpegReaderAllocate())
-        defer { PBFFmpegReaderDestroy(reader) }
-        try #require(PBFFmpegReaderOpenWithDemuxSource(
-            reader,
-            openedSource,
-            PBFFmpegModeCompressed,
-            &error,
-            error.count
-        ), Comment(rawValue: reportedError(error)))
-
-        var samples = 0
-        var reachedEnd = false
-        let deadline = ContinuousClock.now + .seconds(10)
-        while ContinuousClock.now < deadline {
-            var sample: Unmanaged<CMSampleBuffer>?
-            let result = PBFFmpegReaderCopyNextSample(
-                reader,
-                &sample,
-                &error,
-                error.count
-            )
-            if result == PBFFmpegReadResultEnd {
-                reachedEnd = true
-                break
-            }
-            try #require(
-                result == PBFFmpegReadResultSample,
-                Comment(rawValue: reportedError(error))
-            )
-            sample?.release()
-            samples += 1
-        }
-
-        #expect(reachedEnd, "the reader stopped after \(samples) samples")
-        #expect(PBFFmpegDemuxSourceGetForwardBufferedByteCount(openedSource) <= forwardLimitSmallerThanOneSubtitlePacket)
-        #expect(
-            PBFFmpegDemuxSourceGetAuxiliaryBufferedByteCount(openedSource) > forwardLimitSmallerThanOneSubtitlePacket,
-            "the undrained subtitle packets are not in the auxiliary pool, so they were counted somewhere that can park the reader"
-        )
     }
 
     @Test func automaticStopsTheReadThreadAtItsForwardByteLimit() throws {
-        let server = try RecordingRangeServer(
-            serving: try Data(contentsOf: resilienceFixture)
-        )
+        let server = try RecordingRangeServer(serving: try Data(contentsOf: resilienceFixture))
         defer { server.stop() }
-        var configuration = PBFFmpegDemuxBufferConfigurationMake(
-            PBFFmpegDemuxBufferModeAutomatic,
-            0
-        )
+        var configuration = PBFFmpegDemuxBufferConfigurationMake(PBFFmpegDemuxBufferModeAutomatic, 0)
         configuration.forwardByteLimit = 128 * 1_024
         let observation = try observeDemuxPrefetch(
             path: server.url.absoluteString,
             isRemote: true,
             configuration: configuration
         ) {
-            PBFFmpegDemuxSourceGetForwardBufferedByteCount($0) >=
-                configuration.forwardByteLimit
+            PBFFmpegDemuxSourceGetForwardBufferedByteCount($0) >= configuration.forwardByteLimit
         }
 
         #expect(observation.mode == PBFFmpegDemuxBufferModeAutomatic)
@@ -340,15 +234,10 @@ struct DemuxNetworkResilienceTests {
     }
 
     @Test func explicitBytesStopsBeforeTheAutomaticByteLimit() throws {
-        let server = try RecordingRangeServer(
-            serving: try Data(contentsOf: resilienceFixture)
-        )
+        let server = try RecordingRangeServer(serving: try Data(contentsOf: resilienceFixture))
         defer { server.stop() }
         let explicitLimit: Int64 = 64 * 1_024
-        let configuration = PBFFmpegDemuxBufferConfigurationMake(
-            PBFFmpegDemuxBufferModeBytes,
-            explicitLimit
-        )
+        let configuration = PBFFmpegDemuxBufferConfigurationMake(PBFFmpegDemuxBufferModeBytes, explicitLimit)
         let observation = try observeDemuxPrefetch(
             path: server.url.absoluteString,
             isRemote: true,
@@ -375,27 +264,17 @@ struct DemuxNetworkResilienceTests {
         defer { server.stop() }
         let monitor = try #require(PBFFmpegSourceReadMonitorCreate())
         defer { PBFFmpegSourceReadMonitorDestroy(monitor) }
-        var error = [CChar](repeating: 0, count: 512)
         var bufferConfiguration = defaultDemuxBufferConfiguration(isRemote: true)
         bufferConfiguration.forwardByteLimit = 128 * 1_024
-        let source = server.url.absoluteString.withCString {
-            PBFFmpegDemuxSourceCreate(
-                $0, true, bufferConfiguration,
-                monitor, &error, error.count
-            )
-        }
-        let openedSource = try #require(source, Comment(rawValue: reportedError(error)))
+        let openedSource = try makeDemuxSource(
+            path: server.url.absoluteString,
+            isRemote: true,
+            configuration: bufferConfiguration,
+            monitor: monitor
+        )
         defer { PBFFmpegDemuxSourceDestroy(openedSource) }
-
-        let reader = try #require(PBFFmpegReaderAllocate())
+        let reader = try openVideoReader(on: openedSource)
         defer { PBFFmpegReaderDestroy(reader) }
-        try #require(PBFFmpegReaderOpenWithDemuxSource(
-            reader,
-            openedSource,
-            PBFFmpegModeCompressed,
-            &error,
-            error.count
-        ))
         let bytesAfterOpen = PBFFmpegSourceReadMonitorGetTotalBytesRead(monitor)
 
         #expect(
@@ -406,8 +285,7 @@ struct DemuxNetworkResilienceTests {
         )
         #expect(
             waitUntil(timeout: 3) {
-                PBFFmpegDemuxSourceGetForwardBufferedByteCount(openedSource) >=
-                    bufferConfiguration.forwardByteLimit
+                PBFFmpegDemuxSourceGetForwardBufferedByteCount(openedSource) >= bufferConfiguration.forwardByteLimit
             }
         )
         let bytesAfterPrefetch = PBFFmpegSourceReadMonitorGetTotalBytesRead(monitor)
@@ -428,42 +306,20 @@ struct DemuxNetworkResilienceTests {
             responseChunkDelay: 0.002
         )
         defer { server.stop() }
-        var error = [CChar](repeating: 0, count: 512)
-        let source = server.url.absoluteString.withCString {
-            PBFFmpegDemuxSourceCreate(
-                $0, true, defaultDemuxBufferConfiguration(isRemote: true),
-                nil, &error, error.count
-            )
-        }
-        let openedSource = try #require(source, Comment(rawValue: reportedError(error)))
+        let openedSource = try makeDemuxSource(
+            path: server.url.absoluteString,
+            isRemote: true,
+            configuration: defaultDemuxBufferConfiguration(isRemote: true)
+        )
         defer { PBFFmpegDemuxSourceDestroy(openedSource) }
-        let reader = try #require(PBFFmpegReaderAllocate())
+        let reader = try openVideoReader(on: openedSource)
         defer { PBFFmpegReaderDestroy(reader) }
-        try #require(PBFFmpegReaderOpenWithDemuxSource(
-            reader,
-            openedSource,
-            PBFFmpegModeCompressed,
-            &error,
-            error.count
-        ))
 
         server.disconnectOnce(afterSendingAdditionalBytes: 64 * 1_024)
         var lastPresentationSeconds = 0.0
-        var terminalResult = PBFFmpegReadResultError
-        for _ in 0..<1_000 {
-            var sample: Unmanaged<CMSampleBuffer>?
-            terminalResult = PBFFmpegReaderCopyNextSample(
-                reader,
-                &sample,
-                &error,
-                error.count
-            )
-            if terminalResult != PBFFmpegReadResultSample { break }
-            let buffer = try #require(sample?.takeRetainedValue())
-            lastPresentationSeconds = max(
-                lastPresentationSeconds,
-                CMSampleBufferGetPresentationTimeStamp(buffer).seconds
-            )
+        var error = errorBuffer()
+        let terminalResult = drainSamples(reader, &error) { buffer in
+            lastPresentationSeconds = max(lastPresentationSeconds, CMSampleBufferGetPresentationTimeStamp(buffer).seconds)
         }
 
         #expect(server.disconnections == 1)
@@ -483,24 +339,15 @@ struct DemuxNetworkResilienceTests {
             responseChunkDelay: 0.02
         )
         defer { server.stop() }
-        var error = [CChar](repeating: 0, count: 512)
-        let source = server.url.absoluteString.withCString {
-            PBFFmpegDemuxSourceCreate(
-                $0, true, defaultDemuxBufferConfiguration(isRemote: true),
-                nil, &error, error.count
-            )
-        }
-        let openedSource = try #require(source, Comment(rawValue: reportedError(error)))
-        let reader = try #require(PBFFmpegReaderAllocate())
-        try #require(PBFFmpegReaderOpenWithDemuxSource(
-            reader,
-            openedSource,
-            PBFFmpegModeCompressed,
-            &error,
-            error.count
-        ))
+        let openedSource = try makeDemuxSource(
+            path: server.url.absoluteString,
+            isRemote: true,
+            configuration: defaultDemuxBufferConfiguration(isRemote: true)
+        )
+        let reader = try openVideoReader(on: openedSource)
 
         server.disconnectOnce(afterSendingAdditionalBytes: 64 * 1_024)
+        var error = errorBuffer()
         var reconnected = false
         for _ in 0..<1_000 where !reconnected {
             var sample: Unmanaged<CMSampleBuffer>?
@@ -534,10 +381,7 @@ struct DemuxNetworkResilienceTests {
         let destroyedPromptly = destroyed.wait(timeout: .now() + .seconds(3)) == .success
         server.resumeResponses()
         if !destroyedPromptly { destroyed.wait() }
-        #expect(
-            destroyedPromptly,
-            "destroying the reconnected source waited on its read thread after the interrupt"
-        )
+        #expect(destroyedPromptly, "destroying the reconnected source waited on its read thread after the interrupt")
     }
 
     @Test func sharedDemuxReportsErrorOnlyAfterFiniteReconnectAttemptsAreExhausted() throws {
@@ -548,38 +392,18 @@ struct DemuxNetworkResilienceTests {
             responseChunkDelay: 0.002
         )
         defer { server.stop() }
-        var error = [CChar](repeating: 0, count: 512)
-        let source = server.url.absoluteString.withCString {
-            PBFFmpegDemuxSourceCreate(
-                $0, true, defaultDemuxBufferConfiguration(isRemote: true),
-                nil, &error, error.count
-            )
-        }
-        let openedSource = try #require(source, Comment(rawValue: reportedError(error)))
+        let openedSource = try makeDemuxSource(
+            path: server.url.absoluteString,
+            isRemote: true,
+            configuration: defaultDemuxBufferConfiguration(isRemote: true)
+        )
         defer { PBFFmpegDemuxSourceDestroy(openedSource) }
-        let reader = try #require(PBFFmpegReaderAllocate())
+        let reader = try openVideoReader(on: openedSource)
         defer { PBFFmpegReaderDestroy(reader) }
-        try #require(PBFFmpegReaderOpenWithDemuxSource(
-            reader,
-            openedSource,
-            PBFFmpegModeCompressed,
-            &error,
-            error.count
-        ))
 
         server.rejectResponsesAndDisconnect()
-        var terminalResult = PBFFmpegReadResultSample
-        for _ in 0..<1_000 {
-            var sample: Unmanaged<CMSampleBuffer>?
-            terminalResult = PBFFmpegReaderCopyNextSample(
-                reader,
-                &sample,
-                &error,
-                error.count
-            )
-            if terminalResult != PBFFmpegReadResultSample { break }
-            _ = sample?.takeRetainedValue()
-        }
+        var error = errorBuffer()
+        let terminalResult = drainSamples(reader, &error)
         let connectionsAtFailure = server.connections
         Thread.sleep(forTimeInterval: 0.5)
 
@@ -598,38 +422,18 @@ struct DemuxNetworkResilienceTests {
             responseChunkDelay: 0.002
         )
         defer { server.stop() }
-        var error = [CChar](repeating: 0, count: 512)
-        let source = server.url.absoluteString.withCString {
-            PBFFmpegDemuxSourceCreate(
-                $0, false, defaultDemuxBufferConfiguration(isRemote: false),
-                nil, &error, error.count
-            )
-        }
-        let openedSource = try #require(source, Comment(rawValue: reportedError(error)))
+        let openedSource = try makeDemuxSource(
+            path: server.url.absoluteString,
+            isRemote: false,
+            configuration: defaultDemuxBufferConfiguration(isRemote: false)
+        )
         defer { PBFFmpegDemuxSourceDestroy(openedSource) }
-        let reader = try #require(PBFFmpegReaderAllocate())
+        let reader = try openVideoReader(on: openedSource)
         defer { PBFFmpegReaderDestroy(reader) }
-        try #require(PBFFmpegReaderOpenWithDemuxSource(
-            reader,
-            openedSource,
-            PBFFmpegModeCompressed,
-            &error,
-            error.count
-        ))
 
         server.rejectResponsesAndDisconnect()
-        var terminalResult = PBFFmpegReadResultSample
-        for _ in 0..<1_000 {
-            var sample: Unmanaged<CMSampleBuffer>?
-            terminalResult = PBFFmpegReaderCopyNextSample(
-                reader,
-                &sample,
-                &error,
-                error.count
-            )
-            if terminalResult != PBFFmpegReadResultSample { break }
-            _ = sample?.takeRetainedValue()
-        }
+        var error = errorBuffer()
+        let terminalResult = drainSamples(reader, &error)
 
         #expect(terminalResult == PBFFmpegReadResultError)
         #expect(PBFFmpegDemuxSourceGetReconnectAttemptCount(openedSource) == 0)
@@ -641,7 +445,7 @@ struct DemuxNetworkResilienceTests {
     let server = try RecordingRangeServer(serving: try Data(contentsOf: tailMoovFixture))
     defer { server.stop() }
 
-    var error = [CChar](repeating: 0, count: 512)
+    var error = errorBuffer()
     let reader = server.url.absoluteString.withCString { path in
         PBFFmpegReaderCreate(path, PBFFmpegModeCompressed, 0, &error, error.count)
     }
@@ -649,8 +453,7 @@ struct DemuxNetworkResilienceTests {
     PBFFmpegReaderDestroy(activeReader)
 
     #expect(
-        server.ranges.isEmpty == false &&
-            server.ranges.allSatisfy { $0.hasSuffix("-") },
+        server.ranges.isEmpty == false && server.ranges.allSatisfy { $0.hasSuffix("-") },
         Comment(rawValue: "FFmpeg did not retain its default open-ended ranges: \(server.ranges)")
     )
 }
@@ -661,44 +464,30 @@ struct DemuxNetworkResilienceTests {
     let server = try RecordingRangeServer(serving: payload, reusingConnections: true)
     defer { server.stop() }
 
-    var error = [CChar](repeating: 0, count: 512)
     let monitor = try #require(PBFFmpegSourceReadMonitorCreate())
     defer { PBFFmpegSourceReadMonitorDestroy(monitor) }
-    let source = server.url.absoluteString.withCString { path in
-        PBFFmpegDemuxSourceCreate(
-            path, true, defaultDemuxBufferConfiguration(isRemote: true),
-            monitor, &error, error.count
-        )
-    }
-    let openedSource = try #require(source, Comment(rawValue: reportedError(error)))
+    let openedSource = try makeDemuxSource(
+        path: server.url.absoluteString,
+        isRemote: true,
+        configuration: defaultDemuxBufferConfiguration(isRemote: true),
+        monitor: monitor
+    )
     defer { PBFFmpegDemuxSourceDestroy(openedSource) }
 
-    let videoReader = try #require(PBFFmpegReaderAllocate())
+    let videoReader = try openVideoReader(on: openedSource)
     defer { PBFFmpegReaderDestroy(videoReader) }
-    try #require(
-        PBFFmpegReaderOpenWithDemuxSource(
-            videoReader, openedSource, PBFFmpegModeCompressed, &error, error.count
-        ),
-        Comment(rawValue: reportedError(error))
-    )
+    var error = errorBuffer()
     let audioReader = try #require(PBFFmpegAudioReaderAllocate())
     defer { PBFFmpegAudioReaderDestroy(audioReader) }
     try #require(
-        PBFFmpegAudioReaderOpenWithDemuxSource(
-            audioReader,
-            openedSource,
-            -1,
-            0,
-            &error,
-            error.count
-        ),
+        PBFFmpegAudioReaderOpenWithDemuxSource(audioReader, openedSource, -1, 0, &error, error.count),
         Comment(rawValue: reportedError(error))
     )
 
     let outcome = DrainOutcome()
     let finished = DispatchSemaphore(value: 0)
     DispatchQueue.global().async {
-        var scratch = [CChar](repeating: 0, count: 512)
+        var scratch = errorBuffer()
         var videoSeconds = 0.0
         var audioSeconds = 0.0
         var videoEnded = false
@@ -706,10 +495,11 @@ struct DemuxNetworkResilienceTests {
         while !videoEnded || !audioEnded {
             var sample: Unmanaged<CMSampleBuffer>?
             if !videoEnded && (audioEnded || videoSeconds <= audioSeconds) {
-                let result = PBFFmpegReaderCopyNextSample(
-                    videoReader, &sample, &scratch, scratch.count
-                )
-                if result == PBFFmpegReadResultEnd { videoEnded = true; continue }
+                let result = PBFFmpegReaderCopyNextSample(videoReader, &sample, &scratch, scratch.count)
+                if result == PBFFmpegReadResultEnd {
+                    videoEnded = true
+                    continue
+                }
                 guard result == PBFFmpegReadResultSample, let sample else {
                     outcome.fail("video read failed: \(reportedError(scratch))")
                     break
@@ -719,10 +509,11 @@ struct DemuxNetworkResilienceTests {
                 outcome.add(bytes: CMSampleBufferGetTotalSampleSize(buffer))
             } else {
                 var metadata = PBFFmpegAudioSampleMetadata()
-                let result = PBFFmpegAudioReaderCopyNextSample(
-                    audioReader, &sample, &metadata, &scratch, scratch.count
-                )
-                if result == PBFFmpegReadResultEnd { audioEnded = true; continue }
+                let result = PBFFmpegAudioReaderCopyNextSample(audioReader, &sample, &metadata, &scratch, scratch.count)
+                if result == PBFFmpegReadResultEnd {
+                    audioEnded = true
+                    continue
+                }
                 guard result == PBFFmpegReadResultSample, let sample else {
                     outcome.fail("audio read failed: \(reportedError(scratch))")
                     break
@@ -759,43 +550,26 @@ struct DemuxNetworkResilienceTests {
 
 @Test func interruptingDemuxSourceAbortsBlockedHTTPRead() throws {
     setFFmpegLogLevel(-8)
-    let payload = try Data(contentsOf: tailMoovFixture)
-    let server = try RecordingRangeServer(serving: payload)
+    let server = try RecordingRangeServer(serving: try Data(contentsOf: tailMoovFixture))
     defer { server.stop() }
-    var error = [CChar](repeating: 0, count: 512)
-    let source = server.url.absoluteString.withCString { path in
-        PBFFmpegDemuxSourceCreate(
-            path, true, defaultDemuxBufferConfiguration(isRemote: true),
-            nil, &error, error.count
-        )
-    }
-    let openedSource = try #require(source, Comment(rawValue: reportedError(error)))
-    defer { PBFFmpegDemuxSourceDestroy(openedSource) }
-    try #require(PBFFmpegDemuxSourceSeek(
-        openedSource,
-        0,
-        &error,
-        error.count
-    ))
-    let reader = try #require(PBFFmpegReaderAllocate())
-    defer { PBFFmpegReaderDestroy(reader) }
-    try #require(
-        PBFFmpegReaderOpenWithDemuxSource(
-            reader,
-            openedSource,
-            PBFFmpegModeCompressed,
-            &error,
-            error.count
-        ),
-        Comment(rawValue: reportedError(error))
+    var error = errorBuffer()
+    let openedSource = try makeDemuxSource(
+        path: server.url.absoluteString,
+        isRemote: true,
+        configuration: defaultDemuxBufferConfiguration(isRemote: true)
     )
+    defer { PBFFmpegDemuxSourceDestroy(openedSource) }
+    try #require(PBFFmpegDemuxSourceSeek(openedSource, 0, &error, error.count))
+    let reader = try openVideoReader(on: openedSource)
+    defer { PBFFmpegReaderDestroy(reader) }
+
     server.stallNextRangeResponse()
     let readResult = LockedReadResult()
     let finished = DispatchSemaphore(value: 0)
     let readerAddress = Int(bitPattern: reader)
     DispatchQueue.global().async {
         var sample: Unmanaged<CMSampleBuffer>?
-        var readError = [CChar](repeating: 0, count: 512)
+        var readError = errorBuffer()
         readResult.value = PBFFmpegReaderCopyNextSample(
             OpaquePointer(bitPattern: readerAddress),
             &sample,
@@ -830,7 +604,10 @@ private final class DrainOutcome: @unchecked Sendable {
     private var reportedFailure: String?
 
     func add(bytes: Int) {
-        lock.withLock { totalBytes += bytes; totalSamples += 1 }
+        lock.withLock {
+            totalBytes += bytes
+            totalSamples += 1
+        }
     }
 
     func fail(_ message: String) {
@@ -848,67 +625,37 @@ private final class DrainOutcome: @unchecked Sendable {
     defer { server.stop() }
     let monitor = try #require(PBFFmpegSourceReadMonitorCreate())
     defer { PBFFmpegSourceReadMonitorDestroy(monitor) }
-    var error = [CChar](repeating: 0, count: 512)
-
-    let source = server.url.absoluteString.withCString { path in
-        PBFFmpegDemuxSourceCreate(
-            path,
-            true,
-            defaultDemuxBufferConfiguration(isRemote: true),
-            monitor,
-            &error,
-            error.count
-        )
-    }
-    let openedSource = try #require(
-        source,
-        Comment(rawValue: reportedError(error))
+    let openedSource = try makeDemuxSource(
+        path: server.url.absoluteString,
+        isRemote: true,
+        configuration: defaultDemuxBufferConfiguration(isRemote: true),
+        monitor: monitor
     )
     defer { PBFFmpegDemuxSourceDestroy(openedSource) }
-    let information = PBFFmpegDemuxSourceCopyInformation(
-        openedSource,
-        &error,
-        error.count
-    )
+    var error = errorBuffer()
+    let information = PBFFmpegDemuxSourceCopyInformation(openedSource, &error, error.count)
     let openedInformation = try #require(information)
     PBFFmpegMediaSourceInformationDestroy(openedInformation)
     let rangesAfterSourceOpen = server.ranges
 
     let videoReader = try #require(PBFFmpegReaderAllocate())
-    let videoOpened = PBFFmpegReaderOpenWithDemuxSource(
-        videoReader,
-        openedSource,
-        PBFFmpegModeCompressed,
-        &error,
-        error.count
+    try #require(
+        PBFFmpegReaderOpenWithDemuxSource(videoReader, openedSource, PBFFmpegModeCompressed, &error, error.count),
+        Comment(rawValue: reportedError(error))
     )
-    try #require(videoOpened, Comment(rawValue: reportedError(error)))
     defer { PBFFmpegReaderDestroy(videoReader) }
     let bytesBeforeVideoSample = PBFFmpegSourceReadMonitorGetTotalBytesRead(monitor)
 
     let audioReader = try #require(PBFFmpegAudioReaderAllocate())
-    let audioOpened = PBFFmpegAudioReaderOpenWithDemuxSource(
-            audioReader,
-            openedSource,
-            -1,
-            0,
-            &error,
-            error.count
-        )
-    try #require(audioOpened, Comment(rawValue: reportedError(error)))
+    try #require(
+        PBFFmpegAudioReaderOpenWithDemuxSource(audioReader, openedSource, -1, 0, &error, error.count),
+        Comment(rawValue: reportedError(error))
+    )
     defer { PBFFmpegAudioReaderDestroy(audioReader) }
 
     var sample: Unmanaged<CMSampleBuffer>?
-    let readResult = PBFFmpegReaderCopyNextSample(
-        videoReader,
-        &sample,
-        &error,
-        error.count
-    )
-    try #require(
-        readResult == PBFFmpegReadResultSample,
-        Comment(rawValue: reportedError(error))
-    )
+    let readResult = PBFFmpegReaderCopyNextSample(videoReader, &sample, &error, error.count)
+    try #require(readResult == PBFFmpegReadResultSample, Comment(rawValue: reportedError(error)))
     _ = sample?.takeRetainedValue()
     let bytesAfterVideoSample = PBFFmpegSourceReadMonitorGetTotalBytesRead(monitor)
     #expect(rangesAfterSourceOpen.allSatisfy { $0.hasSuffix("-") })
@@ -918,9 +665,7 @@ private final class DrainOutcome: @unchecked Sendable {
 
 @Test func extensionlessHTTPMovFamilySourceOpensThroughTheRealVideoProvider() async throws {
     setFFmpegLogLevel(-8)
-    let server = try RecordingRangeServer(
-        serving: try Data(contentsOf: movFamilyLoopbackFixture)
-    )
+    let server = try RecordingRangeServer(serving: try Data(contentsOf: movFamilyLoopbackFixture))
     defer { server.stop() }
     let provider = FFmpegSampleProvider()
     defer { provider.cancel() }
@@ -949,10 +694,7 @@ private func bitmapSubtitleResilienceFixtureURL() throws -> URL {
     )
     let directory = FileManager.default.temporaryDirectory
         .appending(path: "PlaybackCoreBitmapSubtitleResilienceFixture")
-    try FileManager.default.createDirectory(
-        at: directory,
-        withIntermediateDirectories: true
-    )
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
     let fixture = directory.appending(path: "uhd-with-1080p-bitmap-subtitle.mkv")
     let decoded = try #require(
         Data(base64Encoded: try Data(contentsOf: encoded), options: .ignoreUnknownCharacters)

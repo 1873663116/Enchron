@@ -103,15 +103,9 @@ PBFFmpegDemuxBufferConfiguration PBFFmpegDemuxBufferConfigurationMake(
 
 PBFFmpegSourceReadMonitor *PBFFmpegSourceReadMonitorCreate(void);
 void PBFFmpegSourceReadMonitorDestroy(PBFFmpegSourceReadMonitor *monitor);
-uint64_t PBFFmpegSourceReadMonitorGetTotalBytesRead(
-    const PBFFmpegSourceReadMonitor *monitor
-);
-int PBFFmpegSourceReadMonitorGetPendingReadCount(
-    const PBFFmpegSourceReadMonitor *monitor
-);
-uint64_t PBFFmpegSourceReadMonitorGetPendingReadUptimeMilliseconds(
-    const PBFFmpegSourceReadMonitor *monitor
-);
+uint64_t PBFFmpegSourceReadMonitorGetTotalBytesRead(const PBFFmpegSourceReadMonitor *monitor);
+int PBFFmpegSourceReadMonitorGetPendingReadCount(const PBFFmpegSourceReadMonitor *monitor);
+uint64_t PBFFmpegSourceReadMonitorGetPendingReadUptimeMilliseconds(const PBFFmpegSourceReadMonitor *monitor);
 void PBFFmpegSourceReadMonitorInterrupt(PBFFmpegSourceReadMonitor *monitor);
 
 PBFFmpegReadCancellation *PBFFmpegReadCancellationCreate(void);
@@ -137,50 +131,24 @@ PBFFmpegDemuxSource *PBFFmpegDemuxSourceCreateWithDisc(
     size_t errorBufferSize
 );
 void PBFFmpegDemuxSourceInterrupt(PBFFmpegDemuxSource *source);
-bool PBFFmpegDemuxSourceInterruptTargetsOwnReadContext(
-    const PBFFmpegDemuxSource *source
-);
+bool PBFFmpegDemuxSourceInterruptTargetsOwnReadContext(const PBFFmpegDemuxSource *source);
 void PBFFmpegDemuxSourceDestroy(PBFFmpegDemuxSource *source);
 PBFFmpegMediaSourceInformation *PBFFmpegDemuxSourceCopyInformation(
     PBFFmpegDemuxSource *source,
     char *errorBuffer,
     size_t errorBufferSize
 );
-bool PBFFmpegDemuxSourceSeek(
-    PBFFmpegDemuxSource *source,
-    double seconds,
-    char *errorBuffer,
-    size_t errorBufferSize
-);
-double PBFFmpegDemuxSourceGetBufferedDurationSeconds(
-    PBFFmpegDemuxSource *source
-);
-double PBFFmpegDemuxSourceGetBufferTargetDurationSeconds(
-    PBFFmpegDemuxSource *source
-);
-uint32_t PBFFmpegDemuxSourceGetSubscriberCount(
-    PBFFmpegDemuxSource *source
-);
+bool PBFFmpegDemuxSourceSeek(PBFFmpegDemuxSource *source, double seconds, char *errorBuffer, size_t errorBufferSize);
+double PBFFmpegDemuxSourceGetBufferedDurationSeconds(PBFFmpegDemuxSource *source);
+double PBFFmpegDemuxSourceGetBufferTargetDurationSeconds(PBFFmpegDemuxSource *source);
+uint32_t PBFFmpegDemuxSourceGetSubscriberCount(PBFFmpegDemuxSource *source);
 
-int64_t PBFFmpegDemuxSourceGetForwardBufferedByteCount(
-    PBFFmpegDemuxSource *source
-);
-int64_t PBFFmpegDemuxSourceGetForwardBufferByteLimit(
-    PBFFmpegDemuxSource *source
-);
-int64_t PBFFmpegDemuxSourceGetAuxiliaryBufferedByteCount(
-    PBFFmpegDemuxSource *source
-);
+int64_t PBFFmpegDemuxSourceGetForwardBufferedByteCount(PBFFmpegDemuxSource *source);
+int64_t PBFFmpegDemuxSourceGetForwardBufferByteLimit(PBFFmpegDemuxSource *source);
+int64_t PBFFmpegDemuxSourceGetAuxiliaryBufferedByteCount(PBFFmpegDemuxSource *source);
 double PBFFmpegDemuxSourceGetStartTimeSeconds(PBFFmpegDemuxSource *source);
-double PBFFmpegDemuxSourceGetQueueHeadSeconds(
-    PBFFmpegDemuxSource *source,
-    int streamIndex
-);
-double PBFFmpegDemuxSourceGetDeliveryStartSeconds(
-    PBFFmpegDemuxSource *source,
-    int streamIndex,
-    double minimumSeconds
-);
+double PBFFmpegDemuxSourceGetQueueHeadSeconds(PBFFmpegDemuxSource *source, int streamIndex);
+double PBFFmpegDemuxSourceGetDeliveryStartSeconds(PBFFmpegDemuxSource *source, int streamIndex, double minimumSeconds);
 void PBFFmpegDemuxSourceGetStreamCoverage(
     PBFFmpegDemuxSource *source,
     int streamIndex,
@@ -189,29 +157,13 @@ void PBFFmpegDemuxSourceGetStreamCoverage(
     double *historyHeadSeconds,
     double *historyTailSeconds
 );
-int64_t PBFFmpegDemuxSourceGetQueuedPacketCount(
-    PBFFmpegDemuxSource *source,
-    int streamIndex
-);
-uint64_t PBFFmpegDemuxSourceGetDroppedPacketCount(
-    PBFFmpegDemuxSource *source,
-    int streamIndex
-);
-int64_t PBFFmpegDemuxSourceGetRetainedByteCount(
-    PBFFmpegDemuxSource *source
-);
-int64_t PBFFmpegDemuxSourceGetBackwardBufferByteLimit(
-    PBFFmpegDemuxSource *source
-);
-PBFFmpegDemuxBufferMode PBFFmpegDemuxSourceGetBufferMode(
-    PBFFmpegDemuxSource *source
-);
-uint64_t PBFFmpegDemuxSourceGetReadFrameCount(
-    PBFFmpegDemuxSource *source
-);
-unsigned int PBFFmpegDemuxSourceGetReconnectAttemptCount(
-    PBFFmpegDemuxSource *source
-);
+int64_t PBFFmpegDemuxSourceGetQueuedPacketCount(PBFFmpegDemuxSource *source, int streamIndex);
+uint64_t PBFFmpegDemuxSourceGetDroppedPacketCount(PBFFmpegDemuxSource *source, int streamIndex);
+int64_t PBFFmpegDemuxSourceGetRetainedByteCount(PBFFmpegDemuxSource *source);
+int64_t PBFFmpegDemuxSourceGetBackwardBufferByteLimit(PBFFmpegDemuxSource *source);
+PBFFmpegDemuxBufferMode PBFFmpegDemuxSourceGetBufferMode(PBFFmpegDemuxSource *source);
+uint64_t PBFFmpegDemuxSourceGetReadFrameCount(PBFFmpegDemuxSource *source);
+unsigned int PBFFmpegDemuxSourceGetReconnectAttemptCount(PBFFmpegDemuxSource *source);
 
 PBFFmpegMediaSourceInformation *PBFFmpegMediaSourceInformationCreate(
     const char *path,
@@ -225,33 +177,17 @@ PBFFmpegMediaSourceInformation *PBFFmpegMediaSourceInformationCreateWithSourceRe
     char *errorBuffer,
     size_t errorBufferSize
 );
-void PBFFmpegMediaSourceInformationDestroy(
-    PBFFmpegMediaSourceInformation *information
-);
-const char *PBFFmpegMediaSourceInformationGetContainerFormat(
-    const PBFFmpegMediaSourceInformation *information
-);
-double PBFFmpegMediaSourceInformationGetDurationSeconds(
-    const PBFFmpegMediaSourceInformation *information
-);
+void PBFFmpegMediaSourceInformationDestroy(PBFFmpegMediaSourceInformation *information);
+const char *PBFFmpegMediaSourceInformationGetContainerFormat(const PBFFmpegMediaSourceInformation *information);
+double PBFFmpegMediaSourceInformationGetDurationSeconds(const PBFFmpegMediaSourceInformation *information);
 bool PBFFmpegMediaSourceInformationContainerSupportsSourceFormatDescription(
     const PBFFmpegMediaSourceInformation *information
 );
-int PBFFmpegMediaSourceInformationGetDolbyVisionProfile(
-    const PBFFmpegMediaSourceInformation *information
-);
-int PBFFmpegMediaSourceInformationGetDolbyVisionCrossCompatibilityID(
-    const PBFFmpegMediaSourceInformation *information
-);
-bool PBFFmpegMediaSourceInformationDolbyVisionHasEnhancementLayer(
-    const PBFFmpegMediaSourceInformation *information
-);
-bool PBFFmpegMediaSourceInformationHasStereoVideoEnhancementLayer(
-    const PBFFmpegMediaSourceInformation *information
-);
-int PBFFmpegMediaSourceInformationGetStreamCount(
-    const PBFFmpegMediaSourceInformation *information
-);
+int PBFFmpegMediaSourceInformationGetDolbyVisionProfile(const PBFFmpegMediaSourceInformation *information);
+int PBFFmpegMediaSourceInformationGetDolbyVisionCrossCompatibilityID(const PBFFmpegMediaSourceInformation *information);
+bool PBFFmpegMediaSourceInformationDolbyVisionHasEnhancementLayer(const PBFFmpegMediaSourceInformation *information);
+bool PBFFmpegMediaSourceInformationHasStereoVideoEnhancementLayer(const PBFFmpegMediaSourceInformation *information);
+int PBFFmpegMediaSourceInformationGetStreamCount(const PBFFmpegMediaSourceInformation *information);
 bool PBFFmpegMediaSourceInformationCopyStream(
     const PBFFmpegMediaSourceInformation *information,
     int ordinal,
@@ -307,10 +243,7 @@ PBFFmpegReader *PBFFmpegReaderCreate(
     size_t errorBufferSize
 );
 PBFFmpegReader *PBFFmpegReaderAllocate(void);
-void PBFFmpegReaderSetSourceReadMonitor(
-    PBFFmpegReader *reader,
-    PBFFmpegSourceReadMonitor *monitor
-);
+void PBFFmpegReaderSetSourceReadMonitor(PBFFmpegReader *reader, PBFFmpegSourceReadMonitor *monitor);
 bool PBFFmpegReaderOpen(
     PBFFmpegReader *reader,
     const char *path,
@@ -335,9 +268,7 @@ bool PBFFmpegReaderUsedBitstreamExtradataBootstrap(const PBFFmpegReader *reader)
 
 void PBFFmpegReaderDestroy(PBFFmpegReader *reader);
 
-PBFFmpegMediaSourceInformation *PBFFmpegReaderCopyMediaSourceInformation(
-    const PBFFmpegReader *reader
-);
+PBFFmpegMediaSourceInformation *PBFFmpegReaderCopyMediaSourceInformation(const PBFFmpegReader *reader);
 
 OSStatus PBFFmpegVideoFormatDescriptionCreate(
     PBFFmpegReader *reader,
@@ -355,16 +286,12 @@ PBFFmpegReadResult PBFFmpegReaderCopyNextSample(
     char *errorBuffer,
     size_t errorBufferSize
 );
-PBFFmpegActiveFailureCause PBFFmpegReaderGetLastActiveFailureCause(
-    const PBFFmpegReader *reader
-);
+PBFFmpegActiveFailureCause PBFFmpegReaderGetLastActiveFailureCause(const PBFFmpegReader *reader);
 
 double PBFFmpegReaderGetDurationSeconds(const PBFFmpegReader *reader);
 double PBFFmpegReaderGetNominalFrameRate(const PBFFmpegReader *reader);
 const char *PBFFmpegReaderGetCodecName(const PBFFmpegReader *reader);
-bool PBFFmpegReaderOpenFailedWithUnsupportedVideoCodec(
-    const PBFFmpegReader *reader
-);
+bool PBFFmpegReaderOpenFailedWithUnsupportedVideoCodec(const PBFFmpegReader *reader);
 const char *PBFFmpegReaderGetCodecTag(const PBFFmpegReader *reader);
 const char *PBFFmpegReaderGetContainerFormat(const PBFFmpegReader *reader);
 const char *PBFFmpegReaderGetColorPrimaries(const PBFFmpegReader *reader);
@@ -391,10 +318,7 @@ PBFFmpegAudioReader *PBFFmpegAudioReaderCreate(
     size_t errorBufferSize
 );
 PBFFmpegAudioReader *PBFFmpegAudioReaderAllocate(void);
-void PBFFmpegAudioReaderSetSourceReadMonitor(
-    PBFFmpegAudioReader *reader,
-    PBFFmpegSourceReadMonitor *monitor
-);
+void PBFFmpegAudioReaderSetSourceReadMonitor(PBFFmpegAudioReader *reader, PBFFmpegSourceReadMonitor *monitor);
 bool PBFFmpegAudioReaderOpen(
     PBFFmpegAudioReader *reader,
     const char *path,
@@ -420,9 +344,7 @@ PBFFmpegReadResult PBFFmpegAudioReaderCopyNextSample(
     char *errorBuffer,
     size_t errorBufferSize
 );
-PBFFmpegActiveFailureCause PBFFmpegAudioReaderGetLastActiveFailureCause(
-    const PBFFmpegAudioReader *reader
-);
+PBFFmpegActiveFailureCause PBFFmpegAudioReaderGetLastActiveFailureCause(const PBFFmpegAudioReader *reader);
 int PBFFmpegAudioReaderGetStreamIndex(const PBFFmpegAudioReader *reader);
 int PBFFmpegAudioReaderGetSampleRate(const PBFFmpegAudioReader *reader);
 int PBFFmpegAudioReaderGetChannelCount(const PBFFmpegAudioReader *reader);
@@ -441,12 +363,6 @@ double PBFFmpegSubtitleReaderGetStartTimestampSeconds(PBFFmpegSubtitleReader *re
 double PBSubtitleFrameRendererGetStartSeconds(PBSubtitleFrameRenderer *renderer);
 double PBFFmpegReaderGetStartSeconds(PBFFmpegReader *reader);
 int PBFFmpegReaderGetExtradataSize(PBFFmpegReader *reader);
-PBFFmpegSubtitleReader *PBFFmpegSubtitleReaderCreateWithDemuxSource(
-    PBFFmpegDemuxSource *source,
-    int streamIndex,
-    char *errorBuffer,
-    size_t errorBufferSize
-);
 void PBFFmpegSubtitleReaderDestroy(PBFFmpegSubtitleReader *reader);
 PBFFmpegReadResult PBFFmpegSubtitleReaderCopyNextCue(
     PBFFmpegSubtitleReader *reader,
@@ -470,11 +386,7 @@ uint64_t PBFFmpegDemuxSourceTakeOverStream(
     int streamIndex,
     int64_t minimumTimestampMicroseconds
 );
-void PBFFmpegDemuxSourceReleaseStream(
-    PBFFmpegDemuxSource *source,
-    int streamIndex,
-    uint64_t token
-);
+void PBFFmpegDemuxSourceReleaseStream(PBFFmpegDemuxSource *source, int streamIndex, uint64_t token);
 void PBFFmpegDemuxSourceGetQueueState(
     PBFFmpegDemuxSource *source,
     int streamIndex,
@@ -483,11 +395,7 @@ void PBFFmpegDemuxSourceGetQueueState(
     long long *bufferedBytes,
     unsigned long long *droppedPackets
 );
-bool PBFFmpegDemuxSourceReplayHistoryFrom(
-    PBFFmpegDemuxSource *source,
-    int streamIndex,
-    double seconds
-);
+bool PBFFmpegDemuxSourceReplayHistoryFrom(PBFFmpegDemuxSource *source, int streamIndex, double seconds);
 PBSubtitleFrameRenderer *PBSubtitleFrameRendererCreateWithDemuxSource(
     PBFFmpegDemuxSource *source,
     int streamIndex,
@@ -501,13 +409,9 @@ int PBSubtitleFrameRendererIngestAvailablePackets(
     size_t errorBufferSize
 );
 
-int PBSubtitleFrameRendererGetTextCueCount(
-    const PBSubtitleFrameRenderer *renderer
-);
+int PBSubtitleFrameRendererGetTextCueCount(const PBSubtitleFrameRenderer *renderer);
 
-uint64_t PBSubtitleFrameRendererGetDecodedPacketCount(
-    const PBSubtitleFrameRenderer *renderer
-);
+uint64_t PBSubtitleFrameRendererGetDecodedPacketCount(const PBSubtitleFrameRenderer *renderer);
 
 typedef struct PBSubtitleFrameRendererState {
     int queueHasPackets;
@@ -536,9 +440,7 @@ typedef struct PBSubtitleFrameRendererState {
     unsigned int lastSubtitleEndDisplayTime;
 } PBSubtitleFrameRendererState;
 
-PBSubtitleFrameRendererState PBSubtitleFrameRendererCopyState(
-    const PBSubtitleFrameRenderer *renderer
-);
+PBSubtitleFrameRendererState PBSubtitleFrameRendererCopyState(const PBSubtitleFrameRenderer *renderer);
 bool PBSubtitleFrameRendererCopyTextCue(
     const PBSubtitleFrameRenderer *renderer,
     int index,

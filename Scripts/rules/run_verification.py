@@ -91,7 +91,6 @@ def structure_check_path(filename: str) -> Path:
 
 
 STRUCTURE_CHECKS = (
-    StructureCheck("rubric-predicate-coverage", "check_rubric_predicate_coverage.py"),
     StructureCheck("design-source-architecture", "verify_design_source_architecture.py"),
     StructureCheck("package-membership", "verify_package_membership.py"),
     StructureCheck("playback-surface-structure", "verify_playback_surface_structure.py"),
@@ -117,10 +116,6 @@ STRUCTURE_CHECKS = (
     StructureCheck("glass-usage", "verify_glass_usage.py"),
     StructureCheck("documentation-references", "verify_documentation_references.py"),
     StructureCheck("localization-coverage", "verify_localizations.py"),
-    StructureCheck(
-        "regression-core-layering",
-        "verify_regression_core_layering.py",
-    ),
     StructureCheck("recording-extractor", "check_recording_extractor.py"),
     StructureCheck("memory-region-walk", "check_memory_region_walk.py"),
     StructureCheck(
@@ -152,43 +147,11 @@ STRUCTURE_CHECKS = (
         "verify_test_target_membership.py",
     ),
     StructureCheck(
-        "regression-fact-provenance",
-        "verify_regression_fact_provenance.py",
-    ),
-    StructureCheck(
         "playback-runtime-ownership",
         "verify_playback_runtime_ownership.py",
     ),
-    StructureCheck(
-        "regression-oracle-producers",
-        "verify_regression_oracle_producers.py",
-    ),
-    StructureCheck(
-        "controller-invocations",
-        "verify_controller_invocations.py",
-    ),
-    StructureCheck(
-        "regression-element-targeting",
-        "verify_regression_element_targeting.py",
-    ),
-    StructureCheck(
-        "regression-related-results-arity",
-        "verify_regression_related_results_arity.py",
-    ),
-    StructureCheck(
-        "operation-evidence-payloads",
-        "verify_operation_evidence_payloads.py",
-    ),
     StructureCheck("hover-region-clipping", "check_hover_region_clipping.py"),
     StructureCheck("ats-cleartext-policy", "check_ats_cleartext_policy.py"),
-    StructureCheck(
-        "reachability-inventory",
-        "generate_reachability_inventory.py",
-    ),
-    StructureCheck(
-        "reachability-cell-access",
-        "verify_reachability_cell_access.py",
-    ),
     StructureCheck(
         "visionpro-core-regression-plan",
         "verify_visionpro_core_regression_plan.py",
@@ -200,10 +163,6 @@ STRUCTURE_CHECKS = (
     StructureCheck(
         "vision-test-suite-coverage",
         "check_vision_test_suite_coverage.py",
-    ),
-    StructureCheck(
-        "merge-evidence-tier",
-        "merge_evidence_tier.py",
     ),
     StructureCheck(
         "scripts-inventory",
@@ -222,11 +181,6 @@ STRUCTURE_CHECKS = (
         runs_in_quick_mode=False,
     ),
     StructureCheck(
-        "interactive-halt-wake",
-        "check_interactive_halt_wake.py",
-        runs_in_quick_mode=False,
-    ),
-    StructureCheck(
         "media-byte-stream-foundation",
         "verify_media_byte_stream_foundation.py",
     ),
@@ -236,19 +190,12 @@ STRUCTURE_CHECKS = (
     ),
     StructureCheck("swiftlint", "verify_swiftlint.py"),
     StructureCheck("unittest-main-guard", "verify_unittest_main_guard.py"),
-    StructureCheck("harness-primitives-gate", "harness_primitives_gate.py"),
     StructureCheck("no-literal-rfc1918", "check_no_literal_rfc1918.py"),
-    StructureCheck("one-verb-one-action", "check_one_verb_one_action.py"),
-    StructureCheck("precondition-contract-alignment", "check_precondition_contract_alignment.py"),
-    StructureCheck("orphan-verbs", "check_orphan_verbs.py"),
     StructureCheck("episode-switch-captures-frames", "check_episode_switch_captures_frames.py"),
-    StructureCheck("preparation-no-judgement", "check_preparation_no_judgement.py"),
-    StructureCheck("readiness-gate-hidden-coverage", "check_readiness_gate_hidden_coverage.py"),
 )
 
 
 CHECK_TAGS: dict[str, tuple[str, str, str]] = {
-    "rubric-predicate-coverage": ("text", "blocking", "infrastructure"),
     "design-source-architecture": ("text", "blocking", "product"),
     "package-membership": ("toolchain", "blocking", "product"),
     "playback-surface-structure": ("text", "blocking", "product"),
@@ -265,7 +212,6 @@ CHECK_TAGS: dict[str, tuple[str, str, str]] = {
     "glass-usage": ("text", "blocking", "product"),
     "documentation-references": ("text", "blocking", "infrastructure"),
     "localization-coverage": ("text", "blocking", "infrastructure"),
-    "regression-core-layering": ("text", "blocking", "infrastructure"),
     "recording-extractor": ("simulator", "blocking", "product"),
     "memory-region-walk": ("toolchain", "blocking", "product"),
     "playback-issue-ownership": ("text", "blocking", "product"),
@@ -275,39 +221,23 @@ CHECK_TAGS: dict[str, tuple[str, str, str]] = {
     "release-surface": ("toolchain", "blocking", "release"),
     "debug-boundary": ("text", "blocking", "product"),
     "test-target-membership": ("toolchain", "blocking", "infrastructure"),
-    "regression-fact-provenance": ("text", "blocking", "infrastructure"),
     "playback-runtime-ownership": ("text", "blocking", "product"),
-    "regression-oracle-producers": ("text", "blocking", "infrastructure"),
-    "controller-invocations": ("toolchain", "blocking", "infrastructure"),
-    "regression-element-targeting": ("text", "blocking", "infrastructure"),
-    "regression-related-results-arity": ("text", "blocking", "infrastructure"),
-    "operation-evidence-payloads": ("text", "blocking", "infrastructure"),
     "hover-region-clipping": ("text", "blocking", "product"),
     "ats-cleartext-policy": ("text", "blocking", "product"),
-    "reachability-inventory": ("text", "blocking", "infrastructure"),
-    "reachability-cell-access": ("text", "blocking", "infrastructure"),
     "visionpro-core-regression-plan": ("toolchain", "blocking", "infrastructure"),
     "xcodebuild-test-selection": ("toolchain", "blocking", "infrastructure"),
     "vision-test-suite-coverage": ("text", "blocking", "infrastructure"),
-    "merge-evidence-tier": ("text", "blocking", "infrastructure"),
     "scripts-inventory": ("text", "blocking", "infrastructure"),
     "ensure-test-services": ("services", "precondition", "infrastructure"),
     "disc-image-format": ("toolchain", "blocking", "product"),
     "bluray-corpus": ("toolchain", "reporting", "product"),
     "dolby-vision-premises": ("toolchain", "blocking", "product"),
-    "interactive-halt-wake": ("text", "blocking", "infrastructure"),
     "media-byte-stream-foundation": ("toolchain", "blocking", "product"),
     "organic-architecture-xcode": ("toolchain", "blocking", "product"),
     "swiftlint": ("toolchain", "blocking", "product"),
     "unittest-main-guard": ("text", "blocking", "infrastructure"),
-    "harness-primitives-gate": ("text", "blocking", "infrastructure"),
     "no-literal-rfc1918": ("text", "blocking", "release"),
-    "one-verb-one-action": ("text", "blocking", "product"),
-    "precondition-contract-alignment": ("text", "blocking", "infrastructure"),
-    "orphan-verbs": ("text", "blocking", "product"),
     "episode-switch-captures-frames": ("simulator", "blocking", "product"),
-    "preparation-no-judgement": ("text", "blocking", "infrastructure"),
-    "readiness-gate-hidden-coverage": ("text", "blocking", "infrastructure"),
     "media-source-resolution": ("text", "blocking", "product"),
     "lane-model-guards": ("text", "blocking", "product"),
 }

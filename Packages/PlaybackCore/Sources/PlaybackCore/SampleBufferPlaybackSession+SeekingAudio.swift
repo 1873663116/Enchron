@@ -39,12 +39,7 @@ extension SampleBufferPlaybackSession {
             : (currentRate > 0 ? currentRate : preferredPlaybackRate)
         beginOperation(.seek, targetTimeSeconds: target)
         let subtitleSeekEpoch = beginSubtitleTimelineDiscontinuity()
-        debugStore.emit(
-            mediaSessionID: traceID,
-            kind: "control.seek.started",
-            outcome: .succeeded,
-            details: ["targetSeconds": String(target)]
-        )
+        emit("control.seek.started", ["targetSeconds": String(target)])
 
         let teardownStarted = ContinuousClock.now
         var videoProviderReopened: ContinuousClock.Instant?
@@ -115,12 +110,7 @@ extension SampleBufferPlaybackSession {
             deliveryQueue.sync { isResetting = false }
             if error is CancellationError || Task.isCancelled {
                 abandonVideoAttachment()
-                debugStore.emit(
-                    mediaSessionID: traceID,
-                    kind: "control.seek.superseded",
-                    outcome: .terminatedByCleanup,
-                    details: ["targetSeconds": String(target)]
-                )
+                emit("control.seek.superseded", outcome: .terminatedByCleanup, ["targetSeconds": String(target)])
                 finishActiveOperation(.terminatedByCleanup)
                 throw CorePlaybackError.seekSuperseded(target)
             }
@@ -208,24 +198,14 @@ extension SampleBufferPlaybackSession {
                     || maximumPresentationTimeReachedTarget
                 if latestSampleReachedTarget || maximumPresentationTimeReachedTarget,
                    audioReady {
-                    debugStore.emit(
-                        mediaSessionID: traceID,
-                        kind: "control.seek.completed",
-                        outcome: .succeeded,
-                        details: [
-                            "targetSeconds": String(target),
-                            "streamEpoch": String(expectedEpoch),
-                            "audioStreamEpoch": String(expectedAudioEpoch),
-                            "subtitleStreamEpoch": String(subtitleSeekEpoch),
-                            "reopenMilliseconds": videoProviderReopened.map {
-                                Self.milliseconds(from: teardownStarted, to: $0)
-                            } ?? "unavailable",
-                            "totalMilliseconds": Self.milliseconds(
-                                from: teardownStarted,
-                                to: ContinuousClock.now
-                            )
-                        ]
-                    )
+                    emit("control.seek.completed", [
+                        "targetSeconds": String(target),
+                        "streamEpoch": String(expectedEpoch),
+                        "audioStreamEpoch": String(expectedAudioEpoch),
+                        "subtitleStreamEpoch": String(subtitleSeekEpoch),
+                        "reopenMilliseconds": videoProviderReopened.map { Self.milliseconds(from: teardownStarted, to: $0) } ?? "unavailable",
+                        "totalMilliseconds": Self.milliseconds( from: teardownStarted, to: ContinuousClock.now )
+                    ])
                     diagnostics.lastSeekTotalMilliseconds = Self.milliseconds(
                         from: teardownStarted,
                         to: ContinuousClock.now
@@ -247,16 +227,7 @@ extension SampleBufferPlaybackSession {
                         return
                     }
                     if audioReady || audioProviderHasEnded {
-                        debugStore.emit(
-                            mediaSessionID: traceID,
-                            kind: "control.seek.completedAtInputEnd",
-                            outcome: .succeeded,
-                            details: [
-                                "targetSeconds": String(target),
-                                "streamEpoch": String(expectedEpoch),
-                                "audioReady": String(audioReady)
-                            ]
-                        )
+                        emit("control.seek.completedAtInputEnd", ["targetSeconds": String(target), "streamEpoch": String(expectedEpoch), "audioReady": String(audioReady)])
                         completeSubtitleTimelineDiscontinuity(epoch: subtitleSeekEpoch, target: target)
                         finishActiveOperation(.completed)
                         if preservedRate == 0 {
@@ -303,12 +274,7 @@ extension SampleBufferPlaybackSession {
             }
         } catch {
             if error is CancellationError || Task.isCancelled {
-                debugStore.emit(
-                    mediaSessionID: traceID,
-                    kind: "control.seek.superseded",
-                    outcome: .terminatedByCleanup,
-                    details: ["targetSeconds": String(target)]
-                )
+                emit("control.seek.superseded", outcome: .terminatedByCleanup, ["targetSeconds": String(target)])
                 finishActiveOperation(.terminatedByCleanup)
                 throw CorePlaybackError.seekSuperseded(target)
             }
@@ -319,31 +285,16 @@ extension SampleBufferPlaybackSession {
             throw CorePlaybackError.sourceStalled(target)
         }
         if videoReachedTarget, requiresAudioTarget, hasAudio {
-            debugStore.emit(
-                mediaSessionID: traceID,
-                kind: "audioRenderer.seekPrerollDeferred",
-                outcome: .succeeded,
-                details: ["targetSeconds": String(target)]
-            )
-            debugStore.emit(
-                mediaSessionID: traceID,
-                kind: "control.seek.completed",
-                outcome: .succeeded,
-                details: [
-                    "targetSeconds": String(target),
-                    "streamEpoch": String(expectedEpoch),
-                    "audioStreamEpoch": String(expectedAudioEpoch),
-                    "subtitleStreamEpoch": String(subtitleSeekEpoch),
-                    "audioRetired": "true",
-                    "reopenMilliseconds": videoProviderReopened.map {
-                        Self.milliseconds(from: teardownStarted, to: $0)
-                    } ?? "unavailable",
-                    "totalMilliseconds": Self.milliseconds(
-                        from: teardownStarted,
-                        to: ContinuousClock.now
-                    )
-                ]
-            )
+            emit("audioRenderer.seekPrerollDeferred", ["targetSeconds": String(target)])
+            emit("control.seek.completed", [
+                "targetSeconds": String(target),
+                "streamEpoch": String(expectedEpoch),
+                "audioStreamEpoch": String(expectedAudioEpoch),
+                "subtitleStreamEpoch": String(subtitleSeekEpoch),
+                "audioRetired": "true",
+                "reopenMilliseconds": videoProviderReopened.map { Self.milliseconds(from: teardownStarted, to: $0) } ?? "unavailable",
+                "totalMilliseconds": Self.milliseconds( from: teardownStarted, to: ContinuousClock.now )
+            ])
             diagnostics.lastSeekTotalMilliseconds = Self.milliseconds(
                 from: teardownStarted,
                 to: ContinuousClock.now
@@ -570,20 +521,14 @@ extension SampleBufferPlaybackSession {
             }
         }
         completeSubtitleTimelineDiscontinuity(epoch: subtitleSeekEpoch, target: target)
-        debugStore.emit(
-            mediaSessionID: traceID,
-            node: .rendererInputCoordination,
-            kind: "control.seek.completedAtEnd",
-            outcome: .succeeded,
-            details: [
-                "targetSeconds": String(target),
-                "endSeconds": String(endSeconds),
-                "streamEpoch": String(streamEpoch),
-                "endReason": PlaybackEndReason.seekToEnd.rawValue,
-                "reportedEnd": String(reportsEnd),
-                "reportedTruncation": String(reportedTruncation)
-            ]
-        )
+        emit(.rendererInputCoordination, "control.seek.completedAtEnd", [
+            "targetSeconds": String(target),
+            "endSeconds": String(endSeconds),
+            "streamEpoch": String(streamEpoch),
+            "endReason": PlaybackEndReason.seekToEnd.rawValue,
+            "reportedEnd": String(reportsEnd),
+            "reportedTruncation": String(reportedTruncation)
+        ])
         if !reportedTruncation {
             finishActiveOperation(.completed)
         }
@@ -815,16 +760,7 @@ extension SampleBufferPlaybackSession {
                 }
             }
             recordAudioRendererState()
-            debugStore.emit(
-                mediaSessionID: traceID,
-                kind: "control.audioTrack.failed",
-                outcome: .failed,
-                details: [
-                    "streamIndex": String(streamIndex),
-                    "rollback": "restored",
-                    "error": replacementError.localizedDescription
-                ]
-            )
+            emit("control.audioTrack.failed", outcome: .failed, ["streamIndex": String(streamIndex), "rollback": "restored", "error": replacementError.localizedDescription])
             throw replacementError
         }
         selectedAudioStreamIndex = streamIndex
@@ -860,12 +796,7 @@ extension SampleBufferPlaybackSession {
         }
         recordAudioRendererState()
         completedBody = true
-        debugStore.emit(
-            mediaSessionID: traceID,
-            kind: "control.audioTrack.completed",
-            outcome: .succeeded,
-            details: ["streamIndex": String(streamIndex)]
-        )
+        emit("control.audioTrack.completed", ["streamIndex": String(streamIndex)])
     }
 
     func recordSeekTeardown(
@@ -878,25 +809,15 @@ extension SampleBufferPlaybackSession {
             + reset.deliveryStoppedMilliseconds
             + reset.providerCancelMilliseconds
             + reset.flushMilliseconds
-        debugStore.emit(
-            mediaSessionID: traceID,
-            node: .rendererInputCoordination,
-            kind: "control.seek.teardownStages",
-            outcome: .succeeded,
-            details: [
-                "audioTeardownMilliseconds":
-                    String(format: "%.2f", audioTeardown),
-                "videoStopDeliveryMilliseconds":
-                    String(format: "%.2f", reset.deliveryStoppedMilliseconds),
-                "videoProviderCancelMilliseconds":
-                    String(format: "%.2f", reset.providerCancelMilliseconds),
-                "videoFlushMilliseconds":
-                    String(format: "%.2f", reset.flushMilliseconds),
-                "totalMilliseconds": String(format: "%.2f", total),
-                "leadFrames": String(videoLeadFrames),
-                "framesInFlight": String(reset.framesInFlight)
-            ]
-        )
+        emit(.rendererInputCoordination, "control.seek.teardownStages", [
+            "audioTeardownMilliseconds": String(format: "%.2f", audioTeardown),
+            "videoStopDeliveryMilliseconds": String(format: "%.2f", reset.deliveryStoppedMilliseconds),
+            "videoProviderCancelMilliseconds": String(format: "%.2f", reset.providerCancelMilliseconds),
+            "videoFlushMilliseconds": String(format: "%.2f", reset.flushMilliseconds),
+            "totalMilliseconds": String(format: "%.2f", total),
+            "leadFrames": String(videoLeadFrames),
+            "framesInFlight": String(reset.framesInFlight)
+        ])
         diagnostics.lastSeekFlushMilliseconds = String(format: "%.2f", total)
         diagnostics.lastSeekFramesInFlight = reset.framesInFlight
     }
@@ -1010,16 +931,7 @@ extension SampleBufferPlaybackSession {
             "session.seek.stalled seconds=\(target)"
                 + " lastProgressMs=\(lastProgressMilliseconds)"
         )
-        debugStore.emit(
-            mediaSessionID: traceID,
-            node: .rendererInputCoordination,
-            kind: "session.seek.stalled",
-            outcome: .succeeded,
-            details: [
-                "targetSeconds": String(target),
-                "lastProgressMs": lastProgressMilliseconds
-            ]
-        )
+        emit(.rendererInputCoordination, "session.seek.stalled", ["targetSeconds": String(target), "lastProgressMs": lastProgressMilliseconds])
     }
 
 }

@@ -5,12 +5,6 @@
     {
       "rule": "production-hardcoded-visual",
       "path": "Apps/Enchron/DebugSupport/AcousticCalibration.swift",
-      "signature": ".font(.system(size: 54))",
-      "count": 2
-    },
-    {
-      "rule": "production-hardcoded-visual",
-      "path": "Apps/Enchron/DebugSupport/AcousticCalibration.swift",
       "signature": ".padding(48)",
       "count": 2
     },
@@ -72,12 +66,6 @@
       "rule": "production-hardcoded-visual",
       "path": "Modules/MediaServer/MediaServerScreens.swift",
       "signature": ".init(color: .black.opacity(DesignTokens.EmbyDetail.titleWashStrength * 0.45), location: 0.5),",
-      "count": 1
-    },
-    {
-      "rule": "production-hardcoded-visual",
-      "path": "Modules/MediaLibrary/Views/SourceSidebar.swift",
-      "signature": ".frame(width: geometry.size.width * 0.3)",
       "count": 1
     },
     {

@@ -12,10 +12,7 @@ public final class MediaAccessLease: @unchecked Sendable {
         isActive = true
     }
 
-    public init?(
-        acquire: @escaping @Sendable () -> Bool,
-        release: @escaping @Sendable () -> Void
-    ) {
+    public init?(acquire: @escaping @Sendable () -> Bool, release: @escaping @Sendable () -> Void) {
         acquireOperation = acquire
         releaseOperation = release
         isActive = false
@@ -23,15 +20,12 @@ public final class MediaAccessLease: @unchecked Sendable {
     }
 
     public static func securityScoped(_ url: URL) -> MediaAccessLease? {
-        MediaAccessLease(
-            acquire: { url.startAccessingSecurityScopedResource() },
-            release: { url.stopAccessingSecurityScopedResource() }
-        )
+        MediaAccessLease(acquire: { url.startAccessingSecurityScopedResource() }, release: { url.stopAccessingSecurityScopedResource() })
     }
 
     public func ensureActive() -> Bool {
         lock.withLock {
-            guard !isActive else { return true }
+            if isActive { return true }
             guard acquireOperation() else { return false }
             isActive = true
             return true
@@ -47,7 +41,5 @@ public final class MediaAccessLease: @unchecked Sendable {
         if shouldRelease { releaseOperation() }
     }
 
-    deinit {
-        release()
-    }
+    deinit { release() }
 }

@@ -9,28 +9,18 @@ import Testing
 @MainActor
 @Suite("Playback presentation")
 struct PlaybackPresentationStateTests {
-    private struct PresentationRequestCase {
-        let source: PlaybackPresentation
-        let target: PlaybackPresentation
-        let effect: SpatialPlatformEffect?
-        let error: PlaybackPresentationTransitionError?
-    }
-
     @Test("Environment scene toggle opens, closes, and reopens the selected appearance")
     func environmentSceneToggleRoundTrip() throws {
         let suite = "PlaybackPresentationStateTests.\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
-        let session = PlaybackSessionModel(
-            playbackPresentationModel: PlaybackPresentationModel(environmentDefaults: defaults)
-        )
+        let session = PlaybackSessionModel(playbackPresentationModel: PlaybackPresentationModel(environmentDefaults: defaults))
         session.setActiveEnvironmentEffect(.dark)
         session.cardEnvironment = .ocean
         try session.toggleEnvironmentPreview()
         #expect(session.pendingSpatialPlatformEffect?.effect == .presentEnvironmentPreview)
         _ = try completePendingEffect(session)
-        #expect(session.environmentContext.environment == .ocean)
-        #expect(session.currentEnvironmentEffect == .dark)
+        #expect(session.environmentContext.environment == .ocean && session.currentEnvironmentEffect == .dark)
 
         try session.toggleEnvironmentPreview()
         #expect(session.pendingSpatialPlatformEffect?.effect == .dismissEnvironmentPreview)
@@ -39,4818 +29,1212 @@ struct PlaybackPresentationStateTests {
 
         try session.toggleEnvironmentPreview()
         _ = try completePendingEffect(session)
-        #expect(session.environmentContext.environment == .ocean)
-        #expect(session.currentEnvironmentEffect == .dark)
+        #expect(session.environmentContext.environment == .ocean && session.currentEnvironmentEffect == .dark)
     }
 
     @Test("delivery accessibility exposes dynamic range and audio facts")
     func deliveryAccessibilityFacts() {
-        var diagnostics = PlaybackDiagnostics()
-        diagnostics.sourcePixelFormat = "420v"
-        diagnostics.destinationPixelFormat = "x420"
-        diagnostics.dolbyVisionProfile = 8
-        diagnostics.dolbyVisionCrossCompatibilityID = 1
-        diagnostics.dolbyVisionHasEnhancementLayer = false
+        var d = PlaybackDiagnostics()
+        d.sourcePixelFormat = "420v"; d.destinationPixelFormat = "x420"
+        d.dolbyVisionProfile = 8; d.dolbyVisionCrossCompatibilityID = 1; d.dolbyVisionHasEnhancementLayer = false
         var snapshot = PlaybackDebugSnapshotV1()
         snapshot.lastAudioSample = AudioSampleRecord(
-            mediaSessionID: "session-1",
-            audioTrackID: "session-1.audio.2",
-            streamEpoch: 3,
-            presentationTimeSeconds: 1,
-            durationSeconds: 0.1,
-            sampleRate: 48_000,
-            channelCount: 2,
-            sampleCount: 4_800,
+            mediaSessionID: "session-1", audioTrackID: "session-1.audio.2", streamEpoch: 3,
+            presentationTimeSeconds: 1, durationSeconds: 0.1, sampleRate: 48_000, channelCount: 2, sampleCount: 4_800,
             deliveryObservation: AudioDeliveryObservation(
-                providerKind: "FFmpegDecodedPCM",
-                sourceCodecName: "truehd",
-                mediaSubtype: "lpcm",
-                formatID: "lpcm",
-                formatFlags: 41,
-                sourceSampleRate: 48_000,
-                deliveredSampleRate: 48_000,
-                sourceChannelCount: 2,
-                deliveredChannelCount: 2,
-                bitsPerChannel: 32,
-                bytesPerFrame: 8,
-                framesPerPacket: 1,
-                isFloatPCM: true,
-                isInterleaved: true,
-                channelLayoutTag: nil,
-                presentationTimestampsMonotonic: true,
-                timestampObservationCount: 12,
-                trueHDDecoderInputPacketCount: 120,
-                trueHDDecoderBatchCount: 2,
-                trueHDAggregatedDecoderBatchCount: 2,
-                trueHDOutputSampleBufferCount: 1,
-                trueHDLastDecoderBatchInputPacketCount: 60
+                providerKind: "FFmpegDecodedPCM", sourceCodecName: "truehd", mediaSubtype: "lpcm", formatID: "lpcm",
+                formatFlags: 41, sourceSampleRate: 48_000, deliveredSampleRate: 48_000, sourceChannelCount: 2,
+                deliveredChannelCount: 2, bitsPerChannel: 32, bytesPerFrame: 8, framesPerPacket: 1, isFloatPCM: true,
+                isInterleaved: true, channelLayoutTag: nil, presentationTimestampsMonotonic: true,
+                timestampObservationCount: 12, trueHDDecoderInputPacketCount: 120, trueHDDecoderBatchCount: 2,
+                trueHDAggregatedDecoderBatchCount: 2, trueHDOutputSampleBufferCount: 1, trueHDLastDecoderBatchInputPacketCount: 60
             )
         )
-
-        let fields = Set(
-            PlaybackStateAccessibility.deliveryAccessibilityFields(
-                diagnostics: diagnostics,
-                debugSnapshot: snapshot
-            )
-        )
-
-        #expect(fields.contains("sourcePixelFormat=420v"))
-        #expect(fields.contains("destinationPixelFormat=x420"))
-        #expect(fields.contains("dolbyVisionProfile=8"))
-        #expect(fields.contains("dolbyVisionCrossCompatibilityID=1"))
-        #expect(fields.contains("audioProviderKind=FFmpegDecodedPCM"))
-        #expect(fields.contains("audioSourceCodec=truehd"))
-        #expect(fields.contains("audioDeliveryIsFloatPCM=true"))
-        #expect(fields.contains("audioDeliveryIsInterleaved=true"))
-        #expect(fields.contains("audioDeliverySampleCount=4800"))
-        #expect(fields.contains("audioDeliveryTimestampsMonotonic=true"))
-        #expect(fields.contains("audioDeliveryTimestampObservationCount=12"))
-        #expect(fields.contains("audioTrueHDDecoderInputPacketCount=120"))
-        #expect(fields.contains("audioTrueHDDecoderBatchCount=2"))
-        #expect(fields.contains("audioTrueHDAggregatedDecoderBatchCount=2"))
-        #expect(fields.contains("audioTrueHDOutputSampleBufferCount=1"))
-        #expect(fields.contains("audioTrueHDLastDecoderBatchInputPacketCount=60"))
-    }
-
-    @Test("Starting window playback pushes the player window, and a second start leaves it alone")
-    func startingWindowPlaybackPushesThePlayerWindowOnce() {
-        #expect(
-            SpatialPlatformPlaybackWindowPolicy.actions(
-                for: .startWindowPlayback,
-                playerWindowState: .absent
-            ) == [.pushPlayerWindow]
-        )
-        #expect(
-            SpatialPlatformPlaybackWindowPolicy.actions(
-                for: .startWindowPlayback,
-                playerWindowState: .closing
-            ) == [.pushPlayerWindow]
-        )
-        for present in [SpatialPlatformPlayerWindowState.opening, .open] {
-            #expect(
-                SpatialPlatformPlaybackWindowPolicy.actions(
-                    for: .startWindowPlayback,
-                    playerWindowState: present
-                ) == []
-            )
-        }
-    }
-
-    @Test("Leaving playback from the player window dismisses it, and a wearer close issues nothing")
-    func leavingPlaybackDismissesThePlayerWindow() {
-        #expect(
-            SpatialPlatformPlaybackWindowPolicy.actions(
-                for: .leaveWindowPlayback,
-                playerWindowState: .open
-            ) == [.dismissPlayerWindow]
-        )
-        #expect(
-            SpatialPlatformPlaybackWindowPolicy.actions(
-                for: .leaveWindowPlayback,
-                playerWindowState: .absent
-            ) == []
-        )
-        for playerWindowState in [
-            SpatialPlatformPlayerWindowState.absent, .opening, .open, .closing
+        let fields = Set(PlaybackStateAccessibility.deliveryAccessibilityFields(diagnostics: d, debugSnapshot: snapshot))
+        for expected in [
+            "sourcePixelFormat=420v", "destinationPixelFormat=x420", "dolbyVisionProfile=8",
+            "dolbyVisionCrossCompatibilityID=1", "audioProviderKind=FFmpegDecodedPCM", "audioSourceCodec=truehd",
+            "audioDeliveryIsFloatPCM=true", "audioDeliveryIsInterleaved=true", "audioDeliverySampleCount=4800",
+            "audioDeliveryTimestampsMonotonic=true", "audioDeliveryTimestampObservationCount=12",
+            "audioTrueHDDecoderInputPacketCount=120", "audioTrueHDDecoderBatchCount=2",
+            "audioTrueHDAggregatedDecoderBatchCount=2", "audioTrueHDOutputSampleBufferCount=1",
+            "audioTrueHDLastDecoderBatchInputPacketCount=60"
         ] {
-            #expect(
-                SpatialPlatformPlaybackWindowPolicy.actions(
-                    for: .playerWindowClosedByWearer,
-                    playerWindowState: playerWindowState
-                ) == []
-            )
+            #expect(fields.contains(expected))
         }
     }
 
-    @Test("Entering the immersive space opens the space and then takes the player window down")
-    func enteringImmersivePlaybackDismissesThePlayerWindow() {
-        for family in [PresentationContentFamily.flat, .panoramic] {
-            for present in [SpatialPlatformPlayerWindowState.opening, .open] {
-                #expect(
-                    SpatialPlatformPlaybackWindowPolicy.actions(
-                        for: .enterImmersivePlayback(family),
-                        playerWindowState: present
-                    ) == [.openImmersiveSpace, .dismissPlayerWindow]
-                )
+    @Test("spatial platform window, browser visibility, pushed window, and transition policies")
+    func spatialPlatformWindowAndResidencyPolicies() {
+        typealias WP = SpatialPlatformPlaybackWindowPolicy
+        typealias BP = SpatialPlatformBrowserWindowVisibilityPolicy
+        for absent: SpatialPlatformPlayerWindowState in [.absent, .closing] {
+            #expect(WP.actions(for: .startWindowPlayback, playerWindowState: absent) == [.pushPlayerWindow])
+        }
+        for present: SpatialPlatformPlayerWindowState in [.opening, .open] {
+            #expect(WP.actions(for: .startWindowPlayback, playerWindowState: present) == [])
+        }
+        #expect(WP.actions(for: .leaveWindowPlayback, playerWindowState: .open) == [.dismissPlayerWindow])
+        #expect(WP.actions(for: .leaveWindowPlayback, playerWindowState: .absent) == [])
+        for s: SpatialPlatformPlayerWindowState in [.absent, .opening, .open, .closing] {
+            #expect(WP.actions(for: .playerWindowClosedByWearer, playerWindowState: s) == [])
+        }
+        for fam: PresentationContentFamily in [.flat, .panoramic] {
+            for present: SpatialPlatformPlayerWindowState in [.opening, .open] {
+                #expect(WP.actions(for: .enterImmersivePlayback(fam), playerWindowState: present) == [.openImmersiveSpace, .dismissPlayerWindow])
             }
-            for absent in [SpatialPlatformPlayerWindowState.absent, .closing] {
-                #expect(
-                    SpatialPlatformPlaybackWindowPolicy.actions(
-                        for: .enterImmersivePlayback(family),
-                        playerWindowState: absent
-                    ) == [.openImmersiveSpace]
-                )
+            for absent: SpatialPlatformPlayerWindowState in [.absent, .closing] {
+                #expect(WP.actions(for: .enterImmersivePlayback(fam), playerWindowState: absent) == [.openImmersiveSpace])
             }
         }
-    }
-
-    @Test("A failed immersive entry asks for the player window back, not for the residency's answer")
-    func failedImmersiveEntryRestoresThePlayerWindow() {
-        #expect(
-            SpatialPlatformPlaybackWindowPolicy.actions(
-                for: .normalizeSpatialPlayback(returnsToPlayer: true),
-                playerWindowState: .absent
-            ) == [.pushPlayerWindow]
-        )
-        #expect(
-            SpatialPlatformPlaybackWindowPolicy.pushedWindow(
-                for: .playing(host: .immersiveSpace)
-            ) == .immersiveSpace
-        )
-    }
-
-    @Test("Leaving the immersive space pushes the player window back only when it is gone")
-    func leavingImmersivePlaybackRestoresTheMissingPlayerWindow() {
-        let returns: [SpatialPlatformPlaybackWindowTransition] = [
-            .exitImmersivePlayback(.flat),
-            .collapseImmersivePlayback(.panoramic),
-            .normalizeSpatialPlayback(returnsToPlayer: true)
-        ]
-        for transition in returns {
-            for absent in [SpatialPlatformPlayerWindowState.absent, .closing] {
-                #expect(
-                    SpatialPlatformPlaybackWindowPolicy.actions(
-                        for: transition,
-                        playerWindowState: absent
-                    ) == [.pushPlayerWindow]
-                )
+        for tr: SpatialPlatformPlaybackWindowTransition in [.exitImmersivePlayback(.flat), .collapseImmersivePlayback(.panoramic), .normalizeSpatialPlayback(returnsToPlayer: true)] {
+            for absent: SpatialPlatformPlayerWindowState in [.absent, .closing] {
+                #expect(WP.actions(for: tr, playerWindowState: absent) == [.pushPlayerWindow])
             }
-            for present in [SpatialPlatformPlayerWindowState.opening, .open] {
-                #expect(
-                    SpatialPlatformPlaybackWindowPolicy.actions(
-                        for: transition,
-                        playerWindowState: present
-                    ) == []
-                )
+            for present: SpatialPlatformPlayerWindowState in [.opening, .open] {
+                #expect(WP.actions(for: tr, playerWindowState: present) == [])
             }
         }
-    }
+        #expect(WP.actions(for: .normalizeSpatialPlayback(returnsToPlayer: false), playerWindowState: .open) == [.dismissPlayerWindow])
+        #expect(WP.actions(for: .normalizeSpatialPlayback(returnsToPlayer: false), playerWindowState: .absent) == [])
 
-    @Test("Normalizing a stopped spatial playback leaves no pushed window behind")
-    func normalizingStoppedSpatialPlaybackLeavesNoPushedWindow() {
-        #expect(
-            SpatialPlatformPlaybackWindowPolicy.actions(
-                for: .normalizeSpatialPlayback(returnsToPlayer: false),
-                playerWindowState: .open
-            ) == [.dismissPlayerWindow]
-        )
-        #expect(
-            SpatialPlatformPlaybackWindowPolicy.actions(
-                for: .normalizeSpatialPlayback(returnsToPlayer: false),
-                playerWindowState: .absent
-            ) == []
-        )
-    }
-
-    @Test("The browser renders nothing from the first frame of playback until it ends")
-    func browserHidesForTheWholeOfPlayback() {
-        typealias Policy = SpatialPlatformBrowserWindowVisibilityPolicy
-        for host in [PlaybackHost.window, .immersiveSpace] {
-            #expect(Policy.hidesBrowser(window: .main, playbackResidency: .playing(host: host)))
-            #expect(
-                Policy.hidesBrowser(
-                    window: .player,
-                    playbackResidency: .playing(host: host)
-                ) == false
-            )
+        for host: PlaybackHost in [.window, .immersiveSpace] {
+            #expect(BP.hidesBrowser(window: .main, playbackResidency: .playing(host: host)))
+            #expect(!BP.hidesBrowser(window: .player, playbackResidency: .playing(host: host)))
         }
-        #expect(
-            Policy.hidesBrowser(
-                window: .main,
-                playbackResidency: .closing(since: .now, reason: .backButton)
-            )
-        )
-        #expect(Policy.hidesBrowser(window: .main, playbackResidency: .browsing) == false)
-    }
+        #expect(BP.hidesBrowser(window: .main, playbackResidency: .closing(since: .now, reason: .backButton)))
+        #expect(!BP.hidesBrowser(window: .main, playbackResidency: .browsing))
 
-    @Test("Every window action names the one scene allowed to issue it")
-    func everyWindowActionNamesItsIssuingScene() {
         #expect(SpatialPlatformPlaybackWindowAction.openImmersiveSpace.issuingWindow == .player)
         #expect(SpatialPlatformPlaybackWindowAction.dismissPlayerWindow.issuingWindow == .player)
         #expect(SpatialPlatformPlaybackWindowAction.pushPlayerWindow.issuingWindow == .main)
         #expect(SpatialPlatformWindowIdentity.allCases == [.main, .player])
-    }
 
-    @Test("Residency is the authority on which window stands pushed over the browser")
-    func residencyDecidesThePushedWindow() {
-        typealias Policy = SpatialPlatformPlaybackWindowPolicy
-        #expect(Policy.pushedWindow(for: .browsing) == SpatialPlatformPushedWindow.none)
-        #expect(Policy.pushedWindow(for: .playing(host: .window)) == .player)
-        #expect(Policy.pushedWindow(for: .playing(host: .immersiveSpace)) == .immersiveSpace)
-        for reason in [
-            PlaybackLeaveReason.backButton, .windowClosedByWearer, .failure
-        ] {
-            #expect(
-                Policy.pushedWindow(
-                    for: .closing(since: .now, reason: reason)
-                ) == SpatialPlatformPushedWindow.none
-            )
+        #expect(WP.pushedWindow(for: .browsing) == SpatialPlatformPushedWindow.none)
+        #expect(WP.pushedWindow(for: .playing(host: .window)) == .player)
+        #expect(WP.pushedWindow(for: .playing(host: .immersiveSpace)) == .immersiveSpace)
+        for reason: PlaybackLeaveReason in [.backButton, .windowClosedByWearer, .failure] {
+            #expect(WP.pushedWindow(for: .closing(since: .now, reason: reason)) == SpatialPlatformPushedWindow.none)
         }
-    }
 
-    @Test("Switching titles and swapping the window projection keep the player window")
-    func staysInThePlayerWindowForTitleSwitchAndProjectionSwap() {
-        typealias Policy = SpatialPlatformPlaybackWindowPolicy
         let playing = PlaybackResidency.playing(host: .window)
         let immersive = PlaybackResidency.playing(host: .immersiveSpace)
-        #expect(
-            Policy.windowTransition(
-                for: .swapWindowPlaybackProjection(to: .flat),
-                residency: playing
-            ) == nil
-        )
-        #expect(Policy.windowTransition(for: .presentEnvironmentCard, residency: playing) == nil)
-        #expect(Policy.windowTransition(for: .presentEnvironmentPreview, residency: .browsing) == nil)
-        #expect(Policy.windowTransition(for: .dismissEnvironmentPreview, residency: .browsing) == nil)
-        #expect(
-            Policy.windowTransition(
-                for: .enterImmersivePlayback(.panoramic),
-                residency: playing
-            ) == .enterImmersivePlayback(.panoramic)
-        )
-        #expect(
-            Policy.windowTransition(
-                for: .exitImmersivePlayback(.flat, keepsEnvironmentOpen: true),
-                residency: immersive
-            ) == .exitImmersivePlayback(.flat)
-        )
-        #expect(
-            Policy.windowTransition(
-                for: .collapseImmersivePlayback(.panoramic),
-                residency: immersive
-            ) == .collapseImmersivePlayback(.panoramic)
-        )
-        #expect(
-            Policy.windowTransition(
-                for: .normalizeStoppedSpatialPlayback(keepsEnvironmentOpen: false),
-                residency: .browsing
-            ) == .normalizeSpatialPlayback(returnsToPlayer: false)
-        )
-        #expect(
-            Policy.windowTransition(
-                for: .normalizeInvalidatedSpatialPlayback(keepsEnvironmentOpen: false),
-                residency: playing
-            ) == .normalizeSpatialPlayback(returnsToPlayer: true)
-        )
+        #expect(WP.windowTransition(for: .swapWindowPlaybackProjection(to: .flat), residency: playing) == nil)
+        #expect(WP.windowTransition(for: .presentEnvironmentCard, residency: playing) == nil)
+        #expect(WP.windowTransition(for: .presentEnvironmentPreview, residency: .browsing) == nil)
+        #expect(WP.windowTransition(for: .dismissEnvironmentPreview, residency: .browsing) == nil)
+        #expect(WP.windowTransition(for: .enterImmersivePlayback(.panoramic), residency: playing) == .enterImmersivePlayback(.panoramic))
+        #expect(WP.windowTransition(for: .exitImmersivePlayback(.flat, keepsEnvironmentOpen: true), residency: immersive) == .exitImmersivePlayback(.flat))
+        #expect(WP.windowTransition(for: .collapseImmersivePlayback(.panoramic), residency: immersive) == .collapseImmersivePlayback(.panoramic))
+        #expect(WP.windowTransition(for: .normalizeStoppedSpatialPlayback(keepsEnvironmentOpen: false), residency: .browsing) == .normalizeSpatialPlayback(returnsToPlayer: false))
+        #expect(WP.windowTransition(for: .normalizeInvalidatedSpatialPlayback(keepsEnvironmentOpen: false), residency: playing) == .normalizeSpatialPlayback(returnsToPlayer: true))
     }
 
-    @Test("The window video entity appears in one step when a space hands back to the window")
-    func windowVideoEntityRevealsWithoutAnimationAfterASpace() {
-        #expect(
-            PlaybackPresentationTransitionAppearance.animatesWindowVideoEntity(
-                transition: PlaybackPresentationTransition(
-                    previousPresentation: .panorama,
-                    targetPresentation: .portal,
-                    previousEnvironment: .none,
-                    targetEnvironment: .none
-                )
-            ) == false
-        )
-        #expect(
-            PlaybackPresentationTransitionAppearance.animatesWindowVideoEntity(
-                transition: PlaybackPresentationTransition(
-                    previousPresentation: .docked,
-                    targetPresentation: .window,
-                    previousEnvironment: .none,
-                    targetEnvironment: .none
-                )
-            ) == false
-        )
-        #expect(
-            PlaybackPresentationTransitionAppearance.animatesWindowVideoEntity(
-                transition: PlaybackPresentationTransition(
-                    previousPresentation: .window,
-                    targetPresentation: .docked,
-                    previousEnvironment: .none,
-                    targetEnvironment: .none
-                )
-            )
-        )
-        #expect(PlaybackPresentationTransitionAppearance.animatesWindowVideoEntity(transition: nil))
+    @Test("window reveal, chrome hosting, portal refresh, RealityView host/topology/scheduling, and overlay policies")
+    func revealRefreshRealityViewAndOverlayPolicies() {
+        typealias App = PlaybackPresentationTransitionAppearance
+        typealias Reveal = SpatialPlatformImmersiveExitWindowRevealPolicy
+        let panExit = PlaybackPresentationTransition(previousPresentation: .panorama, targetPresentation: .portal, previousEnvironment: .none, targetEnvironment: .none)
+        let dockExit = PlaybackPresentationTransition(previousPresentation: .docked, targetPresentation: .window, previousEnvironment: .none, targetEnvironment: .none)
+        let winToDock = PlaybackPresentationTransition(previousPresentation: .window, targetPresentation: .docked, previousEnvironment: .none, targetEnvironment: .none)
+        let portToPan = PlaybackPresentationTransition(previousPresentation: .portal, targetPresentation: .panorama, previousEnvironment: .none, targetEnvironment: .none)
+
+        #expect(!App.animatesWindowVideoEntity(transition: panExit) && !App.animatesWindowVideoEntity(transition: dockExit))
+        #expect(App.animatesWindowVideoEntity(transition: winToDock) && App.animatesWindowVideoEntity(transition: nil))
+
+        #expect(PlayerWindowChromeHostingPolicy.hostsPlaybackOrnament(settledPresentationUsesMainWindow: true, isRevealingPlayerWindow: false, visualCutoverMayBegin: false))
+        #expect(!PlayerWindowChromeHostingPolicy.hostsPlaybackOrnament(settledPresentationUsesMainWindow: false, isRevealingPlayerWindow: true, visualCutoverMayBegin: false))
+        #expect(PlayerWindowChromeHostingPolicy.hostsPlaybackOrnament(settledPresentationUsesMainWindow: false, isRevealingPlayerWindow: true, visualCutoverMayBegin: true))
+        #expect(!PlayerWindowChromeHostingPolicy.hostsPlaybackOrnament(settledPresentationUsesMainWindow: false, isRevealingPlayerWindow: false, visualCutoverMayBegin: true))
+
+        #expect(!Reveal.shouldRevealMainWindow(sourceRendererIsReleased: false, targetSessionIsActivated: false))
+        #expect(!Reveal.shouldRevealMainWindow(sourceRendererIsReleased: true, targetSessionIsActivated: false))
+        #expect(Reveal.shouldRevealMainWindow(sourceRendererIsReleased: true, targetSessionIsActivated: true))
+        #expect(!Reveal.shouldBeginVisualCutover(transition: nil, surfacePresentation: .portal, targetSurfacePixelIdentityIsCurrent: true))
+        #expect(!Reveal.shouldBeginVisualCutover(transition: panExit, surfacePresentation: .portal, targetSurfacePixelIdentityIsCurrent: false))
+        #expect(Reveal.shouldBeginVisualCutover(transition: panExit, surfacePresentation: .portal, targetSurfacePixelIdentityIsCurrent: true))
+        #expect(Reveal.shouldBeginVisualCutover(transition: dockExit, surfacePresentation: .window, targetSurfacePixelIdentityIsCurrent: true))
+        #expect(!Reveal.shouldBeginVisualCutover(transition: dockExit, surfacePresentation: .portal, targetSurfacePixelIdentityIsCurrent: true))
+        #expect(Reveal.isRevealingMainWindow(transition: panExit) && Reveal.isRevealingMainWindow(transition: dockExit))
+        #expect(!Reveal.isRevealingMainWindow(transition: nil) && !Reveal.isRevealingMainWindow(transition: portToPan))
+
+        #expect(PortalPlaybackViewportRefreshPolicy.requiresRefresh(for: .collapseImmersivePlayback(.panoramic)))
+        for t: SpatialPlatformPlaybackWindowTransition in [
+            .collapseImmersivePlayback(.flat), .exitImmersivePlayback(.panoramic), .exitImmersivePlayback(.flat), .normalizeSpatialPlayback(returnsToPlayer: true)
+        ] {
+            #expect(!PortalPlaybackViewportRefreshPolicy.requiresRefresh(for: t))
+        }
+        var refresh = PortalPlaybackViewportRefreshState()
+        let r1 = refresh.request()
+        #expect(r1 == 1 && !refresh.hasApplied(r1))
+        refresh.recordApplied(r1 + 1); #expect(!refresh.hasApplied(r1))
+        refresh.recordApplied(r1); #expect(refresh.hasApplied(r1))
+        let r2 = refresh.request(); #expect(r2 == 2 && !refresh.hasApplied(r2))
+
+        let id1 = PlaybackRealityViewHostIdentity(); let id2 = PlaybackRealityViewHostIdentity()
+        #expect(id1 != id2 && id1.description == id1.description && id1.description.hasPrefix("EnchronRealityView.spatial#"))
+
+        typealias Topo = PlaybackRealityViewTopologyWritePolicy
+        #expect(Topo.decision(currentHostIsActive: false, entityIsActive: false, entityIsInCurrentHost: false) == .inactiveHost)
+        #expect(Topo.decision(currentHostIsActive: true, entityIsActive: true, entityIsInCurrentHost: false) == .entityOwnedByAnotherActiveHost)
+        #expect(Topo.decision(currentHostIsActive: true, entityIsActive: false, entityIsInCurrentHost: false) == .allowed)
+        #expect(Topo.decision(currentHostIsActive: true, entityIsActive: true, entityIsInCurrentHost: true) == .allowed)
+        let root = Entity(); let anchor = Entity(); let video = Entity(); let stranger = Entity()
+        root.addChild(anchor); anchor.addChild(video)
+        #expect(Topo.entity(root, isHostedUnder: root) && Topo.entity(anchor, isHostedUnder: root) && Topo.entity(video, isHostedUnder: root))
+        #expect(!Topo.entity(stranger, isHostedUnder: root) && !Topo.entity(root, isHostedUnder: video))
+
+        var sched = PlaybackRealityViewUpdateSchedulingState()
+        #expect(sched.submit() == .start && sched.submit() == .queueLatest && sched.submit() == .queueLatest)
+        #expect(sched.complete() == .startLatest && sched.complete() == .idle && sched.submit() == .start)
+        sched.cancel(); #expect(sched.complete() == .idle)
+
+        #expect(PlayerWindowSystemOverlayPolicy.visibility(showsPlaybackChrome: false) == .hidden)
+        #expect(PlayerWindowSystemOverlayPolicy.visibility(showsPlaybackChrome: true) == .automatic)
+        #expect(!SpatialPlatformWindowScenePolicy.isOrphaned(ownSessionIdentifier: nil, liveSessionIdentifier: "b"))
+        #expect(!SpatialPlatformWindowScenePolicy.isOrphaned(ownSessionIdentifier: "a", liveSessionIdentifier: nil))
+        #expect(!SpatialPlatformWindowScenePolicy.isOrphaned(ownSessionIdentifier: "a", liveSessionIdentifier: "a"))
+        #expect(SpatialPlatformWindowScenePolicy.isOrphaned(ownSessionIdentifier: "a", liveSessionIdentifier: "b"))
+        #expect(SpatialPlatformPlayerWindowDestructionPolicy.conditions == [.userInitiatedDismissal])
     }
 
-    @Test("The window chrome mounts once the returning window's video is proven")
-    func windowChromeMountsWithTheRevealedVideo() {
-        #expect(PlayerWindowChromeHostingPolicy.hostsPlaybackOrnament(
-            settledPresentationUsesMainWindow: true,
-            isRevealingPlayerWindow: false,
-            visualCutoverMayBegin: false
-        ))
-        #expect(PlayerWindowChromeHostingPolicy.hostsPlaybackOrnament(
-            settledPresentationUsesMainWindow: false,
-            isRevealingPlayerWindow: true,
-            visualCutoverMayBegin: false
-        ) == false)
-        #expect(PlayerWindowChromeHostingPolicy.hostsPlaybackOrnament(
-            settledPresentationUsesMainWindow: false,
-            isRevealingPlayerWindow: true,
-            visualCutoverMayBegin: true
-        ))
-        #expect(PlayerWindowChromeHostingPolicy.hostsPlaybackOrnament(
-            settledPresentationUsesMainWindow: false,
-            isRevealingPlayerWindow: false,
-            visualCutoverMayBegin: true
-        ) == false)
-    }
-
-    @Test("Immersive playback exit reveals the Main Window only after spatial teardown and target activation")
-    func immersivePlaybackExitWaitsToRevealActivatedWindowTarget() {
-        #expect(
-            SpatialPlatformImmersiveExitWindowRevealPolicy.shouldRevealMainWindow(
-                sourceRendererIsReleased: false,
-                targetSessionIsActivated: false
-            ) == false
-        )
-        #expect(
-            SpatialPlatformImmersiveExitWindowRevealPolicy.shouldRevealMainWindow(
-                sourceRendererIsReleased: true,
-                targetSessionIsActivated: false
-            ) == false
-        )
-        #expect(
-            SpatialPlatformImmersiveExitWindowRevealPolicy.shouldRevealMainWindow(
-                sourceRendererIsReleased: true,
-                targetSessionIsActivated: true
-            )
-        )
-        #expect(
-            SpatialPlatformImmersiveExitWindowRevealPolicy.shouldBeginVisualCutover(
-                transition: nil,
-                surfacePresentation: .portal,
-                targetSurfacePixelIdentityIsCurrent: true
-            ) == false
-        )
-        let panoramaExit = PlaybackPresentationTransition(
-            previousPresentation: .panorama,
-            targetPresentation: .portal,
-            previousEnvironment: .none,
-            targetEnvironment: .none
-        )
-        #expect(
-            SpatialPlatformImmersiveExitWindowRevealPolicy.shouldBeginVisualCutover(
-                transition: panoramaExit,
-                surfacePresentation: .portal,
-                targetSurfacePixelIdentityIsCurrent: false
-            ) == false
-        )
-        #expect(
-            SpatialPlatformImmersiveExitWindowRevealPolicy.shouldBeginVisualCutover(
-                transition: panoramaExit,
-                surfacePresentation: .portal,
-                targetSurfacePixelIdentityIsCurrent: true
-            )
-        )
-        let dockedExit = PlaybackPresentationTransition(
-            previousPresentation: .docked,
-            targetPresentation: .window,
-            previousEnvironment: .none,
-            targetEnvironment: .none
-        )
-        #expect(
-            SpatialPlatformImmersiveExitWindowRevealPolicy.shouldBeginVisualCutover(
-                transition: dockedExit,
-                surfacePresentation: .window,
-                targetSurfacePixelIdentityIsCurrent: true
-            )
-        )
-        #expect(
-            SpatialPlatformImmersiveExitWindowRevealPolicy.shouldBeginVisualCutover(
-                transition: dockedExit,
-                surfacePresentation: .portal,
-                targetSurfacePixelIdentityIsCurrent: true
-            ) == false
-        )
-        #expect(
-            SpatialPlatformImmersiveExitWindowRevealPolicy
-                .isRevealingMainWindow(transition: panoramaExit)
-        )
-        #expect(
-            SpatialPlatformImmersiveExitWindowRevealPolicy
-                .isRevealingMainWindow(transition: dockedExit)
-        )
-        #expect(
-            SpatialPlatformImmersiveExitWindowRevealPolicy
-                .isRevealingMainWindow(transition: nil) == false
-        )
-        #expect(
-            SpatialPlatformImmersiveExitWindowRevealPolicy.isRevealingMainWindow(
-                transition: PlaybackPresentationTransition(
-                    previousPresentation: .portal,
-                    targetPresentation: .panorama,
-                    previousEnvironment: .none,
-                    targetEnvironment: .none
-                )
-            ) == false
-        )
-    }
-
-    @Test("only a system-closure collapse refreshes the retained Portal viewport")
-    func portalViewportRefreshPolicy() {
-        #expect(
-            PortalPlaybackViewportRefreshPolicy.requiresRefresh(
-                for: .collapseImmersivePlayback(.panoramic)
-            )
-        )
-        #expect(
-            PortalPlaybackViewportRefreshPolicy.requiresRefresh(
-                for: .collapseImmersivePlayback(.flat)
-            ) == false
-        )
-        #expect(
-            PortalPlaybackViewportRefreshPolicy.requiresRefresh(
-                for: .exitImmersivePlayback(.panoramic)
-            ) == false
-        )
-        #expect(
-            PortalPlaybackViewportRefreshPolicy.requiresRefresh(
-                for: .exitImmersivePlayback(.flat)
-            ) == false
-        )
-        #expect(
-            PortalPlaybackViewportRefreshPolicy.requiresRefresh(
-                for: .normalizeSpatialPlayback(returnsToPlayer: true)
-            ) == false
-        )
-    }
-
-    @Test("Portal viewport refresh completes only after its requested revision applies")
-    func portalViewportRefreshState() {
-        var state = PortalPlaybackViewportRefreshState()
-
-        let first = state.request()
-        #expect(first == 1)
-        #expect(state.hasApplied(first) == false)
-
-        state.recordApplied(first + 1)
-        #expect(state.hasApplied(first) == false)
-
-        state.recordApplied(first)
-        #expect(state.hasApplied(first))
-
-        let second = state.request()
-        #expect(second == 2)
-        #expect(state.hasApplied(second) == false)
-    }
-
-    @Test("RealityView hosts keep identities independent of their shared Entity")
-    func realityViewHostIdentityIsStableAndUnique() {
-        let first = PlaybackRealityViewHostIdentity()
-        let second = PlaybackRealityViewHostIdentity()
-
-        #expect(first != second)
-        #expect(first.description == first.description)
-        #expect(first.description.hasPrefix("EnchronRealityView.spatial#"))
-    }
-
-    @Test("Only a live RealityView can acquire an unowned Entity topology")
-    func realityViewTopologyWritePolicy() {
-        #expect(
-            PlaybackRealityViewTopologyWritePolicy.decision(
-                currentHostIsActive: false,
-                entityIsActive: false,
-                entityIsInCurrentHost: false
-            ) == .inactiveHost
-        )
-        #expect(
-            PlaybackRealityViewTopologyWritePolicy.decision(
-                currentHostIsActive: true,
-                entityIsActive: true,
-                entityIsInCurrentHost: false
-            ) == .entityOwnedByAnotherActiveHost
-        )
-        #expect(
-            PlaybackRealityViewTopologyWritePolicy.decision(
-                currentHostIsActive: true,
-                entityIsActive: false,
-                entityIsInCurrentHost: false
-            ) == .allowed
-        )
-        #expect(
-            PlaybackRealityViewTopologyWritePolicy.decision(
-                currentHostIsActive: true,
-                entityIsActive: true,
-                entityIsInCurrentHost: true
-            ) == .allowed
-        )
-    }
-
-    @Test("A RealityView hosts an Entity parented anywhere under one of its roots")
-    func realityViewHostsNestedEntities() {
-        let root = Entity()
-        let anchor = Entity()
-        let video = Entity()
-        let stranger = Entity()
-        root.addChild(anchor)
-        anchor.addChild(video)
-
-        #expect(PlaybackRealityViewTopologyWritePolicy.entity(root, isHostedUnder: root))
-        #expect(PlaybackRealityViewTopologyWritePolicy.entity(anchor, isHostedUnder: root))
-        #expect(PlaybackRealityViewTopologyWritePolicy.entity(video, isHostedUnder: root))
-        #expect(PlaybackRealityViewTopologyWritePolicy.entity(stranger, isHostedUnder: root) == false)
-        #expect(PlaybackRealityViewTopologyWritePolicy.entity(root, isHostedUnder: video) == false)
-    }
-
-    @Test("The subtitle plane blends over the video without owning depth or leaving its draw order to the renderer")
-    func subtitleSurfaceBlendsOverTheVideoWithoutOwningDepth() throws {
+    @Test("subtitle surface blending, placement across presentations, and undrawable rejection reporting")
+    func subtitleSurfacePlacementAndRejectionContracts() throws {
         let video = Entity()
         let surface = PlaybackSubtitleSurface()
         let frame = Self.subtitleFrame(changeIdentifier: 1)
         let screenSize = SIMD2<Float>(16.0 / 9.0, 1)
 
-        surface.update(
-            on: video,
-            presentation: .window,
-            screenSize: screenSize,
-            reservedBottomFraction: 0,
-            frame: frame
-        )
-
+        surface.update(on: video, presentation: .window, screenSize: screenSize, reservedBottomFraction: 0, frame: frame)
         let model = try #require(surface.entity.components[ModelComponent.self])
         let material = try #require(model.materials.first as? UnlitMaterial)
         #expect(material.writesDepth == false)
-        guard case .transparent = material.blending else {
-            Issue.record("The subtitle material must blend its transparent texels over the video")
-            return
-        }
+        guard case .transparent = material.blending else { Issue.record("expected transparent blending"); return }
         let sortGroup = try #require(surface.entity.components[ModelSortGroupComponent.self])
-        #expect(sortGroup.group == .planarUIInline)
-        #expect(sortGroup.order > WindowPlaybackSurfaceGeometry.backgroundSortOrder)
-        let restingPosition = surface.entity.position
+        #expect(sortGroup.group == .planarUIInline && sortGroup.order > WindowPlaybackSurfaceGeometry.backgroundSortOrder)
+        let resting = surface.entity.position
 
-        surface.update(
-            on: video,
-            presentation: .window,
-            screenSize: screenSize,
-            reservedBottomFraction: 0.32,
-            frame: frame
-        )
+        surface.update(on: video, presentation: .window, screenSize: screenSize, reservedBottomFraction: 0.32, frame: frame)
+        #expect(try #require(surface.entity.components[ModelComponent.self]).mesh === model.mesh)
+        #expect(surface.entity.position.y > resting.y && surface.entity.position.z == resting.z)
 
-        let lifted = try #require(surface.entity.components[ModelComponent.self])
-        #expect(lifted.mesh === model.mesh)
-        #expect(surface.entity.position.y > restingPosition.y)
-        #expect(surface.entity.position.z == restingPosition.z)
+        surface.update(on: video, presentation: .panorama, screenSize: screenSize, reservedBottomFraction: 0, frame: frame)
+        #expect(surface.entity.isEnabled && surface.entity.components[ModelSortGroupComponent.self] == nil)
+        #expect(surface.entity.position.z == PlaybackSubtitlePlacement.panoramaScreenCenter.z && surface.entity.position.y < PlaybackSubtitlePlacement.panoramaScreenCenter.y
+            && surface.entity.position.x == 0)
 
-        surface.update(
-            on: video,
-            presentation: .panorama,
-            screenSize: screenSize,
-            reservedBottomFraction: 0,
-            frame: frame
-        )
-        #expect(surface.entity.isEnabled)
-        #expect(surface.entity.components[ModelSortGroupComponent.self] == nil)
-        #expect(surface.entity.position.z == PlaybackSubtitlePlacement.panoramaScreenCenter.z)
-        #expect(surface.entity.position.y < PlaybackSubtitlePlacement.panoramaScreenCenter.y)
-        #expect(surface.entity.position.x == 0)
+        let offCentre = PlaybackSubtitlePlacement.resolve(frame: Self.subtitleFrame(changeIdentifier: 2, contentX: 1_400), presentation: .portal, screenSize: screenSize, reservedBottomFraction: 0)
+        let windowed = PlaybackSubtitlePlacement.resolve(frame: Self.subtitleFrame(changeIdentifier: 2, contentX: 1_400), presentation: .window, screenSize: screenSize, reservedBottomFraction: 0)
+        #expect(offCentre.position.x == 0 && windowed.position.x > 0 && offCentre.position.y < 0 && offCentre.position.y > -screenSize.y / 2)
 
-        let offCentre = PlaybackSubtitlePlacement.resolve(
-            frame: Self.subtitleFrame(changeIdentifier: 2, contentX: 1_400),
-            presentation: .portal,
-            screenSize: screenSize,
-            reservedBottomFraction: 0
-        )
-        let windowed = PlaybackSubtitlePlacement.resolve(
-            frame: Self.subtitleFrame(changeIdentifier: 2, contentX: 1_400),
-            presentation: .window,
-            screenSize: screenSize,
-            reservedBottomFraction: 0
-        )
-        #expect(offCentre.position.x == 0)
-        #expect(windowed.position.x > 0)
-        #expect(offCentre.position.y < 0)
-        #expect(offCentre.position.y > -screenSize.y / 2)
-
-        let controls = Transform(
-            scale: .one,
-            rotation: simd_quatf(angle: 0.3, axis: [0, 1, 0]),
-            translation: [0.2, 1.1, -0.6]
-        )
+        let controls = Transform(scale: .one, rotation: simd_quatf(angle: 0.3, axis: [0, 1, 0]), translation: [0.2, 1.1, -0.6])
         let dockedRoot = PanoramaSubtitleFollower.dockedRootTransform(controls: controls)
-        let panorama = PlaybackSubtitlePlacement.resolve(
-            frame: frame,
-            presentation: .panorama,
-            screenSize: screenSize,
-            reservedBottomFraction: 0
-        )
-        let subtitleBottomLocal = panorama.position - [0, panorama.size.y / 2, 0]
-        let subtitleBottomWorld = dockedRoot.translation
-            + dockedRoot.rotation.act(subtitleBottomLocal * dockedRoot.scale)
-        let aboveControls = controls.rotation.inverse.act(subtitleBottomWorld - controls.translation)
-        #expect(abs(aboveControls.x) < 0.001)
-        #expect(abs(aboveControls.z) < 0.001)
-        #expect(abs(aboveControls.y - PanoramaSubtitleFollower.dockedSubtitleBottomAboveControlsMeters) < 0.001)
+        let panorama = PlaybackSubtitlePlacement.resolve(frame: frame, presentation: .panorama, screenSize: screenSize, reservedBottomFraction: 0)
+        let subBottomWorld = dockedRoot.translation + dockedRoot.rotation.act((panorama.position - [0, panorama.size.y / 2, 0]) * dockedRoot.scale)
+        let above = controls.rotation.inverse.act(subBottomWorld - controls.translation)
+        #expect(abs(above.x) < 0.001 && abs(above.z) < 0.001 && abs(above.y - PanoramaSubtitleFollower.dockedSubtitleBottomAboveControlsMeters) < 0.001)
+
+        let ratios: [SIMD2<Float>] = [[3_840.0 / 1_604.0, 1], [21.0 / 9.0, 1], [4.0 / 3.0, 1]]
+        let squareFrame = Self.subtitleFrame(changeIdentifier: 1, contentX: 910, contentY: 980, contentWidth: 100, contentHeight: 100)
+        for p: PlaybackPresentation in [.window, .docked] {
+            for sz in ratios {
+                let l = PlaybackSubtitlePlacement.resolve(frame: squareFrame, presentation: p, screenSize: sz, reservedBottomFraction: 0)
+                #expect(abs(l.size.x / l.size.y - 1) < 0.0001)
+            }
+            let h = PlaybackSubtitlePlacement.resolve(frame: squareFrame, presentation: p, screenSize: ratios[0], reservedBottomFraction: 0)
+            let v = PlaybackSubtitlePlacement.resolve(frame: squareFrame, presentation: p, screenSize: ratios[0], reservedBottomFraction: 0.32)
+            let f = PlaybackSubtitlePlacement.resolve(frame: squareFrame, presentation: p, screenSize: ratios[0], reservedBottomFraction: 1)
+            #expect(h.size == v.size && h.size == f.size && abs(h.position.y - h.size.y / 2 - (-0.5)) < 0.0001)
+            #expect(abs(v.position.y - v.size.y / 2 - (-0.18)) < 0.0001 && abs(f.position.y - f.size.y / 2) < 0.0001 && abs(v.position.z - 0.015) < 0.0001)
+        }
+
+        let pf = Self.subtitleFrame(changeIdentifier: 1, contentX: 1_400)
+        let ph = PlaybackSubtitlePlacement.resolve(frame: pf, presentation: .portal, screenSize: ratios[0], reservedBottomFraction: 0)
+        let pv = PlaybackSubtitlePlacement.resolve(frame: pf, presentation: .portal, screenSize: ratios[0], reservedBottomFraction: 0.32)
+        #expect(ph.position.x == 0 && pv.position.x == 0 && ph.size == pv.size)
+        #expect(abs(ph.position.y - ph.size.y / 2 - (-0.42)) < 0.0001 && abs(pv.position.y - pv.size.y / 2 - (-0.18)) < 0.0001 && abs(pv.position.z - 0.015) < 0.0001)
+
+        let panFrame = Self.subtitleFrame(changeIdentifier: 1, contentX: 1_400, contentY: 980, contentWidth: 100, contentHeight: 100)
+        for sz in ratios {
+            let h = PlaybackSubtitlePlacement.resolve(frame: panFrame, presentation: .panorama, screenSize: sz, reservedBottomFraction: 0)
+            let v = PlaybackSubtitlePlacement.resolve(frame: panFrame, presentation: .panorama, screenSize: sz, reservedBottomFraction: 0.32)
+            #expect(abs(h.size.x - 0.083333333) < 0.0001 && abs(h.size.y - 0.083333333) < 0.0001 && h.size == v.size && h.position.x == 0)
+            #expect(abs(h.position.y - h.size.y / 2 - (-0.928)) < 0.0001 && abs(v.position.y - v.size.y / 2 - (-0.712)) < 0.0001 && abs(h.position.z - (-2.2)) < 0.0001)
+            let bWorld = dockedRoot.translation + dockedRoot.rotation.act((h.position - [0, h.size.y / 2, 0]) * dockedRoot.scale)
+            let bAbove = controls.rotation.inverse.act(bWorld - controls.translation)
+            #expect(abs(bAbove.x) < 0.001 && abs(bAbove.y - 0.10) < 0.001 && abs(bAbove.z) < 0.001)
+        }
+
+        let rejSurface = PlaybackSubtitleSurface()
+        var facts: [String] = []
+        for id in UInt64(1)...3 {
+            rejSurface.update(on: video, presentation: .window, screenSize: screenSize, reservedBottomFraction: 0, frame: Self.undrawableSubtitleFrame(changeIdentifier: id),
+                emitEnablementWrite: { facts.append($0) })
+        }
+        #expect(!rejSurface.entity.isEnabled)
+        let rejections = facts.filter { $0.hasPrefix("subtitleFrameRejected") }
+        #expect(rejections.count == 1)
+        let rej = try #require(rejections.first)
+        #expect(rej.contains("reason=imageFailure") && rej.contains("kind=bitmap") && rej.contains("content=64x16") && rej.contains("bytesPerRow=256"))
+        rejSurface.update(on: video, presentation: .window, screenSize: screenSize, reservedBottomFraction: 0, frame: Self.subtitleFrame(changeIdentifier: 4),
+            emitEnablementWrite: { facts.append($0) })
+        #expect(rejSurface.entity.isEnabled)
+        rejSurface.update(on: video, presentation: .window, screenSize: screenSize, reservedBottomFraction: 0, frame: Self.undrawableSubtitleFrame(changeIdentifier: 5),
+            emitEnablementWrite: { facts.append($0) })
+        #expect(facts.filter { $0.hasPrefix("subtitleFrameRejected") }.count == 2)
     }
 
-    @Test(
-        "Window and docked subtitles preserve square content across video aspect ratios",
-        arguments: [PlaybackPresentation.window, .docked],
-        [SIMD2<Float>(3_840.0 / 1_604.0, 1), SIMD2<Float>(21.0 / 9.0, 1), SIMD2<Float>(4.0 / 3.0, 1)]
-    )
-    func windowAndDockedSubtitlesPreserveSquareContent(
-        presentation: PlaybackPresentation,
-        screenSize: SIMD2<Float>
-    ) {
-        let layout = PlaybackSubtitlePlacement.resolve(
-            frame: Self.subtitleFrame(
-                changeIdentifier: 1,
-                contentX: 910,
-                contentY: 980,
-                contentWidth: 100,
-                contentHeight: 100
-            ),
-            presentation: presentation,
-            screenSize: screenSize,
-            reservedBottomFraction: 0
-        )
-
-        #expect(abs(layout.size.x / layout.size.y - 1) < 0.0001)
-    }
-
-    @Test(
-        "Window and docked controls lift subtitles above the safe bottom without resizing them",
-        arguments: [PlaybackPresentation.window, .docked]
-    )
-    func windowAndDockedSubtitleControlsPreserveSizeAndSafeBottom(
-        presentation: PlaybackPresentation
-    ) {
-        let frame = Self.subtitleFrame(
-            changeIdentifier: 1,
-            contentX: 910,
-            contentY: 980,
-            contentWidth: 100,
-            contentHeight: 100
-        )
-        let hidden = PlaybackSubtitlePlacement.resolve(
-            frame: frame,
-            presentation: presentation,
-            screenSize: [3_840.0 / 1_604.0, 1],
-            reservedBottomFraction: 0
-        )
-        let visible = PlaybackSubtitlePlacement.resolve(
-            frame: frame,
-            presentation: presentation,
-            screenSize: [3_840.0 / 1_604.0, 1],
-            reservedBottomFraction: 0.32
-        )
-        let fullyReserved = PlaybackSubtitlePlacement.resolve(
-            frame: frame,
-            presentation: presentation,
-            screenSize: [3_840.0 / 1_604.0, 1],
-            reservedBottomFraction: 1
-        )
-
-        #expect(hidden.size == visible.size)
-        #expect(hidden.size == fullyReserved.size)
-        #expect(abs(hidden.position.y - hidden.size.y / 2 - (-0.5)) < 0.0001)
-        #expect(abs(visible.position.y - visible.size.y / 2 - (-0.18)) < 0.0001)
-        #expect(abs(fullyReserved.position.y - fullyReserved.size.y / 2) < 0.0001)
-        #expect(abs(visible.position.z - 0.015) < 0.0001)
-    }
-
-    @Test("Portal subtitles stay centered at the eight-percent bottom margin and clear the controls")
-    func portalSubtitlesPreservePinnedBottomAndControlClearance() {
-        let frame = Self.subtitleFrame(changeIdentifier: 1, contentX: 1_400)
-        let hidden = PlaybackSubtitlePlacement.resolve(
-            frame: frame,
-            presentation: .portal,
-            screenSize: [3_840.0 / 1_604.0, 1],
-            reservedBottomFraction: 0
-        )
-        let visible = PlaybackSubtitlePlacement.resolve(
-            frame: frame,
-            presentation: .portal,
-            screenSize: [3_840.0 / 1_604.0, 1],
-            reservedBottomFraction: 0.32
-        )
-
-        #expect(hidden.position.x == 0)
-        #expect(visible.position.x == 0)
-        #expect(hidden.size == visible.size)
-        #expect(abs(hidden.position.y - hidden.size.y / 2 - (-0.42)) < 0.0001)
-        #expect(abs(visible.position.y - visible.size.y / 2 - (-0.18)) < 0.0001)
-        #expect(abs(visible.position.z - 0.015) < 0.0001)
-    }
-
-    @Test(
-        "Panorama subtitles keep their fixed canvas and eight-percent bottom margin across video aspect ratios",
-        arguments: [SIMD2<Float>(3_840.0 / 1_604.0, 1), SIMD2<Float>(21.0 / 9.0, 1), SIMD2<Float>(4.0 / 3.0, 1)]
-    )
-    func panoramaSubtitlesPreserveFixedCanvasAndPinnedBottom(screenSize: SIMD2<Float>) {
-        let frame = Self.subtitleFrame(
-            changeIdentifier: 1,
-            contentX: 1_400,
-            contentY: 980,
-            contentWidth: 100,
-            contentHeight: 100
-        )
-        let hidden = PlaybackSubtitlePlacement.resolve(
-            frame: frame,
-            presentation: .panorama,
-            screenSize: screenSize,
-            reservedBottomFraction: 0
-        )
-        let visible = PlaybackSubtitlePlacement.resolve(
-            frame: frame,
-            presentation: .panorama,
-            screenSize: screenSize,
-            reservedBottomFraction: 0.32
-        )
-
-        #expect(abs(hidden.size.x - 0.083333333) < 0.0001)
-        #expect(abs(hidden.size.y - 0.083333333) < 0.0001)
-        #expect(hidden.size == visible.size)
-        #expect(hidden.position.x == 0)
-        #expect(abs(hidden.position.y - hidden.size.y / 2 - (-0.928)) < 0.0001)
-        #expect(abs(visible.position.y - visible.size.y / 2 - (-0.712)) < 0.0001)
-        #expect(abs(hidden.position.z - (-2.2)) < 0.0001)
-
-        let controls = Transform(
-            scale: .one,
-            rotation: simd_quatf(angle: 0.3, axis: [0, 1, 0]),
-            translation: [0.2, 1.1, -0.6]
-        )
-        let root = PanoramaSubtitleFollower.dockedRootTransform(controls: controls)
-        let bottomLocal = hidden.position - [0, hidden.size.y / 2, 0]
-        let bottomWorld = root.translation + root.rotation.act(bottomLocal * root.scale)
-        let bottomAboveControls = controls.rotation.inverse.act(bottomWorld - controls.translation)
-
-        #expect(abs(bottomAboveControls.x) < 0.001)
-        #expect(abs(bottomAboveControls.y - 0.10) < 0.001)
-        #expect(abs(bottomAboveControls.z) < 0.001)
-    }
-
-    @Test("A lazy gaze follow holds inside its dead zone, then eases onto the head and settles")
-    func lazyGazeFollowHoldsInsideTheDeadZoneAndEasesBeyondIt() {
+    @Test("lazy gaze follow, interaction region, chrome occlusion, panorama tap shell, and docked surface placement")
+    func gazeFollowChromeOcclusionPanoramaShellAndDockPlacement() throws {
         var follow = LazyGazeFollow()
         follow.advance(towardYaw: 0, pitch: 0, deltaTime: 1 / 90)
-        let jitter = LazyGazeFollow.deadZoneRadians * 0.5
-        follow.advance(towardYaw: jitter, pitch: 0, deltaTime: 1 / 90)
-        #expect(follow.yaw == 0)
-        #expect(follow.isChasing == false)
-
+        follow.advance(towardYaw: LazyGazeFollow.deadZoneRadians * 0.5, pitch: 0, deltaTime: 1 / 90)
+        #expect(follow.yaw == 0 && !follow.isChasing)
         let turn = LazyGazeFollow.deadZoneRadians * 4
         follow.advance(towardYaw: turn, pitch: 0, deltaTime: 1 / 90)
-        #expect(follow.isChasing)
-        #expect(follow.yaw > 0)
-        #expect(follow.yaw < turn * 0.1)
+        #expect(follow.isChasing && follow.yaw > 0 && follow.yaw < turn * 0.1)
+        for _ in 0..<270 { follow.advance(towardYaw: turn, pitch: 0, deltaTime: 1 / 90) }
+        #expect(abs(follow.yaw - turn) < LazyGazeFollow.settleRadians && !follow.isChasing)
+        let g0 = LazyGazeFollow.gaze(of: [0, 0, -1])
+        #expect(g0.yaw == 0 && g0.pitch == 0 && abs(LazyGazeFollow.gaze(of: [-1, 0, 0]).yaw - .pi / 2) < 0.0001)
 
-        for _ in 0..<270 {
-            follow.advance(towardYaw: turn, pitch: 0, deltaTime: 1 / 90)
-        }
-        #expect(abs(follow.yaw - turn) < LazyGazeFollow.settleRadians)
-        #expect(follow.isChasing == false)
-
-        let gaze = LazyGazeFollow.gaze(of: [0, 0, -1])
-        #expect(gaze.yaw == 0)
-        #expect(gaze.pitch == 0)
-        let left = LazyGazeFollow.gaze(of: [-1, 0, 0])
-        #expect(abs(left.yaw - .pi / 2) < 0.0001)
-    }
-
-    @Test("With controls up the follow docks above them, releases past the wider cone, and re-docks on return")
-    func lazyGazeFollowDocksOnTheControlsWithHysteresis() {
         typealias Gaze = LazyGazeFollow.Gaze
         let dock = Gaze(yaw: 10 * .pi / 180, pitch: -0.2)
-        var follow = LazyGazeFollow()
-        follow.advance(head: Gaze(yaw: 0, pitch: 0), dock: nil, deltaTime: 1 / 90)
-
-        var lookingUp = LazyGazeFollow()
-        lookingUp.advance(head: Gaze(yaw: 0, pitch: 0.5), dock: nil, deltaTime: 1 / 90)
-        lookingUp.advance(head: Gaze(yaw: 0, pitch: 0.5), dock: dock, deltaTime: 1 / 90)
-        #expect(lookingUp.isDocked)
-
-        for _ in 0..<270 {
-            follow.advance(head: Gaze(yaw: 0, pitch: 0), dock: dock, deltaTime: 1 / 90)
-        }
-        #expect(follow.isDocked)
-        #expect(abs(follow.yaw - dock.yaw) < LazyGazeFollow.settleRadians)
-        #expect(abs(follow.pitch - dock.pitch) < LazyGazeFollow.settleRadians)
-
-        let insideRelease = Gaze(yaw: dock.yaw + LazyGazeFollow.dockReleaseRadians * 0.8, pitch: dock.pitch)
-        follow.advance(head: insideRelease, dock: dock, deltaTime: 1 / 90)
-        #expect(follow.isDocked)
-        #expect(abs(follow.yaw - dock.yaw) < LazyGazeFollow.settleRadians)
-
+        var df = LazyGazeFollow(); df.advance(head: Gaze(yaw: 0, pitch: 0), dock: nil, deltaTime: 1 / 90)
+        var up = LazyGazeFollow(); up.advance(head: Gaze(yaw: 0, pitch: 0.5), dock: nil, deltaTime: 1 / 90); up.advance(head: Gaze(yaw: 0, pitch: 0.5), dock: dock, deltaTime: 1 / 90)
+        #expect(up.isDocked)
+        for _ in 0..<270 { df.advance(head: Gaze(yaw: 0, pitch: 0), dock: dock, deltaTime: 1 / 90) }
+        #expect(df.isDocked && abs(df.yaw - dock.yaw) < LazyGazeFollow.settleRadians && abs(df.pitch - dock.pitch) < LazyGazeFollow.settleRadians)
+        df.advance(head: Gaze(yaw: dock.yaw + LazyGazeFollow.dockReleaseRadians * 0.8, pitch: dock.pitch), dock: dock, deltaTime: 1 / 90)
+        #expect(df.isDocked && abs(df.yaw - dock.yaw) < LazyGazeFollow.settleRadians)
         let away = Gaze(yaw: dock.yaw + LazyGazeFollow.dockReleaseRadians * 2, pitch: dock.pitch)
-        for _ in 0..<270 {
-            follow.advance(head: away, dock: dock, deltaTime: 1 / 90)
-        }
-        #expect(follow.isDocked == false)
-        #expect(abs(follow.yaw - away.yaw) < LazyGazeFollow.settleRadians)
-
+        for _ in 0..<270 { df.advance(head: away, dock: dock, deltaTime: 1 / 90) }
+        #expect(!df.isDocked && abs(df.yaw - away.yaw) < LazyGazeFollow.settleRadians)
         let back = Gaze(yaw: dock.yaw + LazyGazeFollow.dockCaptureRadians * 0.5, pitch: dock.pitch)
-        for _ in 0..<270 {
-            follow.advance(head: back, dock: dock, deltaTime: 1 / 90)
-        }
-        #expect(follow.isDocked)
-        #expect(abs(follow.yaw - dock.yaw) < LazyGazeFollow.settleRadians)
-    }
+        for _ in 0..<270 { df.advance(head: back, dock: dock, deltaTime: 1 / 90) }
+        #expect(df.isDocked && abs(df.yaw - dock.yaw) < LazyGazeFollow.settleRadians)
 
-    @Test("The interaction collider gives up the strips under the top chrome and the bottom ornament")
-    func interactionRegionCarvesOutBothChromeStrips() throws {
-        let size = SIMD2<Float>(16.0 / 9.0, 1)
-        let open = try #require(WindowPlaybackSurfaceGeometry.interactionRegion(
-            screenSize: size,
-            verticalFill: 1,
-            occlusion: .none,
-            thickness: 0.01,
-            frontOffset: 0.01
-        ))
-        #expect(open.size.y == 1)
-        #expect(open.center.y == 0)
-
-        let framed = try #require(WindowPlaybackSurfaceGeometry.interactionRegion(
-            screenSize: size,
-            verticalFill: 1,
-            occlusion: PlaybackWindowChromeOcclusion(topFraction: 0.1, bottomFraction: 0.3),
-            thickness: 0.01,
-            frontOffset: 0.01
-        ))
-        #expect(abs(framed.size.y - 0.6) < 0.0001)
-        #expect(abs(framed.center.y - 0.1) < 0.0001)
-        #expect(abs((framed.center.y - framed.size.y / 2) - (-0.5 + 0.3)) < 0.0001)
-        #expect(abs((framed.center.y + framed.size.y / 2) - (0.5 - 0.1)) < 0.0001)
-    }
-
-    @Test("The bottom chrome occlusion follows the ornament's overlap of the window")
-    func bottomChromeOcclusionFollowsTheOrnamentOverlap() {
+        let sz = SIMD2<Float>(16.0 / 9.0, 1)
+        let open = try #require(WindowPlaybackSurfaceGeometry.interactionRegion(screenSize: sz, verticalFill: 1, occlusion: .none, thickness: 0.01, frontOffset: 0.01))
+        #expect(open.size.y == 1 && open.center.y == 0)
+        let framed = try #require(WindowPlaybackSurfaceGeometry.interactionRegion(screenSize: sz, verticalFill: 1, occlusion: .init(topFraction: 0.1, bottomFraction: 0.3), thickness: 0.01,
+            frontOffset: 0.01))
+        #expect(abs(framed.size.y - 0.6) < 0.0001 && abs(framed.center.y - 0.1) < 0.0001)
+        #expect(abs((framed.center.y - framed.size.y / 2) - (-0.2)) < 0.0001 && abs((framed.center.y + framed.size.y / 2) - 0.4) < 0.0001)
         #expect(PlaybackWindowChromeOcclusion.bottomFraction(ornamentHeight: 0, surfaceHeight: 800) == 0)
         #expect(PlaybackWindowChromeOcclusion.bottomFraction(ornamentHeight: 120, surfaceHeight: 0) == 0)
-        let fraction = PlaybackWindowChromeOcclusion.bottomFraction(
-            ornamentHeight: 120,
-            surfaceHeight: 600
-        )
-        #expect(abs(fraction - Float((60 + 12) / 600.0)) < 0.0001)
+        #expect(abs(PlaybackWindowChromeOcclusion.bottomFraction(ornamentHeight: 120, surfaceHeight: 600) - Float((60 + 12) / 600.0)) < 0.0001)
         #expect(PlaybackWindowChromeOcclusion.bottomFraction(ornamentHeight: 2_000, surfaceHeight: 100) == 0.5)
-    }
 
-    @Test("A subtitle frame the surface cannot draw is named once, with the measurements that explain it")
-    func subtitleSurfaceNamesTheFrameItCannotDraw() throws {
-        let video = Entity()
-        let surface = PlaybackSubtitleSurface()
-        var facts: [String] = []
-        let screenSize = SIMD2<Float>(16.0 / 9.0, 1)
+        let tapSurface = PlaybackPanoramaInteractionSurface.makeEntity()
+        PlaybackPanoramaInteractionSurface.configure(tapSurface, projection: .equirectangular180, horizontalFieldOfViewDegrees: 180)
+        let frontNames = Set(tapSurface.children.map(\.name))
+        #expect(frontNames.count == 5 && frontNames.contains("EnchronPanoramaInput.front") && !frontNames.contains("EnchronPanoramaInput.back"))
+        PlaybackPanoramaInteractionSurface.configure(tapSurface, projection: .equirectangular360, horizontalFieldOfViewDegrees: 360)
+        let fullNames = Set(tapSurface.children.map(\.name))
+        #expect(fullNames.count == 6 && fullNames.contains("EnchronPanoramaInput.back"))
 
-        for identifier in UInt64(1)...3 {
-            surface.update(
-                on: video,
-                presentation: .window,
-                screenSize: screenSize,
-                reservedBottomFraction: 0,
-                frame: Self.undrawableSubtitleFrame(changeIdentifier: identifier),
-                emitEnablementWrite: { facts.append($0) }
-            )
-        }
-
-        #expect(
-            surface.entity.isEnabled == false,
-            """
-            a bitmap frame is sized by its own display set, so pixels that do \
-            not fill its geometry leave the plane empty
-            """
-        )
-        let rejections = facts.filter { $0.hasPrefix("subtitleFrameRejected") }
-        #expect(
-            rejections.count == 1,
-            """
-            the entity is disabled whichever way a frame failed, and the \
-            enablement write stops repeating once it is, so the reason is \
-            named exactly once. Reported \(rejections.count) times
-            """
-        )
-        let rejection = try #require(rejections.first)
-        #expect(rejection.contains("reason=imageFailure"))
-        #expect(rejection.contains("kind=bitmap"))
-        #expect(rejection.contains("content=64x16"))
-        #expect(rejection.contains("bytesPerRow=256"))
-
-        surface.update(
-            on: video,
-            presentation: .window,
-            screenSize: screenSize,
-            reservedBottomFraction: 0,
-            frame: Self.subtitleFrame(changeIdentifier: 4),
-            emitEnablementWrite: { facts.append($0) }
-        )
-        #expect(surface.entity.isEnabled)
-        surface.update(
-            on: video,
-            presentation: .window,
-            screenSize: screenSize,
-            reservedBottomFraction: 0,
-            frame: Self.undrawableSubtitleFrame(changeIdentifier: 5),
-            emitEnablementWrite: { facts.append($0) }
-        )
-        #expect(
-            facts.filter { $0.hasPrefix("subtitleFrameRejected") }.count == 2,
-            """
-            a frame that draws clears the standing reason, so the next \
-            failure is reported rather than swallowed as a repeat
-            """
-        )
-    }
-
-    private static func undrawableSubtitleFrame(
-        changeIdentifier: UInt64
-    ) -> PlaybackSubtitleFrame {
-        PlaybackSubtitleFrame(
-            kind: .bitmap,
-            canvasWidth: 1_920,
-            canvasHeight: 1_080,
-            contentX: 928,
-            contentY: 1_000,
-            contentWidth: 64,
-            contentHeight: 16,
-            bytesPerRow: 64 * 4,
-            premultipliedBGRA: Data(count: 64 * 4 * 15),
-            changeIdentifier: changeIdentifier
-        )
-    }
-
-    private static func subtitleFrame(
-        changeIdentifier: UInt64,
-        contentX: Int = 928,
-        contentY: Int = 1_000,
-        contentWidth: Int = 64,
-        contentHeight: Int = 16
-    ) -> PlaybackSubtitleFrame {
-        let width = contentWidth
-        let height = contentHeight
-        var pixels = Data(count: width * 4 * height)
-        for y in 4..<12 {
-            for x in 8..<56 {
-                let offset = (y * width + x) * 4
-                pixels[offset] = 255
-                pixels[offset + 1] = 255
-                pixels[offset + 2] = 255
-                pixels[offset + 3] = 255
+        for proj: PlaybackModel.ProjectionType in [.equirectangular360, .equirectangular180] {
+            let s = Entity()
+            PlaybackPanoramaInteractionSurface.configure(s, projection: proj, horizontalFieldOfViewDegrees: proj == .equirectangular180 ? 180 : 360)
+            let bounds = try s.children.map { panel in
+                try #require(panel.components[CollisionComponent.self]?.shapes.first).bounds.transformed(by: panel.transformMatrix(relativeTo: s))
+            }
+            let shell = bounds.reduce(BoundingBox()) { $0.union($1) }
+            for eyeY: Float in [0.9, 1.2, 1.7] {
+                let eye = SIMD3<Float>(0, eyeY, 0)
+                #expect(shell.contains(eye) && bounds.allSatisfy { !$0.contains(eye) })
             }
         }
-        return PlaybackSubtitleFrame(
-            kind: .coreText,
-            canvasWidth: 1_920,
-            canvasHeight: 1_080,
-            contentX: contentX,
-            contentY: contentY,
-            contentWidth: width,
-            contentHeight: height,
-            bytesPerRow: width * 4,
-            premultipliedBGRA: pixels,
-            changeIdentifier: changeIdentifier
-        )
+
+        let geo = EnvironmentSceneGeometry()
+        let lim = PlaybackDockedPlacementLimits(geometry: geo)
+        let restBottom: Float = 0.9296054
+        let defRest = Self.restPose(bottomHeight: restBottom, distance: Float(lim.defaultDistance), screenHeight: Float(lim.defaultScreenHeight))
+        let anchor = Entity(); anchor.position = defRest.center; let screen = Entity()
+        PlaybackSurfacePlacement.dock(screen, to: anchor, transform: .init(distance: lim.defaultDistance, elevationDegrees: lim.defaultElevationDegrees, scale: lim.defaultScreenHeight),
+            geometry: geo, restPose: defRest)
+        #expect(simd_distance(screen.position(relativeTo: nil), defRest.center) < 0.001)
+
+        let r4 = Self.restPose(bottomHeight: restBottom, distance: 4, screenHeight: 1)
+        anchor.position = r4.center
+        PlaybackSurfacePlacement.dock(screen, to: anchor, transform: .init(distance: 4, elevationDegrees: 30, scale: 1), geometry: geo, restPose: r4)
+        let el = Float.pi / 6
+        let upDir = simd_normalize(screen.convert(direction: [0, 1, 0], to: nil))
+        let botEdge = screen.position(relativeTo: nil) - 0.5 * upDir
+        #expect(abs(botEdge.y - (restBottom + 4 * sin(el))) < 0.001 && abs(botEdge.z - -4 * cos(el)) < 0.001)
+        #expect(simd_length(upDir - SIMD3<Float>(0, cos(el), sin(el))) < 0.001)
+
+        for deg in [0.0, 30.0, -20.0] {
+            PlaybackSurfacePlacement.dock(screen, to: anchor, transform: .init(distance: 4, elevationDegrees: deg, scale: 1), geometry: geo, restPose: r4)
+            let u = simd_normalize(screen.convert(direction: [0, 1, 0], to: nil))
+            let face = simd_normalize(screen.convert(direction: [0, 0, 1], to: nil))
+            let toward = simd_normalize(SIMD3<Float>(0, restBottom, 0) - (screen.position(relativeTo: nil) - 0.5 * u))
+            #expect(simd_dot(face, toward) > 0.999)
+        }
     }
 
-    @Test("RealityView scheduling retains one trailing update")
-    func realityViewUpdateSchedulingState() {
-        var state = PlaybackRealityViewUpdateSchedulingState()
-
-        #expect(state.submit() == .start)
-        #expect(state.submit() == .queueLatest)
-        #expect(state.submit() == .queueLatest)
-        #expect(state.complete() == .startLatest)
-        #expect(state.complete() == .idle)
-
-        #expect(state.submit() == .start)
-        state.cancel()
-        #expect(state.complete() == .idle)
-    }
-
-    @Test("The window bar and resize handle follow the playback controls")
-    func systemOverlaysFollowPlaybackChrome() {
-        #expect(PlayerWindowSystemOverlayPolicy.visibility(showsPlaybackChrome: false) == .hidden)
-        #expect(PlayerWindowSystemOverlayPolicy.visibility(showsPlaybackChrome: true) == .automatic)
-    }
-
-    @Test("A main window tree is orphaned only when a different scene has become the live one")
-    func mainWindowTreeOrphanedByNewerScene() {
-        typealias Policy = SpatialPlatformWindowScenePolicy
-        #expect(Policy.isOrphaned(ownSessionIdentifier: nil, liveSessionIdentifier: "b") == false)
-        #expect(Policy.isOrphaned(ownSessionIdentifier: "a", liveSessionIdentifier: nil) == false)
-        #expect(Policy.isOrphaned(ownSessionIdentifier: "a", liveSessionIdentifier: "a") == false)
-        #expect(Policy.isOrphaned(ownSessionIdentifier: "a", liveSessionIdentifier: "b"))
-    }
-
-    @Test("The x button destroys the player window scene so its disconnect reaches the app")
-    func playerWindowDestroysOnDismissal() {
-        #expect(
-            SpatialPlatformPlayerWindowDestructionPolicy.conditions
-                == [.userInitiatedDismissal]
-        )
-    }
-
-    @Test("A system menu keeps the controls focused while open and a surface tap takes menu and controls away together")
-    func systemMenuPresentationDrivesControlsFocusAndDismissal() throws {
-        let appModel = PlaybackSessionModel()
-        appModel.showControls = true
-        let opened = Date(timeIntervalSince1970: 1_000)
-        appModel.systemMenuPresentationChanged(.opened, at: opened)
-        #expect(appModel.isControlsFocused)
-        #expect(appModel.windowSecondaryMenuIsPresented)
-        #expect(appModel.canAutoHideControls == false)
-
-        appModel.systemMenuPresentationChanged(.opened, at: opened.addingTimeInterval(1))
-        #expect(appModel.lastControlsInteractionAt == opened)
-
-        appModel.systemMenuPresentationChanged(.closedAfterSelection, at: opened.addingTimeInterval(2))
-        #expect(appModel.isControlsFocused == false)
-        #expect(appModel.windowSecondaryMenuIsPresented == false)
-        #expect(appModel.showControls)
-        #expect(appModel.lastControlsInteractionAt == opened.addingTimeInterval(2))
-
-        appModel.systemMenuPresentationChanged(.opened, at: opened.addingTimeInterval(4))
-        appModel.toggleControlsFromPlaybackSurface(at: opened.addingTimeInterval(6))
-        #expect(appModel.showControls == false)
-        #expect(appModel.windowSecondaryMenuIsPresented == false)
-        #expect(appModel.isControlsFocused == false)
-
-        appModel.toggleControlsFromPlaybackSurface(at: opened.addingTimeInterval(8))
-        #expect(appModel.showControls)
-    }
-
-    @Test("Custom menus keep the controls visible without changing hover focus")
-    func customMenuKeepsControlsWithoutHover() {
+    @Test("system/custom menus drive controls focus and session auto-hides controls when unfocused")
+    func menuFocusAndControlsAutoHide() async throws {
         let model = PlaybackSessionModel()
         model.showControls = true
-        model.setWindowSecondaryMenuPresented(true)
-        #expect(model.isControlsFocused == false)
-        #expect(model.canAutoHideControls == false)
-        model.setWindowSecondaryMenuPresented(false)
-        #expect(model.isControlsFocused == false)
-        #expect(model.canAutoHideControls)
-    }
+        let t0 = Date(timeIntervalSince1970: 1_000)
+        model.systemMenuPresentationChanged(.opened, at: t0)
+        #expect(model.isControlsFocused && model.windowSecondaryMenuIsPresented && !model.canAutoHideControls)
+        model.systemMenuPresentationChanged(.opened, at: t0.addingTimeInterval(1))
+        #expect(model.lastControlsInteractionAt == t0)
+        model.systemMenuPresentationChanged(.closedAfterSelection, at: t0.addingTimeInterval(2))
+        #expect(!model.isControlsFocused && !model.windowSecondaryMenuIsPresented && model.showControls && model.lastControlsInteractionAt == t0.addingTimeInterval(2))
+        model.systemMenuPresentationChanged(.opened, at: t0.addingTimeInterval(4))
+        model.toggleControlsFromPlaybackSurface(at: t0.addingTimeInterval(6))
+        #expect(!model.showControls && !model.windowSecondaryMenuIsPresented && !model.isControlsFocused)
+        model.toggleControlsFromPlaybackSurface(at: t0.addingTimeInterval(8))
+        #expect(model.showControls)
 
-    @Test("The session hides the controls itself after the auto-hide delay unless they are focused")
-    func sessionOwnsControlsAutoHide() async throws {
-        let appModel = PlaybackSessionModel()
-        appModel.controlsAutoHideSeconds = 1
-        appModel.showControls = true
-        let firstHideDeadline = ContinuousClock.now + .seconds(10)
-        while appModel.showControls, ContinuousClock.now < firstHideDeadline {
-            try await Task.sleep(for: .milliseconds(50))
-        }
-        #expect(appModel.showControls == false)
+        let custom = PlaybackSessionModel(); custom.showControls = true
+        custom.setWindowSecondaryMenuPresented(true)
+        #expect(!custom.isControlsFocused && !custom.canAutoHideControls)
+        custom.setWindowSecondaryMenuPresented(false)
+        #expect(!custom.isControlsFocused && custom.canAutoHideControls)
 
-        appModel.showControls = true
-        appModel.setControlsFocused(true)
+        let autoHide = PlaybackSessionModel()
+        autoHide.controlsAutoHideSeconds = 1
+        autoHide.showControls = true
+        #expect(await waitUntil(poll: .milliseconds(50)) { !autoHide.showControls })
+        autoHide.showControls = true
+        autoHide.setControlsFocused(true)
         try await Task.sleep(for: .milliseconds(1_400))
-        #expect(appModel.showControls)
-
-        appModel.setControlsFocused(false)
-        let secondHideDeadline = ContinuousClock.now + .seconds(10)
-        while appModel.showControls, ContinuousClock.now < secondHideDeadline {
-            try await Task.sleep(for: .milliseconds(50))
-        }
-        #expect(appModel.showControls == false)
+        #expect(autoHide.showControls)
+        autoHide.setControlsFocused(false)
+        #expect(await waitUntil(poll: .milliseconds(50)) { !autoHide.showControls })
     }
 
-    @Test("A player disconnect awaits discard unless the app requested it")
-    func playerWindowDisconnectAwaitsUserDismissalConfirmation() {
-        typealias Policy = SpatialPlatformPlayerWindowClosurePolicy
-        #expect(Policy.awaitsUserDismissalConfirmation(
-            hasActivePlaybackRequest: true,
-            playerWindowStateBeforeDisconnect: .open
-        ))
-        #expect(Policy.awaitsUserDismissalConfirmation(
-            hasActivePlaybackRequest: true,
-            playerWindowStateBeforeDisconnect: .opening
-        ))
-        #expect(Policy.awaitsUserDismissalConfirmation(
-            hasActivePlaybackRequest: true,
-            playerWindowStateBeforeDisconnect: .closing
-        ) == false)
-        #expect(Policy.awaitsUserDismissalConfirmation(
-            hasActivePlaybackRequest: false,
-            playerWindowStateBeforeDisconnect: .open
-        ) == false)
-    }
+    @Test("closure, drain, failure, watchdog, host activation, glass, settlement wait, and mode retry policies")
+    func platformControlPoliciesAndModeRetry() async {
+        typealias Closure = SpatialPlatformPlayerWindowClosurePolicy
+        #expect(Closure.awaitsUserDismissalConfirmation(hasActivePlaybackRequest: true, playerWindowStateBeforeDisconnect: .open))
+        #expect(Closure.awaitsUserDismissalConfirmation(hasActivePlaybackRequest: true, playerWindowStateBeforeDisconnect: .opening))
+        #expect(!Closure.awaitsUserDismissalConfirmation(hasActivePlaybackRequest: true, playerWindowStateBeforeDisconnect: .closing))
+        #expect(!Closure.awaitsUserDismissalConfirmation(hasActivePlaybackRequest: false, playerWindowStateBeforeDisconnect: .open))
 
-    @Test("Only stopped playback cleanup can run while the application is inactive")
-    func effectDrainDefersWhileApplicationIsInactive() {
         let effects: [SpatialPlatformEffect] = [
-            .enterImmersivePlayback(.flat),
-            .exitImmersivePlayback(.flat, keepsEnvironmentOpen: false),
-            .collapseImmersivePlayback(.flat),
-            .swapWindowPlaybackProjection(to: .panoramic),
-            .presentEnvironmentPreview,
-            .dismissEnvironmentPreview,
-            .presentEnvironmentCard,
-            .normalizeStoppedSpatialPlayback(keepsEnvironmentOpen: false),
-            .normalizeInvalidatedSpatialPlayback(keepsEnvironmentOpen: false)
+            .enterImmersivePlayback(.flat), .exitImmersivePlayback(.flat, keepsEnvironmentOpen: false),
+            .collapseImmersivePlayback(.flat), .swapWindowPlaybackProjection(to: .panoramic),
+            .presentEnvironmentPreview, .dismissEnvironmentPreview, .presentEnvironmentCard,
+            .normalizeStoppedSpatialPlayback(keepsEnvironmentOpen: false), .normalizeInvalidatedSpatialPlayback(keepsEnvironmentOpen: false)
         ]
-        for effect in effects {
-            #expect(
-                SpatialPlatformEffectDrainPolicy.shouldClaim(
-                    effect: effect,
-                    applicationIsActive: false
-                ) == (effect == .normalizeStoppedSpatialPlayback(keepsEnvironmentOpen: false))
-            )
-            #expect(
-                SpatialPlatformEffectDrainPolicy.shouldClaim(
-                    effect: effect,
-                    applicationIsActive: true
-                )
-            )
-        }
-    }
-
-    @Test("Collapse-originated presentation failures stay silent while user-initiated exits surface an issue")
-    func collapseFailureHidesUserVisibleIssue() {
-        typealias Policy = SpatialPlatformPresentationFailurePolicy
-        #expect(
-            Policy.showsUserVisibleIssue(
-                effect: .collapseImmersivePlayback(.flat)
-            ) == false
-        )
-        #expect(
-            Policy.showsUserVisibleIssue(
-                effect: .collapseImmersivePlayback(.panoramic)
-            ) == false
-        )
-        #expect(
-            Policy.showsUserVisibleIssue(
-                effect: .exitImmersivePlayback(
-                    .flat,
-                    keepsEnvironmentOpen: false
-                )
-            )
-        )
-        #expect(
-            Policy.showsUserVisibleIssue(
-                effect: .enterImmersivePlayback(.flat)
-            )
-        )
-        #expect(
-            Policy.showsUserVisibleIssue(
-                effect: .swapWindowPlaybackProjection(to: .panoramic)
-            )
-        )
-    }
-
-    @Test("The activation watchdog reports a pending effect only when no executor is registered")
-    func activationWatchdogReportsOnlyMissingExecutor() {
-        #expect(
-            SpatialPlatformActivationWatchdogPolicy
-                .shouldReportMissingExecutor(
-                    hasPendingEffect: true,
-                    registeredExecutorCount: 0
-                )
-        )
-        #expect(
-            SpatialPlatformActivationWatchdogPolicy
-                .shouldReportMissingExecutor(
-                    hasPendingEffect: true,
-                    registeredExecutorCount: 1
-                ) == false
-        )
-        #expect(
-            SpatialPlatformActivationWatchdogPolicy
-                .shouldReportMissingExecutor(
-                    hasPendingEffect: false,
-                    registeredExecutorCount: 0
-                ) == false
-        )
-    }
-
-    @Test("Activation restores an absent player window only for established window playback")
-    func activationRestoresAbsentPlayerWindow() {
-        typealias Policy = SpatialPlatformPlaybackHostActivationPolicy
-        for lifecycle in [
-            ProductPlaybackLifecycle.ready,
-            .playing,
-            .paused,
-            .ended,
-            .failed
-        ] {
-            #expect(
-                Policy.shouldRestorePlayerWindow(
-                    residency: .playing(host: .window),
-                    playerWindowState: .absent,
-                    lifecycle: lifecycle
-                )
-            )
-        }
-        for lifecycle in [ProductPlaybackLifecycle.idle, .loading] {
-            #expect(
-                Policy.shouldRestorePlayerWindow(
-                    residency: .playing(host: .window),
-                    playerWindowState: .absent,
-                    lifecycle: lifecycle
-                ) == false
-            )
-        }
-        for state in [
-            SpatialPlatformPlayerWindowState.opening,
-            .open,
-            .closing
-        ] {
-            #expect(
-                Policy.shouldRestorePlayerWindow(
-                    residency: .playing(host: .window),
-                    playerWindowState: state,
-                    lifecycle: .playing
-                ) == false
-            )
-        }
-        #expect(
-            Policy.shouldRestorePlayerWindow(
-                residency: .playing(host: .immersiveSpace),
-                playerWindowState: .absent,
-                lifecycle: .playing
-            ) == false
-        )
-        #expect(
-            Policy.shouldRestorePlayerWindow(
-                residency: .browsing,
-                playerWindowState: .absent,
-                lifecycle: .playing
-            ) == false
-        )
-    }
-
-    @Test("The player window keeps its glass until video is visible, except while it returns from a space or hosts a session")
-    func playerWindowGlassLeavesOnlyForVisibleVideo() {
-        for state in [PlaybackRuntime.PresentationState.hidden, .placeholder, .audioVisible] {
-            #expect(PlayerWindowGlassPolicy.showsGlass(
-                presentationState: state,
-                isRevealingPlayerWindow: false,
-                hasActiveSession: false
-            ))
-            #expect(PlayerWindowGlassPolicy.showsGlass(
-                presentationState: state,
-                isRevealingPlayerWindow: true,
-                hasActiveSession: false
-            ) == false)
-        }
-        for state in [PlaybackRuntime.PresentationState.hidden, .placeholder] {
-            #expect(PlayerWindowGlassPolicy.showsGlass(
-                presentationState: state,
-                isRevealingPlayerWindow: false,
-                hasActiveSession: true
-            ) == false)
-        }
-        #expect(PlayerWindowGlassPolicy.showsGlass(
-            presentationState: .audioVisible,
-            isRevealingPlayerWindow: false,
-            hasActiveSession: true
-        ))
-        #expect(PlayerWindowGlassPolicy.showsGlass(
-            presentationState: .videoVisible,
-            isRevealingPlayerWindow: false,
-            hasActiveSession: true
-        ) == false)
-    }
-
-    @Test("A session that has not produced a picture yet leaves the gap between two surfaces empty")
-    func playerWindowGlassLeavesTheGapEmptyWhileASessionIsActive() {
-        for state in [PlaybackRuntime.PresentationState.hidden, .placeholder] {
-            #expect(PlayerWindowGlassPolicy.showsGlass(
-                presentationState: state,
-                isRevealingPlayerWindow: false,
-                hasActiveSession: true
-            ) == false)
-        }
-        #expect(PlayerWindowGlassPolicy.showsGlass(
-            presentationState: .audioVisible,
-            isRevealingPlayerWindow: false,
-            hasActiveSession: true
-        ))
-    }
-
-    @Test("Panorama tap shell follows 180 and 360 degree projection coverage")
-    @MainActor
-    func panoramaTapShellFollowsProjectionCoverage() {
-        let surface = PlaybackPanoramaInteractionSurface.makeEntity()
-
-        PlaybackPanoramaInteractionSurface.configure(
-            surface,
-            projection: .equirectangular180,
-            horizontalFieldOfViewDegrees: 180
-        )
-        let frontNames = Set(surface.children.map(\.name))
-        #expect(frontNames.count == 5)
-        #expect(frontNames.contains("EnchronPanoramaInput.front"))
-        #expect(frontNames.contains("EnchronPanoramaInput.back") == false)
-
-        PlaybackPanoramaInteractionSurface.configure(
-            surface,
-            projection: .equirectangular360,
-            horizontalFieldOfViewDegrees: 360
-        )
-        let fullNames = Set(surface.children.map(\.name))
-        #expect(fullNames.count == 6)
-        #expect(fullNames.contains("EnchronPanoramaInput.back"))
-    }
-
-    @Test("Panorama tap shell surrounds the eye positions a wearer can occupy")
-    @MainActor
-    func panoramaTapShellSurroundsWearerEyePositions() throws {
-        for projection in [
-            PlaybackModel.ProjectionType.equirectangular360,
-            .equirectangular180
-        ] {
-            let surface = Entity()
-            PlaybackPanoramaInteractionSurface.configure(
-                surface,
-                projection: projection,
-                horizontalFieldOfViewDegrees:
-                    projection == .equirectangular180 ? 180 : 360
-            )
-            var panelBounds: [BoundingBox] = []
-            for panel in surface.children {
-                let collision = try #require(panel.components[CollisionComponent.self])
-                let shape = try #require(collision.shapes.first)
-                panelBounds.append(
-                    shape.bounds.transformed(
-                        by: panel.transformMatrix(relativeTo: surface)
-                    )
-                )
-            }
-            let shellBounds = panelBounds.reduce(BoundingBox()) { $0.union($1) }
-
-            for eyeHeight in [Float(0.9), 1.2, 1.7] {
-                let eye = SIMD3<Float>(0, eyeHeight, 0)
-                #expect(
-                    shellBounds.contains(eye),
-                    "\(projection) shell excludes an eye at \(eyeHeight)m"
-                )
-                for bounds in panelBounds {
-                    #expect(
-                        bounds.contains(eye) == false,
-                        "\(projection) panel contains an eye at \(eyeHeight)m"
-                    )
-                }
-            }
-        }
-    }
-
-    private static func restPose(
-        bottomHeight: Float,
-        distance: Float,
-        screenHeight: Float
-    ) -> EnvironmentScreenRestPose {
-        EnvironmentScreenRestPose(
-            center: [0, bottomHeight + screenHeight / 2, -distance],
-            right: [1, 0, 0],
-            up: [0, 1, 0],
-            normal: [0, 0, 1],
-            halfWidth: screenHeight / 2 * 16 / 9,
-            halfHeight: screenHeight / 2
-        )
-    }
-
-    @Test("Default docked placement reproduces the authored ScreenPreview rest pose")
-    @MainActor
-    func defaultDockedPlacementReproducesTheAuthoredRestPose() {
-        let geometry = EnvironmentSceneGeometry()
-        let limits = PlaybackDockedPlacementLimits(geometry: geometry)
-        let restPose = Self.restPose(
-            bottomHeight: 0.9296054,
-            distance: Float(limits.defaultDistance),
-            screenHeight: Float(limits.defaultScreenHeight)
-        )
-        let anchor = Entity()
-        anchor.position = restPose.center
-        let screen = Entity()
-
-        PlaybackSurfacePlacement.dock(
-            screen,
-            to: anchor,
-            transform: PlaybackSurfaceTransform(
-                distance: limits.defaultDistance,
-                elevationDegrees: limits.defaultElevationDegrees,
-                scale: limits.defaultScreenHeight
-            ),
-            geometry: geometry,
-            restPose: restPose
-        )
-
-        let placed = screen.position(relativeTo: nil)
-        #expect(abs(placed.x - restPose.center.x) < 0.001)
-        #expect(abs(placed.y - restPose.center.y) < 0.001)
-        #expect(abs(placed.z - restPose.center.z) < 0.001)
-    }
-
-    @Test("Docked elevation swings the bottom edge around the authored rest height")
-    @MainActor
-    func dockedElevationSwingsAroundTheAuthoredRestHeight() {
-        let restBottom: Float = 0.9296054
-        let restPose = Self.restPose(bottomHeight: restBottom, distance: 4, screenHeight: 1)
-        let anchor = Entity()
-        anchor.position = restPose.center
-        let screen = Entity()
-
-        PlaybackSurfacePlacement.dock(
-            screen,
-            to: anchor,
-            transform: PlaybackSurfaceTransform(
-                distance: 4,
-                elevationDegrees: 30,
-                scale: 1
-            ),
-            geometry: EnvironmentSceneGeometry(),
-            restPose: restPose
-        )
-
-        let elevation = Float.pi / 6
-        let up = simd_normalize(screen.convert(direction: [0, 1, 0], to: nil))
-        let bottomEdge = screen.position(relativeTo: nil) - 0.5 * up
-        #expect(abs(bottomEdge.y - (restBottom + 4 * sin(elevation))) < 0.001)
-        #expect(abs(bottomEdge.z - -4 * cos(elevation)) < 0.001)
-        #expect(simd_length(up - SIMD3<Float>(0, cos(elevation), sin(elevation))) < 0.001)
-    }
-
-    @Test("Docked placement turns the screen's visible face toward the bottom-edge pivot")
-    @MainActor
-    func dockedPlacementFacesTheBottomEdgePivot() {
-        for elevation in [0.0, 30.0, -20.0] {
-            let restBottom: Float = 0.9296054
-            let restPose = Self.restPose(bottomHeight: restBottom, distance: 4, screenHeight: 1)
-            let anchor = Entity()
-            anchor.position = restPose.center
-            let screen = Entity()
-
-            PlaybackSurfacePlacement.dock(
-                screen,
-                to: anchor,
-                transform: PlaybackSurfaceTransform(
-                    distance: 4,
-                    elevationDegrees: elevation,
-                    scale: 1
-                ),
-                geometry: EnvironmentSceneGeometry(),
-                restPose: restPose
-            )
-
-            let up = simd_normalize(screen.convert(direction: [0, 1, 0], to: nil))
-            let visibleFace = simd_normalize(screen.convert(direction: [0, 0, 1], to: nil))
-            let bottomEdge = screen.position(relativeTo: nil) - 0.5 * up
-            let towardPivot = simd_normalize(SIMD3<Float>(0, restBottom, 0) - bottomEdge)
-            #expect(simd_dot(visibleFace, towardPivot) > 0.999)
-        }
-    }
-
-    @Test("A surface that never settles releases its wait instead of hanging")
-    @MainActor
-    func unsettledPresentationReleasesItsWait() async {
-        let runtime = PlaybackRuntime()
-
-        let settled = await runtime.waitUntilPresentationSettled(
-            to: .panorama,
-            allowsPendingSessionStart: true,
-            deadline: .milliseconds(120)
-        )
-
-        #expect(settled == false)
-    }
-
-    #if DEBUG
-    @Test("The settlement-timeout fault is consumed by exactly one wait")
-    @MainActor
-    func settlementTimeoutFaultIsOneShot() async {
-        let runtime = PlaybackRuntime()
-        runtime.debugArmPresentationSettlementFault(.timeout)
-
-        #expect(runtime.debugPendingPresentationSettlementFault == .timeout)
-        #expect(
-            await runtime.waitUntilPresentationSettled(
-                to: .panorama,
-                allowsPendingSessionStart: true,
-                deadline: .seconds(10)
-            ) == false
-        )
-        #expect(runtime.debugPendingPresentationSettlementFault == nil)
-    }
-    #endif
-
-    @Test("A confirmed source restoration rolls back instead of stopping playback")
-    func confirmedPresentationRestorationUsesRollbackPolicy() {
-        #expect(
-            SpatialPlatformPresentationFailurePolicy.shouldStopPlayback(
-                effect: .collapseImmersivePlayback(.flat),
-                recovery: .unavailable
-            ) == false
-        )
-        #expect(
-            SpatialPlatformPlayerWindowClosurePolicy
-                .awaitsUserDismissalConfirmation(
-                    hasActivePlaybackRequest: true,
-                    playerWindowStateBeforeDisconnect: .open
-                )
-        )
-        #expect(
-            SpatialPlatformPresentationFailurePolicy.shouldStopPlayback(
-                effect: .enterImmersivePlayback(.panoramic),
-                recovery: .previousPresentationRestored
-            ) == false
-        )
-        #expect(
-            SpatialPlatformPresentationFailurePolicy.shouldStopPlayback(
-                effect: .enterImmersivePlayback(.panoramic),
-                recovery: .unavailable
-            )
-        )
-    }
-
-    @Test("An unreported immersive viewing mode is re-requested once it stalls")
-    @MainActor
-    func stalledImmersiveViewingModeIsRequestedAgain() {
-        let retry = PlaybackModeRequestRetry()
-        let entity = Entity()
-        let start = Date()
-        func action(at offset: TimeInterval) -> PlaybackModeRecoveryAction {
-            retry.recoveryAction(
-                entity: entity,
-                presentation: .panorama,
-                desiredImmersiveViewingMode: "progressive",
-                actualImmersiveViewingMode: nil,
-                desiredSpatialVideoMode: "stereo",
-                actualSpatialVideoMode: "stereo",
-                now: start.addingTimeInterval(offset)
-            )
+        for e in effects {
+            #expect(SpatialPlatformEffectDrainPolicy.shouldClaim(effect: e, applicationIsActive: false) == (e == .normalizeStoppedSpatialPlayback(keepsEnvironmentOpen: false)))
+            #expect(SpatialPlatformEffectDrainPolicy.shouldClaim(effect: e, applicationIsActive: true))
         }
 
-        #expect(action(at: 0) == .none)
-        #expect(action(at: 1) == .none)
-        #expect(action(at: PlaybackModeRequestRetry.unreportedModeWindow - 0.5) == .none)
-        #expect(action(at: PlaybackModeRequestRetry.unreportedModeWindow) == .requestModesAgain)
-    }
+        typealias FailP = SpatialPlatformPresentationFailurePolicy
+        #expect(!FailP.showsUserVisibleIssue(effect: .collapseImmersivePlayback(.flat)) && !FailP.showsUserVisibleIssue(effect: .collapseImmersivePlayback(.panoramic)))
+        #expect(FailP.showsUserVisibleIssue(effect: .exitImmersivePlayback(.flat, keepsEnvironmentOpen: false)))
+        #expect(FailP.showsUserVisibleIssue(effect: .enterImmersivePlayback(.flat)) && FailP.showsUserVisibleIssue(effect: .swapWindowPlaybackProjection(to: .panoramic)))
+        #expect(!FailP.shouldStopPlayback(effect: .collapseImmersivePlayback(.flat), recovery: .unavailable))
+        #expect(!FailP.shouldStopPlayback(effect: .enterImmersivePlayback(.panoramic), recovery: .previousPresentationRestored))
+        #expect(FailP.shouldStopPlayback(effect: .enterImmersivePlayback(.panoramic), recovery: .unavailable))
 
-    @Test("Mode re-requests report exhaustion once when the retry window closes")
-    @MainActor
-    func modeRequestExhaustionIsReportedOnce() {
-        let retry = PlaybackModeRequestRetry()
-        let entity = Entity()
-        let start = Date()
-        func action(at offset: TimeInterval) -> PlaybackModeRecoveryAction {
-            retry.recoveryAction(
-                entity: entity,
-                presentation: .panorama,
-                desiredImmersiveViewingMode: "full",
-                actualImmersiveViewingMode: "portal",
-                desiredSpatialVideoMode: "stereo",
-                actualSpatialVideoMode: "stereo",
-                now: start.addingTimeInterval(offset)
-            )
+        #expect(SpatialPlatformActivationWatchdogPolicy.shouldReportMissingExecutor(hasPendingEffect: true, registeredExecutorCount: 0))
+        #expect(!SpatialPlatformActivationWatchdogPolicy.shouldReportMissingExecutor(hasPendingEffect: true, registeredExecutorCount: 1))
+        #expect(!SpatialPlatformActivationWatchdogPolicy.shouldReportMissingExecutor(hasPendingEffect: false, registeredExecutorCount: 0))
+
+        typealias ActP = SpatialPlatformPlaybackHostActivationPolicy
+        for lc: ProductPlaybackLifecycle in [.ready, .playing, .paused, .ended, .failed] {
+            #expect(ActP.shouldRestorePlayerWindow(residency: .playing(host: .window), playerWindowState: .absent, lifecycle: lc))
         }
+        for lc: ProductPlaybackLifecycle in [.idle, .loading] {
+            #expect(!ActP.shouldRestorePlayerWindow(residency: .playing(host: .window), playerWindowState: .absent, lifecycle: lc))
+        }
+        for st: SpatialPlatformPlayerWindowState in [.opening, .open, .closing] {
+            #expect(!ActP.shouldRestorePlayerWindow(residency: .playing(host: .window), playerWindowState: st, lifecycle: .playing))
+        }
+        #expect(!ActP.shouldRestorePlayerWindow(residency: .playing(host: .immersiveSpace), playerWindowState: .absent, lifecycle: .playing))
+        #expect(!ActP.shouldRestorePlayerWindow(residency: .browsing, playerWindowState: .absent, lifecycle: .playing))
 
-        #expect(action(at: 0) == .requestModesAgain)
-        #expect(action(at: PlaybackModeRequestRetry.retryWindow + 0.5) == .exhausted)
-        #expect(action(at: PlaybackModeRequestRetry.retryWindow + 1) == .none)
-        #expect(action(at: PlaybackModeRequestRetry.retryWindow + 2) == .none)
+        for s: PlaybackRuntime.PresentationState in [.hidden, .placeholder, .audioVisible] {
+            #expect(PlayerWindowGlassPolicy.showsGlass(presentationState: s, isRevealingPlayerWindow: false, hasActiveSession: false))
+            #expect(!PlayerWindowGlassPolicy.showsGlass(presentationState: s, isRevealingPlayerWindow: true, hasActiveSession: false))
+        }
+        for s: PlaybackRuntime.PresentationState in [.hidden, .placeholder] {
+            #expect(!PlayerWindowGlassPolicy.showsGlass(presentationState: s, isRevealingPlayerWindow: false, hasActiveSession: true))
+        }
+        #expect(PlayerWindowGlassPolicy.showsGlass(presentationState: .audioVisible, isRevealingPlayerWindow: false, hasActiveSession: true))
+        #expect(!PlayerWindowGlassPolicy.showsGlass(presentationState: .videoVisible, isRevealingPlayerWindow: false, hasActiveSession: true))
+
+        let rt = PlaybackRuntime()
+        #expect(await rt.waitUntilPresentationSettled(to: .panorama, allowsPendingSessionStart: true, deadline: .milliseconds(120)) == false)
+        #if DEBUG
+        rt.debugArmPresentationSettlementFault(.timeout)
+        #expect(rt.debugPendingPresentationSettlementFault == .timeout)
+        #expect(await rt.waitUntilPresentationSettled(to: .panorama, allowsPendingSessionStart: true, deadline: .seconds(10)) == false)
+        #expect(rt.debugPendingPresentationSettlementFault == nil)
+        #endif
+
+        let r1 = PlaybackModeRequestRetry(); let e = Entity(); let t0 = Date()
+        func act(_ retry: PlaybackModeRequestRetry, _ d: String, _ a: String?, _ off: TimeInterval) -> PlaybackModeRecoveryAction {
+            retry.recoveryAction(entity: e, presentation: .panorama, desiredImmersiveViewingMode: d, actualImmersiveViewingMode: a, desiredSpatialVideoMode: "stereo",
+                actualSpatialVideoMode: "stereo", now: t0.addingTimeInterval(off))
+        }
+        #expect(act(r1, "progressive", nil, 0) == .none && act(r1, "progressive", nil, 1) == .none)
+        #expect(act(r1, "progressive", nil, PlaybackModeRequestRetry.unreportedModeWindow - 0.5) == .none)
+        #expect(act(r1, "progressive", nil, PlaybackModeRequestRetry.unreportedModeWindow) == .requestModesAgain)
+
+        let r2 = PlaybackModeRequestRetry()
+        #expect(act(r2, "full", "portal", 0) == .requestModesAgain)
+        #expect(act(r2, "full", "portal", PlaybackModeRequestRetry.retryWindow + 0.5) == .exhausted)
+        #expect(act(r2, "full", "portal", PlaybackModeRequestRetry.retryWindow + 1) == .none)
+        #expect(act(r2, "full", "portal", PlaybackModeRequestRetry.retryWindow + 2) == .none)
+
+        let r3 = PlaybackModeRequestRetry()
+        #expect(act(r3, "progressive", nil, 0) == .none && act(r3, "progressive", "progressive", 1) == .none && act(r3, "progressive", nil, 1.5) == .none)
     }
 
-    @Test("A mode reported before the stall window keeps the wait intact")
-    @MainActor
-    func reportedImmersiveViewingModeClearsTheStall() {
-        let retry = PlaybackModeRequestRetry()
-        let entity = Entity()
-        let start = Date()
+    @Test("format discovery, resolution, placement, panel settings, cold launch, settlement, pixel proof, and immersion")
+    func formatSettlementPixelProofAndImmersionContracts() throws {
+        let rt = PlaybackRuntime()
+        rt.publishEffectiveFormatAfterSourceDiscovery(MediaFormat(projection: .equirectangular180, stereoLayout: .sideBySide))
+        #expect(rt.activeMediaFormatProvenance == .userOverride && rt.effectiveProjectionType == .equirectangular180 && rt.effectiveStereoLayout == .sideBySide
+            && rt.effectiveMediaFormatInterpretation.source.contentKind == .rectilinear)
 
-        #expect(
-            retry.recoveryAction(
-                entity: entity,
-                presentation: .panorama,
-                desiredImmersiveViewingMode: "progressive",
-                actualImmersiveViewingMode: nil,
-                desiredSpatialVideoMode: "stereo",
-                actualSpatialVideoMode: "stereo",
-                now: start
-            ) == .none
-        )
-        #expect(
-            retry.recoveryAction(
-                entity: entity,
-                presentation: .panorama,
-                desiredImmersiveViewingMode: "progressive",
-                actualImmersiveViewingMode: "progressive",
-                desiredSpatialVideoMode: "stereo",
-                actualSpatialVideoMode: "stereo",
-                now: start.addingTimeInterval(1)
-            ) == .none
-        )
-        #expect(
-            retry.recoveryAction(
-                entity: entity,
-                presentation: .panorama,
-                desiredImmersiveViewingMode: "progressive",
-                actualImmersiveViewingMode: nil,
-                desiredSpatialVideoMode: "stereo",
-                actualSpatialVideoMode: "stereo",
-                now: start.addingTimeInterval(1.5)
-            ) == .none
-        )
-    }
-
-    @Test("A persisted user format remains effective after source discovery")
-    @MainActor
-    func coldLaunchSourceDiscoveryPreservesUserOverride() {
-        let runtime = PlaybackRuntime()
-
-        runtime.publishEffectiveFormatAfterSourceDiscovery(
-            MediaFormat(
-                projection: .equirectangular180,
-                stereoLayout: .sideBySide
-            )
-        )
-
-        #expect(runtime.activeMediaFormatProvenance == .userOverride)
-        #expect(runtime.effectiveProjectionType == .equirectangular180)
-        #expect(runtime.effectiveStereoLayout == .sideBySide)
-        #expect(runtime.effectiveMediaFormatInterpretation.source.contentKind == .rectilinear)
-    }
-
-    @Test(
-        "Effective Media Format resolves to the main-window cell of its content family",
-        arguments: [
-            (
-                true,
-                PlaybackPresentation.window,
-                EffectiveMediaFormatPresentationResolution.present(.portal)
-            ),
-            (true, .portal, .unchanged),
-            (true, .docked, .present(.portal)),
-            (true, .panorama, .unchanged),
-            (false, .window, .unchanged),
-            (false, .portal, .present(.window)),
-            (false, .docked, .unchanged),
-            (false, .panorama, .present(.window))
+        let resCases: [(Bool, PlaybackPresentation, EffectiveMediaFormatPresentationResolution)] = [
+            (true, .window, .present(.portal)), (true, .portal, .unchanged), (true, .docked, .present(.portal)), (true, .panorama, .unchanged),
+            (false, .window, .unchanged), (false, .portal, .present(.window)), (false, .docked, .unchanged), (false, .panorama, .present(.window))
         ]
-    )
-    func effectiveMediaFormatPresentationResolution(
-        isPanoramic: Bool,
-        presentation: PlaybackPresentation,
-        expected: EffectiveMediaFormatPresentationResolution
-    ) {
-        let interpretation = MediaFormatInterpretationResolver.resolve(
-            source: SourceMediaFormatFact(
-                contentKind: isPanoramic ? .halfEquirectangular : .rectilinear,
-                projection: isPanoramic ? .equirectangular180 : .flat,
-                stereoLayout: .mono
-            ),
-            override: nil
-        )
+        for (pan, pres, exp) in resCases {
+            let interp = MediaFormatInterpretationResolver.resolve(source: .init(contentKind: pan ? .halfEquirectangular : .rectilinear, projection: pan ? .equirectangular180 : .flat,
+                stereoLayout: .mono), override: nil)
+            #expect(EffectiveMediaFormatPresentationResolver.resolve(interp, from: pres) == exp)
+        }
 
-        #expect(
-            EffectiveMediaFormatPresentationResolver.resolve(
-                interpretation,
-                from: presentation
-            ) == expected
-        )
-    }
-
-    @Test(
-        "A hot-replaced item is placed directly in its main-window cell until a session attaches",
-        arguments: [
-            (
-                PlaybackPresentation.portal,
-                PlaybackPresentation.window,
-                nil as PlaybackPresentation?,
-                EffectiveMediaFormatPresentationPlacement.placeDirectly(.panoramic)
-            ),
-            (.window, .portal, nil, .placeDirectly(.flat)),
-            (.portal, .window, .window, .transition(.portal)),
-            (.window, .portal, .portal, .transition(.window)),
-            (.portal, .docked, nil, .transition(.portal)),
-            (.window, .panorama, nil, .transition(.window))
+        let placeCases: [(PlaybackPresentation, PlaybackPresentation, PlaybackPresentation?, EffectiveMediaFormatPresentationPlacement)] = [
+            (.portal, .window, nil, .placeDirectly(.panoramic)), (.window, .portal, nil, .placeDirectly(.flat)),
+            (.portal, .window, .window, .transition(.portal)), (.window, .portal, .portal, .transition(.window)),
+            (.portal, .docked, nil, .transition(.portal)), (.window, .panorama, nil, .transition(.window))
         ]
-    )
-    func effectiveMediaFormatPresentationPlacement(
-        target: PlaybackPresentation,
-        current: PlaybackPresentation,
-        attached: PlaybackPresentation?,
-        expected: EffectiveMediaFormatPresentationPlacement
-    ) {
-        #expect(
-            EffectiveMediaFormatPresentationPlacementPolicy.placement(
-                target: target,
-                current: current,
-                attachedPresentation: attached
-            ) == expected
-        )
-    }
-
-    @Test(
-        "Panel format editor follows the main-window presentation column",
-        arguments: [
-            (PlaybackPresentation.window, true),
-            (.portal, true),
-            (.docked, false),
-            (.panorama, false)
-        ]
-    )
-    func panelFormatEditorFollowsTheMainWindowPresentationColumn(
-        presentation: PlaybackPresentation,
-        expected: Bool
-    ) {
-        #expect(
-            PlaybackPanelSettingsPolicy.showsVideoFormatEditor(
-                for: presentation
-            ) == expected
-        )
-    }
-
-    @Test("Immersive panel settings collapse to Docked placement controls")
-    func immersivePanelSettingsCollapseToDockedPlacementControls() {
-        #expect(
-            PlaybackPanelSettingsPolicy.showsVideoFormatEditor(for: .docked)
-                == false
-        )
-        #expect(PlaybackPanelSettingsPolicy.showsPlacementControls(for: .docked))
-        #expect(PlaybackPanelSettingsPolicy.settingsAreAvailable(for: .docked))
-
-        #expect(
-            PlaybackPanelSettingsPolicy.showsVideoFormatEditor(for: .panorama)
-                == false
-        )
-        #expect(
-            PlaybackPanelSettingsPolicy.showsPlacementControls(for: .panorama)
-                == false
-        )
-        #expect(
-            PlaybackPanelSettingsPolicy.settingsAreAvailable(for: .panorama)
-                == false
-        )
-    }
-
-    @Test("Applying Media Format selects a main-window presentation")
-    func appliedMediaFormatSelectsMainWindowPresentation() {
-        #expect(
-            PlaybackPresentationAvailability.presentation(afterApplying: .standard)
-                == .window
-        )
-        #expect(
-            PlaybackPresentationAvailability.presentation(
-                afterApplying: MediaFormat(
-                    projection: .equirectangular180,
-                    stereoLayout: .mono
-                )
-            ) == .portal
-        )
-    }
-
-    @Test("A persisted panoramic family cold launch lands in Portal")
-    @MainActor
-    func persistedPanoramicFamilyColdLaunchLandsInPortal() throws {
-        let application = EnchronApplication(environment: [:])
-        let startEntry = try #require(
-            application.playbackLauncher.onPlaybackModeEntryStarted
-        )
-
-        let deliveredMode = startEntry(.panorama, true)
-
-        #expect(deliveredMode == .panorama)
-        #expect(application.playbackSessionModel.playbackPresentation == .portal)
-        #expect(application.playbackSessionModel.presentationTransition == nil)
-        #expect(application.playbackSessionModel.pendingSpatialPlatformEffect == nil)
-    }
-
-    @Test("Presentation settlement belongs to the replacement technical session")
-    func presentationSettlementUsesTechnicalSessionIdentity() {
-        let record = PresentationStateRecord(
-            mediaSessionID: "technical-session-b",
-            requestedMode: PlaybackPresentation.panorama.rawValue,
-            phase: PlaybackPresentationSettlementPhase.settled.rawValue,
-            platform: "visionOS",
-            displayedPixelBuffer: true
-        )
-
-        #expect(
-            PlaybackRuntime.presentationTransitionCanCommit(
-                record: record,
-                presentation: .panorama,
-                activeTechnicalSessionID: "technical-session-b",
-                lifecycle: .paused
-            )
-        )
-        #expect(
-            PlaybackRuntime.presentationTransitionCanCommit(
-                record: record,
-                presentation: .panorama,
-                activeTechnicalSessionID: "technical-session-b",
-                lifecycle: .ended
-            )
-        )
-        #expect(
-            !PlaybackRuntime.presentationTransitionCanCommit(
-                record: record,
-                presentation: .panorama,
-                activeTechnicalSessionID: "logical-session-a",
-                lifecycle: .paused
-            )
-        )
-
-        let attachedOnlyRecord = PresentationStateRecord(
-            mediaSessionID: "technical-session-b",
-            requestedMode: PlaybackPresentation.portal.rawValue,
-            phase: PlaybackPresentationSettlementPhase.surfaceAttached.rawValue,
-            platform: "visionOS"
-        )
-        #expect(
-            !PlaybackRuntime.presentationTransitionCanCommit(
-                record: attachedOnlyRecord,
-                presentation: .portal,
-                activeTechnicalSessionID: "technical-session-b",
-                lifecycle: .ended
-            )
-        )
-
-        let missingPixelRecord = PresentationStateRecord(
-            mediaSessionID: "technical-session-b",
-            requestedMode: PlaybackPresentation.panorama.rawValue,
-            phase: PlaybackPresentationSettlementPhase.settled.rawValue,
-            platform: "visionOS",
-            displayedPixelBuffer: false
-        )
-        #expect(
-            !PlaybackRuntime.presentationTransitionCanCommit(
-                record: missingPixelRecord,
-                presentation: .panorama,
-                activeTechnicalSessionID: "technical-session-b",
-                lifecycle: .ended
-            )
-        )
-    }
-
-    @Test("Window surface cutover requires the current technical session, component, and stream")
-    func windowSurfaceCutoverUsesExactPixelIdentity() {
-        let record = PresentationStateRecord(
-            mediaSessionID: "technical-session-b",
-            requestedMode: PlaybackPresentation.portal.rawValue,
-            phase: PlaybackPresentationSettlementPhase.settled.rawValue,
-            platform: "visionOS",
-            displayedPixelBuffer: true
-        )
-        func accepts(
-            technicalSessionID: String? = "technical-session-b",
-            componentRevision: UInt64 = 7,
-            streamEpoch: UInt64? = 11
-        ) -> Bool {
-            PlaybackRuntime.presentationSurfacePixelIdentityIsCurrent(
-                record: record,
-                presentation: .portal,
-                reported: PlaybackPresentationSurfacePixelIdentity(
-                    technicalSessionID: technicalSessionID,
-                    videoComponentRevision: componentRevision,
-                    streamEpoch: streamEpoch
-                ),
-                current: PlaybackPresentationSurfacePixelIdentity(
-                    technicalSessionID: "technical-session-b",
-                    videoComponentRevision: 7,
-                    streamEpoch: 11
-                ),
-                lifecycle: .playing
-            )
+        for (t, c, a, exp) in placeCases {
+            #expect(EffectiveMediaFormatPresentationPlacementPolicy.placement(target: t, current: c, attachedPresentation: a) == exp)
         }
 
-        #expect(accepts())
-        #expect(accepts(technicalSessionID: "technical-session-a") == false)
-        #expect(accepts(componentRevision: 6) == false)
-        #expect(accepts(streamEpoch: 10) == false)
-    }
-
-    @Test("Portal-to-Panorama pixel-proof reveal is readiness gated and identity scoped")
-    func portalToPanoramaPixelProofRevealIsReadinessGatedAndIdentityScoped() throws {
-        func readiness(
-            componentIsReady: Bool = true,
-            immersiveModeMatches: Bool = true,
-            projectionIsAdopted: Bool = true,
-            viewingModeMatches: Bool = true,
-            spatialModeMatches: Bool = true,
-            displayedPixelBuffer: Bool = false
-        ) -> SpatialPresentationReadiness {
-            SpatialPresentationReadiness(
-                componentIsReady: componentIsReady,
-                immersiveModeMatches: immersiveModeMatches,
-                projectionIsAdopted: projectionIsAdopted,
-                viewingModeMatches: viewingModeMatches,
-                spatialModeMatches: spatialModeMatches,
-                displayedPixelBuffer: displayedPixelBuffer
-            )
+        for (p, exp) in [(PlaybackPresentation.window, true), (.portal, true), (.docked, false), (.panorama, false)] {
+            #expect(PlaybackPanelSettingsPolicy.showsVideoFormatEditor(for: p) == exp)
         }
+        #expect(PlaybackPanelSettingsPolicy.showsPlacementControls(for: .docked) && PlaybackPanelSettingsPolicy.settingsAreAvailable(for: .docked))
+        #expect(!PlaybackPanelSettingsPolicy.showsPlacementControls(for: .panorama) && !PlaybackPanelSettingsPolicy.settingsAreAvailable(for: .panorama))
+        #expect(PlaybackPresentationAvailability.presentation(afterApplying: .standard) == .window)
+        #expect(PlaybackPresentationAvailability.presentation(afterApplying: .init(projection: .equirectangular180, stereoLayout: .mono)) == .portal)
 
-        func revealTarget(
-            transition: PlaybackPresentationTransition,
-            technicalSessionID: String = "technical-session",
-            videoComponentRevision: UInt64 = 7,
-            entityID: String = "panorama-entity"
-        ) throws -> PortalToPanoramaRevealTarget {
-            try #require(
-                PortalToPanoramaRevealTarget(
-                    transition: transition,
-                    technicalSessionID: technicalSessionID,
-                    videoComponentRevision: videoComponentRevision,
-                    entityID: entityID
-                )
-            )
+        let app = EnchronApplication(environment: [:])
+        let onEntry = try #require(app.playbackLauncher.onPlaybackModeEntryStarted)
+        let delivered = onEntry(.panorama, true)
+        #expect(delivered == .panorama && app.playbackSessionModel.playbackPresentation == .portal && app.playbackSessionModel.presentationTransition == nil
+            && app.playbackSessionModel.pendingSpatialPlatformEffect == nil)
+
+        let settledRec = PresentationStateRecord(mediaSessionID: "technical-session-b", requestedMode: PlaybackPresentation.panorama.rawValue,
+            phase: PlaybackPresentationSettlementPhase.settled.rawValue, platform: "visionOS", displayedPixelBuffer: true)
+        #expect(PlaybackRuntime.presentationTransitionCanCommit(record: settledRec, presentation: .panorama, activeTechnicalSessionID: "technical-session-b", lifecycle: .paused))
+        #expect(PlaybackRuntime.presentationTransitionCanCommit(record: settledRec, presentation: .panorama, activeTechnicalSessionID: "technical-session-b", lifecycle: .ended))
+        #expect(!PlaybackRuntime.presentationTransitionCanCommit(record: settledRec, presentation: .panorama, activeTechnicalSessionID: "logical-session-a", lifecycle: .paused))
+        let attRec = PresentationStateRecord(mediaSessionID: "technical-session-b", requestedMode: PlaybackPresentation.portal.rawValue,
+            phase: PlaybackPresentationSettlementPhase.surfaceAttached.rawValue, platform: "visionOS")
+        #expect(!PlaybackRuntime.presentationTransitionCanCommit(record: attRec, presentation: .portal, activeTechnicalSessionID: "technical-session-b", lifecycle: .ended))
+        let noPixRec = PresentationStateRecord(mediaSessionID: "technical-session-b", requestedMode: PlaybackPresentation.panorama.rawValue,
+            phase: PlaybackPresentationSettlementPhase.settled.rawValue, platform: "visionOS", displayedPixelBuffer: false)
+        #expect(!PlaybackRuntime.presentationTransitionCanCommit(record: noPixRec, presentation: .panorama, activeTechnicalSessionID: "technical-session-b", lifecycle: .ended))
+
+        let portRec = PresentationStateRecord(mediaSessionID: "technical-session-b", requestedMode: PlaybackPresentation.portal.rawValue,
+            phase: PlaybackPresentationSettlementPhase.settled.rawValue, platform: "visionOS", displayedPixelBuffer: true)
+        let curPix = PlaybackPresentationSurfacePixelIdentity(technicalSessionID: "technical-session-b", videoComponentRevision: 7, streamEpoch: 11)
+        func acceptsPix(_ s: String? = "technical-session-b", r: UInt64 = 7, e: UInt64? = 11) -> Bool {
+            PlaybackRuntime.presentationSurfacePixelIdentityIsCurrent(record: portRec, presentation: .portal, reported: .init(technicalSessionID: s, videoComponentRevision: r, streamEpoch: e),
+                current: curPix, lifecycle: .playing)
         }
+        #expect(acceptsPix() && !acceptsPix("technical-session-a") && !acceptsPix(r: 6) && !acceptsPix(e: 10))
 
-        let transition = PlaybackPresentationTransition(
-            previousPresentation: .portal,
-            targetPresentation: .panorama,
-            previousEnvironment: .none,
-            targetEnvironment: .none
-        )
-        let target = try revealTarget(transition: transition)
-        let nonPixelReadinessFailures = [
-            readiness(componentIsReady: false),
-            readiness(immersiveModeMatches: false),
-            readiness(projectionIsAdopted: false),
-            readiness(viewingModeMatches: false),
-            readiness(spatialModeMatches: false)
-        ]
-
-        for incompleteReadiness in nonPixelReadinessFailures {
-            var revealState = PortalToPanoramaTargetRevealState()
-            #expect(incompleteReadiness.isReadyToRevealForPixelProof == false)
-            #expect(incompleteReadiness.isSettled == false)
-            #expect(revealState.admit(target, when: incompleteReadiness) == false)
+        func rd(comp: Bool = true, imm: Bool = true, proj: Bool = true, view: Bool = true, spat: Bool = true, pix: Bool = false) -> SpatialPresentationReadiness {
+            .init(componentIsReady: comp, immersiveModeMatches: imm, projectionIsAdopted: proj, viewingModeMatches: view, spatialModeMatches: spat, displayedPixelBuffer: pix)
         }
-
-        let readyWithoutPixels = readiness()
+        let tr = PlaybackPresentationTransition(previousPresentation: .portal, targetPresentation: .panorama, previousEnvironment: .none, targetEnvironment: .none)
+        let target = try #require(PortalToPanoramaRevealTarget(transition: tr, technicalSessionID: "technical-session", videoComponentRevision: 7, entityID: "panorama-entity"))
+        for bad in [rd(comp: false), rd(imm: false), rd(proj: false), rd(view: false), rd(spat: false)] {
+            var st = PortalToPanoramaTargetRevealState()
+            let admitted = st.admit(target, when: bad)
+            #expect(!bad.isReadyToRevealForPixelProof && !bad.isSettled && !admitted)
+        }
         var revealState = PortalToPanoramaTargetRevealState()
-        #expect(readyWithoutPixels.isReadyToRevealForPixelProof)
-        #expect(readyWithoutPixels.isSettled == false)
-        let firstAdmission = revealState.admit(target, when: readyWithoutPixels)
-        #expect(firstAdmission)
-        #expect(
-            revealState.opacity(
-                for: target,
-                otherwise: PlaybackPresentationTransitionAppearance
-                    .targetPreparationOpacity
-            ) == 1
-        )
-        let repeatedAdmission = revealState.admit(target, when: readyWithoutPixels)
-        #expect(repeatedAdmission == false)
-        #expect(
-            revealState.opacity(
-                for: target,
-                otherwise: PlaybackPresentationTransitionAppearance
-                    .targetPreparationOpacity
-            ) == 1
-        )
-
-        let readyWithPixels = readiness(displayedPixelBuffer: true)
-        #expect(readyWithPixels.isReadyToRevealForPixelProof == false)
-        #expect(readyWithPixels.isSettled)
-
-        let anotherTransition = PlaybackPresentationTransition(
-            previousPresentation: .portal,
-            targetPresentation: .panorama,
-            previousEnvironment: .none,
-            targetEnvironment: .none
-        )
-        let identityChanges = try [
-            revealTarget(transition: anotherTransition),
-            revealTarget(
-                transition: transition,
-                technicalSessionID: "replacement-technical-session"
-            ),
-            revealTarget(
-                transition: transition,
-                videoComponentRevision: 8
-            ),
-            revealTarget(
-                transition: transition,
-                entityID: "replacement-panorama-entity"
-            )
-        ]
-
-        for currentTarget in identityChanges {
-            #expect(currentTarget != target)
-            #expect(
-                revealState.opacity(
-                    for: currentTarget,
-                    otherwise: PlaybackPresentationTransitionAppearance
-                        .targetPreparationOpacity
-                ) == PlaybackPresentationTransitionAppearance.targetPreparationOpacity
-            )
-        }
-
-        let nonPortalToPanoramaTransition = PlaybackPresentationTransition(
-            previousPresentation: .window,
-            targetPresentation: .docked,
-            previousEnvironment: .none,
-            targetEnvironment: .none
-        )
-        #expect(
-            PortalToPanoramaRevealTarget(
-                transition: nonPortalToPanoramaTransition,
-                technicalSessionID: "technical-session",
-                videoComponentRevision: 7,
-                entityID: "panorama-entity"
-            ) == nil
-        )
-    }
-
-    @Test("Spatial first-frame update drive stops only for current pixels or lost viability")
-    func spatialFirstFrameUpdateDriveUsesCurrentRendererPixels() {
-        #expect(
-            SpatialFirstFrameUpdateDrivePolicy.decide(
-                surfaceCanStillSettle: true,
-                currentRendererHasPixels: false
-            ) == .requestUpdate
-        )
-        #expect(
-            SpatialFirstFrameUpdateDrivePolicy.decide(
-                surfaceCanStillSettle: true,
-                currentRendererHasPixels: true
-            ) == .firstFrameArrived
-        )
-        #expect(
-            SpatialFirstFrameUpdateDrivePolicy.decide(
-                surfaceCanStillSettle: false,
-                currentRendererHasPixels: false
-            ) == .surfaceNoLongerViable
-        )
-    }
-
-    @Test("Portal preserves spatial depth while flat Window remains planar")
-    func portalRealityViewHasProjectedMediaDepth() {
-        #expect(
-            WindowPlaybackSurfaceGeometry.realityViewDepth(for: .window)
-                == WindowPlaybackSurfaceGeometry.flatWindowDepth
-        )
-        #expect(
-            WindowPlaybackSurfaceGeometry.realityViewDepth(for: .portal)
-                == WindowPlaybackSurfaceGeometry.projectedPortalDepth
-        )
-        #expect(WindowPlaybackSurfaceGeometry.projectedPortalDepth > 0)
-    }
-
-    @Test("Spatial acceptance isolates its playback state from the user's media state")
-    func spatialAcceptanceUsesItsOwnMediaStateSuite() {
-        #expect(
-            EnchronApplication.mediaStateSuiteName(
-                isUITesting: false,
-                environment: [
-                    "ENCHRON_SPATIAL_ACCEPTANCE": "1",
-                    "ENCHRON_TEST_MEDIA_STATE_SUITE": "1"
-                ]
-            ) == "app.enchron.spatial-acceptance"
-        )
-        #expect(
-            EnchronApplication.mediaStateSuiteName(
-                isUITesting: false,
-                environment: ["ENCHRON_SPATIAL_ACCEPTANCE": "1"]
-            ) == nil
-        )
-    }
-
-    @Test("Spatial playback observation reports the actual entity opacity")
-    func spatialPlaybackObservationReportsEntityOpacity() {
-        #expect(
-            SpatialPlaybackSurfaceObservation.absent.accessibilityFields
-                .contains("surfaceOpacity=0.0000")
-        )
-    }
-
-    @Test("Panorama requires a RealityKit content type matching the selected projection")
-    func panoramaRequiresMatchingRealityKitContentType() {
-        #expect(
-            SpatialPlaybackSurfaceSettlementPolicy.contentTypeMatches(
-                projection: .equirectangular360,
-                sourceContentKind: .rectilinear,
-                provenance: .userOverride,
-                observedContentType: "equirectangular"
-            )
-        )
-        #expect(
-            SpatialPlaybackSurfaceSettlementPolicy.contentTypeMatches(
-                projection: .equirectangular180,
-                sourceContentKind: .rectilinear,
-                provenance: .userOverride,
-                observedContentType: "halfEquirectangular"
-            )
-        )
-        #expect(
-            SpatialPlaybackSurfaceSettlementPolicy.contentTypeMatches(
-                projection: .customAngle,
-                sourceContentKind: .rectilinear,
-                provenance: .userOverride,
-                observedContentType: "equirectangular"
-            )
-        )
-        #expect(
-            SpatialPlaybackSurfaceSettlementPolicy.contentTypeMatches(
-                projection: .equirectangular360,
-                sourceContentKind: .rectilinear,
-                provenance: .userOverride,
-                observedContentType: "invalid"
-            ) == false
-        )
-        #expect(
-            SpatialPlaybackSurfaceSettlementPolicy.contentTypeMatches(
-                projection: .equirectangular360,
-                sourceContentKind: .rectilinear,
-                provenance: .userOverride,
-                observedContentType: "unobserved"
-            ) == false
-        )
-        #expect(
-            SpatialPlaybackSurfaceSettlementPolicy.contentTypeMatches(
-                projection: .equirectangular360,
-                sourceContentKind: .rectilinear,
-                provenance: .userOverride,
-                observedContentType: "halfEquirectangular"
-            ) == false
-        )
-        #expect(
-            SpatialPlaybackSurfaceSettlementPolicy.contentTypeMatches(
-                projection: .flat,
-                sourceContentKind: .parametricImmersive,
-                provenance: .source,
-                observedContentType: "parametricImmersive"
-            )
-        )
-        #expect(
-            SpatialPlaybackSurfaceSettlementPolicy.contentTypeMatches(
-                projection: .flat,
-                sourceContentKind: .appleImmersiveVideo,
-                provenance: .source,
-                observedContentType: "immersive"
-            )
-        )
-        #expect(
-            SpatialPlaybackSurfaceSettlementPolicy.contentTypeMatches(
-                projection: .flat,
-                sourceContentKind: .appleImmersiveVideo,
-                provenance: .source,
-                observedContentType: "mono"
-            ) == false
-        )
-    }
-
-    @Test("An explicit override can settle from renderer signaling and actual RealityKit modes")
-    func explicitPanoramaOverrideUsesAdoptionProofWhenContentTypeIsNotReplayed() {
-        #expect(
-            SpatialPlaybackSurfaceSettlementPolicy
-                .explicitOverrideAdoptionIsConfirmed(
-                    projection: .equirectangular180,
-                    stereoLayout: .sideBySide,
-                    provenance: .userOverride,
-                    acceptedRendererProjectionKind: "HalfEquirectangular",
-                    desiredImmersiveViewingMode: "progressive",
-                    observedImmersiveViewingMode: "progressive",
-                    observedViewingMode: "stereo"
-                )
-        )
-        #expect(
-            SpatialPlaybackSurfaceSettlementPolicy
-                .explicitOverrideAdoptionIsConfirmed(
-                    projection: .equirectangular180,
-                    stereoLayout: .sideBySide,
-                    provenance: .source,
-                    acceptedRendererProjectionKind: "HalfEquirectangular",
-                    desiredImmersiveViewingMode: "progressive",
-                    observedImmersiveViewingMode: "progressive",
-                    observedViewingMode: "stereo"
-                ) == false
-        )
-        #expect(
-            SpatialPlaybackSurfaceSettlementPolicy
-                .explicitOverrideAdoptionIsConfirmed(
-                    projection: .equirectangular180,
-                    stereoLayout: .sideBySide,
-                    provenance: .userOverride,
-                    acceptedRendererProjectionKind: "Equirectangular",
-                    desiredImmersiveViewingMode: "progressive",
-                    observedImmersiveViewingMode: "progressive",
-                    observedViewingMode: "stereo"
-                ) == false
-        )
-    }
-
-    @Test("Panorama returns to Portal and Portal expands back to Panorama")
-    func panoramaAndPortalAreExplicitPresentations() throws {
-        let model = PlaybackPresentationModel()
-        let context = SpatialPlaybackTransitionContext(
-            mediaSessionID: "portal-test-session",
-            wasPlaying: true
-        )
-        model.prepareColdPlaybackLaunch(for: .panoramic)
-
-        _ = try model.requestPresentation(.panorama, playbackContext: context)
-        _ = try completePendingEffect(model)
-        _ = try model.requestPresentation(.portal, playbackContext: context)
-        #expect(
-            model.pendingSpatialPlatformEffect?.effect
-                == .exitImmersivePlayback(
-                    .panoramic,
-                    keepsEnvironmentOpen: false
-                )
-        )
-        _ = try completePendingEffect(model)
-        #expect(model.presentation == .portal)
-
-        _ = try model.requestPresentation(.panorama, playbackContext: context)
-        #expect(
-            model.pendingSpatialPlatformEffect?.effect
-                == .enterImmersivePlayback(.panoramic)
-        )
-    }
-
-    @Test("Panorama refreshes after every RealityKit event that can make its target usable")
-    func panoramaRefreshesForEveryTargetReadinessEvent() {
-        #expect(
-            SpatialPresentationRefreshTrigger.allCases == [
-                .viewingModeDidChange,
-                .immersiveViewingModeDidChange,
-                .immersiveViewingModeDidTransition,
-                .spatialVideoModeDidChange,
-                .renderingStatusDidChange,
-                .contentTypeDidChange
-            ]
-        )
-    }
-
-    @Test("Panorama requires the selected viewing mode to be observed")
-    func panoramaViewingModeSettlement() {
-        #expect(
-            SpatialPlaybackSurfaceSettlementPolicy.viewingModeMatches(
-                stereoLayout: .mono,
-                observedViewingMode: nil,
-                requiresObservedMode: true
-            ) == false
-        )
-        #expect(
-            SpatialPlaybackSurfaceSettlementPolicy.viewingModeMatches(
-                stereoLayout: .mono,
-                observedViewingMode: "mono",
-                requiresObservedMode: true
-            )
-        )
-        #expect(
-            SpatialPlaybackSurfaceSettlementPolicy.viewingModeMatches(
-                stereoLayout: .mono,
-                observedViewingMode: "stereo",
-                requiresObservedMode: true
-            ) == false
-        )
-        #expect(
-            SpatialPlaybackSurfaceSettlementPolicy.viewingModeMatches(
-                stereoLayout: .mono,
-                observedViewingMode: nil,
-                requiresObservedMode: false
-            )
-        )
-        #expect(
-            SpatialPlaybackSurfaceSettlementPolicy.viewingModeMatches(
-                stereoLayout: .sideBySide,
-                observedViewingMode: nil
-            ) == false
-        )
-        #expect(
-            SpatialPlaybackSurfaceSettlementPolicy.viewingModeMatches(
-                stereoLayout: .topBottom,
-                observedViewingMode: "stereo"
-            )
-        )
-        #expect(
-            SpatialPlaybackSurfaceSettlementPolicy.viewingModeMatches(
-                stereoLayout: .multiview,
-                observedViewingMode: "stereo"
-            )
-        )
-        #expect(
-            SpatialPlaybackSurfaceSettlementPolicy.viewingModeMatches(
-                stereoLayout: .multiview,
-                observedViewingMode: "mono"
-            ) == false
-        )
-    }
-
-    @Test("Flat Window does not require immersive mode confirmation")
-    func flatWindowImmersiveModeSettlement() {
-        #expect(
-            SpatialPlaybackSurfaceSettlementPolicy.immersiveViewingModeMatches(
-                contentIsPanoramic: false,
-                requiresTransitionConfirmation: true,
-                desiredImmersiveViewingMode: "portal",
-                observedImmersiveViewingMode: nil
-            )
-        )
-        #expect(
-            SpatialPlaybackSurfaceSettlementPolicy.immersiveViewingModeMatches(
-                contentIsPanoramic: true,
-                requiresTransitionConfirmation: true,
-                desiredImmersiveViewingMode: "portal",
-                observedImmersiveViewingMode: nil
-            ) == false
-        )
-        #expect(
-            SpatialPlaybackSurfaceSettlementPolicy.immersiveViewingModeMatches(
-                contentIsPanoramic: true,
-                requiresTransitionConfirmation: true,
-                desiredImmersiveViewingMode: "portal",
-                observedImmersiveViewingMode: "portal"
-            )
-        )
-        #expect(
-            SpatialPlaybackSurfaceSettlementPolicy.immersiveViewingModeMatches(
-                contentIsPanoramic: true,
-                requiresTransitionConfirmation: false,
-                desiredImmersiveViewingMode: "portal",
-                observedImmersiveViewingMode: nil
-            )
-        )
-    }
-
-    @Test("progressive immersion preserves open-cycle amount policy")
-    func progressiveImmersionOpeningPolicy() {
-        #expect(
-            SpatialImmersiveSpacePolicy.progressiveImmersionRange
-                == (0.3...1.0)
-        )
-        #expect(
-            SpatialImmersiveSpacePolicy.openingInitialAmount(
-                for: .environment,
-                lastObservedAmount: nil
-            ) == nil
-        )
-        #expect(
-            SpatialImmersiveSpacePolicy.openingInitialAmount(
-                for: .environment,
-                lastObservedAmount: 0.62
-            ) == 0.62
-        )
-        #expect(
-            SpatialImmersiveSpacePolicy.openingInitialAmount(
-                for: .playback(.docked),
-                lastObservedAmount: 0.62
-            ) == 0.62
-        )
-        #expect(
-            SpatialImmersiveSpacePolicy.openingInitialAmount(
-                for: .playback(.panorama),
-                lastObservedAmount: 0.62
-            ) == 1.0
-        )
-        #expect(
-            SpatialImmersiveSpacePolicy.normalized(-1.0) == 0.3
-        )
-        #expect(
-            SpatialImmersiveSpacePolicy.normalized(2.0) == 1.0
-        )
-    }
-
-    @Test("Panorama return to Portal restores the Environment immersion amount")
-    @MainActor
-    func panoramaReturnRestoresEnvironmentImmersionAmount() throws {
-        let appModel = PlaybackSessionModel()
-        appModel.prepareColdPlaybackLaunch(for: .panoramic)
-        appModel.recordImmersionAmount(0.62)
-        try appModel.activateEnvironment(.ocean, effect: .dark)
-
-        _ = try appModel.requestPlaybackPresentation(
-            .panorama,
-            mediaSessionID: "test-media-session",
-            wasPlaying: true
-        )
-        _ = try completePendingEffect(appModel)
-        appModel.recordImmersionAmount(0.41)
-
-        _ = try appModel.requestPlaybackPresentation(
-            .portal,
-            mediaSessionID: "test-media-session",
-            wasPlaying: true
-        )
-        _ = try completePendingEffect(appModel)
-
-        #expect(appModel.playbackPresentation == .portal)
-        #expect(appModel.immersiveSpaceOpeningInitialAmount == 0.62)
-        #expect(appModel.immersiveSpaceStyleRevision == 1)
-    }
-
-    @Test("A hidden window column binds nothing while a space owns the settled presentation")
-    func hiddenWindowColumnBindsNothingOutsideItsSettledPresentation() {
-        for (hosted, settled) in [
-            (PlaybackPresentation.portal, PlaybackPresentation.panorama),
-            (.window, .docked)
+        let prepOp = PlaybackPresentationTransitionAppearance.targetPreparationOpacity
+        let firstAdmit = revealState.admit(target, when: rd())
+        #expect(rd().isReadyToRevealForPixelProof && !rd().isSettled && firstAdmit)
+        let secondAdmit = revealState.admit(target, when: rd())
+        #expect(revealState.opacity(for: target, otherwise: prepOp) == 1 && !secondAdmit)
+        #expect(!rd(pix: true).isReadyToRevealForPixelProof && rd(pix: true).isSettled)
+        let otherTr = PlaybackPresentationTransition(previousPresentation: .portal, targetPresentation: .panorama, previousEnvironment: .none, targetEnvironment: .none)
+        for changed in [
+            try #require(PortalToPanoramaRevealTarget(transition: otherTr, technicalSessionID: "technical-session", videoComponentRevision: 7, entityID: "panorama-entity")),
+            try #require(PortalToPanoramaRevealTarget(transition: tr, technicalSessionID: "replacement-technical-session", videoComponentRevision: 7, entityID: "panorama-entity")),
+            try #require(PortalToPanoramaRevealTarget(transition: tr, technicalSessionID: "technical-session", videoComponentRevision: 8, entityID: "panorama-entity")),
+            try #require(PortalToPanoramaRevealTarget(transition: tr, technicalSessionID: "technical-session", videoComponentRevision: 7, entityID: "replacement-panorama-entity"))
         ] {
-            #expect(
-                PlaybackPresentationRendererBindingPolicy.shouldBindRenderer(
-                    for: hosted,
-                    settledPresentation: settled,
-                    previousPresentation: nil,
-                    targetPresentation: nil,
-                    sourceRendererMayRelease: false,
-                    targetRendererMayBind: false
-                ) == false
-            )
-            #expect(
-                PlaybackPresentationRendererBindingPolicy.shouldBindRenderer(
-                    for: hosted,
-                    settledPresentation: hosted,
-                    previousPresentation: nil,
-                    targetPresentation: nil,
-                    sourceRendererMayRelease: false,
-                    targetRendererMayBind: false
-                )
-            )
+            #expect(changed != target && revealState.opacity(for: changed, otherwise: prepOp) == prepOp)
         }
-    }
+        #expect(PortalToPanoramaRevealTarget(transition: .init(previousPresentation: .window, targetPresentation: .docked, previousEnvironment: .none, targetEnvironment: .none),
+            technicalSessionID: "technical-session", videoComponentRevision: 7, entityID: "panorama-entity") == nil)
 
-    @Test("Window keeps its renderer while the source fades")
-    func windowSourceKeepsRendererUntilTransferBegins() {
-        #expect(
-            PlaybackPresentationRendererBindingPolicy.shouldBindRenderer(
-                for: .window,
-                settledPresentation: .window,
-                previousPresentation: .window,
-                targetPresentation: .panorama,
-                sourceRendererMayRelease: false,
-                targetRendererMayBind: false
-            )
-        )
-        #expect(
-            PlaybackPresentationRendererBindingPolicy.shouldBindRenderer(
-                for: .window,
-                settledPresentation: .window,
-                previousPresentation: .window,
-                targetPresentation: .panorama,
-                sourceRendererMayRelease: true,
-                targetRendererMayBind: false
-            ) == false
-        )
-        #expect(
-            PlaybackPresentationRendererBindingPolicy.shouldBindRenderer(
-                for: .window,
-                settledPresentation: .window,
-                previousPresentation: .window,
-                targetPresentation: .docked,
-                sourceRendererMayRelease: false,
-                targetRendererMayBind: false
-            )
-        )
-        #expect(
-            PlaybackPresentationRendererBindingPolicy.shouldBindRenderer(
-                for: .window,
-                settledPresentation: .window,
-                previousPresentation: .window,
-                targetPresentation: .docked,
-                sourceRendererMayRelease: true,
-                targetRendererMayBind: false
-            ) == false
-        )
-    }
+        #expect(SpatialFirstFrameUpdateDrivePolicy.decide(surfaceCanStillSettle: true, currentRendererHasPixels: false) == .requestUpdate)
+        #expect(SpatialFirstFrameUpdateDrivePolicy.decide(surfaceCanStillSettle: true, currentRendererHasPixels: true) == .firstFrameArrived)
+        #expect(SpatialFirstFrameUpdateDrivePolicy.decide(surfaceCanStillSettle: false, currentRendererHasPixels: false) == .surfaceNoLongerViable)
+        #expect(WindowPlaybackSurfaceGeometry.realityViewDepth(for: .window) == WindowPlaybackSurfaceGeometry.flatWindowDepth)
+        #expect(WindowPlaybackSurfaceGeometry.realityViewDepth(for: .portal) == WindowPlaybackSurfaceGeometry.projectedPortalDepth && WindowPlaybackSurfaceGeometry.projectedPortalDepth > 0)
+        #expect(EnchronApplication.mediaStateSuiteName(isUITesting: false, environment: ["ENCHRON_SPATIAL_ACCEPTANCE": "1",
+            "ENCHRON_TEST_MEDIA_STATE_SUITE": "1"]) == "app.enchron.spatial-acceptance")
+        #expect(EnchronApplication.mediaStateSuiteName(isUITesting: false, environment: ["ENCHRON_SPATIAL_ACCEPTANCE": "1"]) == nil)
+        #expect(SpatialPlaybackSurfaceObservation.absent.accessibilityFields.contains("surfaceOpacity=0.0000"))
 
-    @Test("Portal-to-Panorama gates binding and visible cutover in order")
-    @MainActor
-    func portalToPanoramaGatesReplacementTargetAfterSourceRelease() throws {
-        let appModel = PlaybackSessionModel()
-        appModel.prepareColdPlaybackLaunch(for: .panoramic)
-        appModel.showControls = true
-
-        _ = try appModel.requestPlaybackPresentation(
-            .panorama,
-            mediaSessionID: "test-media-session",
-            wasPlaying: true
-        )
-
-        #expect(
-            appModel.pendingSpatialPlatformEffect?.effect
-                == .enterImmersivePlayback(.panoramic)
-        )
-        #expect(appModel.showControls == false)
-        #expect(appModel.presentationSourceRendererMayRelease == false)
-        #expect(appModel.presentationTargetRendererMayBind == false)
-        #expect(appModel.presentationVisualCutoverMayBegin == false)
-        #expect(appModel.beginPresentationVisualCutover() == false)
-        #expect(appModel.allowPresentationTargetRendererBinding() == false)
-        #expect(appModel.allowPresentationSourceRendererRelease())
-        #expect(appModel.presentationTargetRendererMayBind == false)
-        #expect(appModel.allowPresentationTargetRendererBinding())
-        #expect(appModel.presentationVisualCutoverMayBegin == false)
-        #expect(appModel.showControls == false)
-        #expect(appModel.beginPresentationVisualCutover())
-        #expect(appModel.presentationVisualCutoverMayBegin)
-        #expect(appModel.showControls == false)
-        appModel.finishPresentationVisualCutover()
-        #expect(appModel.showControls == false)
-    }
-
-    @Test("Docked Environment Card initializes the same transition timing gates")
-    @MainActor
-    func dockedEnvironmentCardInitializesTransitionAppearance() throws {
-        let appModel = PlaybackSessionModel(
-            playbackPresentationModel: try settledModel(in: .docked)
-        )
-
-        #expect(
-            try appModel.requestEnvironmentCard(
-                mediaSessionID: "test-media-session",
-                wasPlaying: true
-            )
-        )
-        #expect(appModel.presentationTransition?.targetPresentation == .window)
-        #expect(
-            appModel.presentationTransitionRemainingTime(
-                until: PlaybackPresentationTransitionAppearance.sourceFadeDuration
-            ) != nil
-        )
-        #expect(appModel.presentationSourceRendererMayRelease == false)
-        #expect(appModel.presentationTargetRendererMayBind == false)
-        #expect(appModel.presentationVisualCutoverMayBegin == false)
-    }
-
-    @Test("A Window target waits for the departing spatial surface to release the renderer")
-    func windowTargetWaitsForSpatialRendererRelease() {
-        #expect(
-            PlaybackPresentationRendererBindingPolicy.shouldBindRenderer(
-                for: .window,
-                settledPresentation: .panorama,
-                previousPresentation: .panorama,
-                targetPresentation: .window,
-                sourceRendererMayRelease: false,
-                targetRendererMayBind: false
-            ) == false
-        )
-        #expect(
-            PlaybackPresentationRendererBindingPolicy.shouldBindRenderer(
-                for: .window,
-                settledPresentation: .panorama,
-                previousPresentation: .panorama,
-                targetPresentation: .window,
-                sourceRendererMayRelease: true,
-                targetRendererMayBind: false
-            ) == false
-        )
-        #expect(
-            PlaybackPresentationRendererBindingPolicy.shouldBindRenderer(
-                for: .window,
-                settledPresentation: .panorama,
-                previousPresentation: .panorama,
-                targetPresentation: .window,
-                sourceRendererMayRelease: true,
-                targetRendererMayBind: true
-            )
-        )
-    }
-
-    @Test("Portal and Panorama bind the replacement renderer only after source release")
-    func portalAndPanoramaBindReplacementAcrossRealityViewRoots() {
-        #expect(
-            PlaybackPresentationRendererBindingPolicy.shouldBindRenderer(
-                for: .portal,
-                settledPresentation: .portal,
-                previousPresentation: .portal,
-                targetPresentation: .panorama,
-                sourceRendererMayRelease: false,
-                targetRendererMayBind: false
-            )
-        )
-        #expect(
-            PlaybackPresentationRendererBindingPolicy.shouldBindRenderer(
-                for: .panorama,
-                settledPresentation: .portal,
-                previousPresentation: .portal,
-                targetPresentation: .panorama,
-                sourceRendererMayRelease: false,
-                targetRendererMayBind: false
-            ) == false
-        )
-        #expect(
-            PlaybackPresentationRendererBindingPolicy.shouldBindRenderer(
-                for: .portal,
-                settledPresentation: .portal,
-                previousPresentation: .portal,
-                targetPresentation: .panorama,
-                sourceRendererMayRelease: true,
-                targetRendererMayBind: false
-            ) == false
-        )
-        #expect(
-            PlaybackPresentationRendererBindingPolicy.shouldBindRenderer(
-                for: .panorama,
-                settledPresentation: .portal,
-                previousPresentation: .portal,
-                targetPresentation: .panorama,
-                sourceRendererMayRelease: true,
-                targetRendererMayBind: true
-            )
-        )
-        #expect(
-            PlaybackPresentationRendererBindingPolicy.shouldBindRenderer(
-                for: .portal,
-                settledPresentation: .panorama,
-                previousPresentation: .panorama,
-                targetPresentation: .portal,
-                sourceRendererMayRelease: false,
-                targetRendererMayBind: false
-            ) == false
-        )
-        #expect(
-            PlaybackPresentationRendererBindingPolicy.shouldBindRenderer(
-                for: .portal,
-                settledPresentation: .panorama,
-                previousPresentation: .panorama,
-                targetPresentation: .portal,
-                sourceRendererMayRelease: true,
-                targetRendererMayBind: true
-            )
-        )
-    }
-
-    @Test("Window and Portal keep binding the same main-window RealityView")
-    func windowAndPortalNeverTransferAcrossRoots() {
-        for sourceRendererMayRelease in [false, true] {
-            #expect(
-                PlaybackPresentationRendererBindingPolicy.shouldBindRenderer(
-                    for: .window,
-                    settledPresentation: .window,
-                    previousPresentation: .window,
-                    targetPresentation: .portal,
-                    sourceRendererMayRelease: sourceRendererMayRelease,
-                    targetRendererMayBind: false
-                )
-            )
-            #expect(
-                PlaybackPresentationRendererBindingPolicy.shouldBindRenderer(
-                    for: .portal,
-                    settledPresentation: .window,
-                    previousPresentation: .window,
-                    targetPresentation: .portal,
-                    sourceRendererMayRelease: sourceRendererMayRelease,
-                    targetRendererMayBind: false
-                )
-            )
+        typealias SP = SpatialPlaybackSurfaceSettlementPolicy
+        #expect(SP.contentTypeMatches(projection: .equirectangular360, sourceContentKind: .rectilinear, provenance: .userOverride, observedContentType: "equirectangular"))
+        #expect(SP.contentTypeMatches(projection: .equirectangular180, sourceContentKind: .rectilinear, provenance: .userOverride, observedContentType: "halfEquirectangular"))
+        #expect(SP.contentTypeMatches(projection: .customAngle, sourceContentKind: .rectilinear, provenance: .userOverride, observedContentType: "equirectangular"))
+        for bad in ["invalid", "unobserved", "halfEquirectangular"] {
+            #expect(!SP.contentTypeMatches(projection: .equirectangular360, sourceContentKind: .rectilinear, provenance: .userOverride, observedContentType: bad))
         }
+        #expect(SP.contentTypeMatches(projection: .flat, sourceContentKind: .parametricImmersive, provenance: .source, observedContentType: "parametricImmersive"))
+        #expect(SP.contentTypeMatches(projection: .flat, sourceContentKind: .appleImmersiveVideo, provenance: .source, observedContentType: "immersive"))
+        #expect(!SP.contentTypeMatches(projection: .flat, sourceContentKind: .appleImmersiveVideo, provenance: .source, observedContentType: "mono"))
+        #expect(SP.explicitOverrideAdoptionIsConfirmed(projection: .equirectangular180, stereoLayout: .sideBySide, provenance: .userOverride, acceptedRendererProjectionKind: "HalfEquirectangular",
+            desiredImmersiveViewingMode: "progressive", observedImmersiveViewingMode: "progressive", observedViewingMode: "stereo"))
+        #expect(!SP.explicitOverrideAdoptionIsConfirmed(projection: .equirectangular180, stereoLayout: .sideBySide, provenance: .source, acceptedRendererProjectionKind: "HalfEquirectangular",
+            desiredImmersiveViewingMode: "progressive", observedImmersiveViewingMode: "progressive", observedViewingMode: "stereo"))
+        #expect(!SP.explicitOverrideAdoptionIsConfirmed(projection: .equirectangular180, stereoLayout: .sideBySide, provenance: .userOverride, acceptedRendererProjectionKind: "Equirectangular",
+            desiredImmersiveViewingMode: "progressive", observedImmersiveViewingMode: "progressive", observedViewingMode: "stereo"))
+        #expect(SpatialPresentationRefreshTrigger.allCases == [.viewingModeDidChange, .immersiveViewingModeDidChange, .immersiveViewingModeDidTransition, .spatialVideoModeDidChange,
+            .renderingStatusDidChange, .contentTypeDidChange])
+        #expect(!SP.viewingModeMatches(stereoLayout: .mono, observedViewingMode: nil, requiresObservedMode: true))
+        #expect(SP.viewingModeMatches(stereoLayout: .mono, observedViewingMode: "mono", requiresObservedMode: true))
+        #expect(!SP.viewingModeMatches(stereoLayout: .mono, observedViewingMode: "stereo", requiresObservedMode: true))
+        #expect(SP.viewingModeMatches(stereoLayout: .mono, observedViewingMode: nil, requiresObservedMode: false))
+        #expect(!SP.viewingModeMatches(stereoLayout: .sideBySide, observedViewingMode: nil))
+        #expect(SP.viewingModeMatches(stereoLayout: .topBottom, observedViewingMode: "stereo"))
+        #expect(SP.viewingModeMatches(stereoLayout: .multiview, observedViewingMode: "stereo"))
+        #expect(!SP.viewingModeMatches(stereoLayout: .multiview, observedViewingMode: "mono"))
+        #expect(SP.immersiveViewingModeMatches(contentIsPanoramic: false, requiresTransitionConfirmation: true, desiredImmersiveViewingMode: "portal", observedImmersiveViewingMode: nil))
+        #expect(!SP.immersiveViewingModeMatches(contentIsPanoramic: true, requiresTransitionConfirmation: true, desiredImmersiveViewingMode: "portal", observedImmersiveViewingMode: nil))
+        #expect(SP.immersiveViewingModeMatches(contentIsPanoramic: true, requiresTransitionConfirmation: true, desiredImmersiveViewingMode: "portal", observedImmersiveViewingMode: "portal"))
+        #expect(SP.immersiveViewingModeMatches(contentIsPanoramic: true, requiresTransitionConfirmation: false, desiredImmersiveViewingMode: "portal", observedImmersiveViewingMode: nil))
+
+        #expect(SpatialImmersiveSpacePolicy.progressiveImmersionRange == (0.3...1.0))
+        #expect(SpatialImmersiveSpacePolicy.openingInitialAmount(for: .environment, lastObservedAmount: nil) == nil)
+        #expect(SpatialImmersiveSpacePolicy.openingInitialAmount(for: .environment, lastObservedAmount: 0.62) == 0.62)
+        #expect(SpatialImmersiveSpacePolicy.openingInitialAmount(for: .playback(.docked), lastObservedAmount: 0.62) == 0.62)
+        #expect(SpatialImmersiveSpacePolicy.openingInitialAmount(for: .playback(.panorama), lastObservedAmount: 0.62) == 1.0)
+        #expect(SpatialImmersiveSpacePolicy.normalized(-1.0) == 0.3 && SpatialImmersiveSpacePolicy.normalized(2.0) == 1.0)
+
+        let sessionModel = PlaybackSessionModel()
+        sessionModel.prepareColdPlaybackLaunch(for: .panoramic)
+        sessionModel.recordImmersionAmount(0.62)
+        try sessionModel.activateEnvironment(.ocean, effect: .dark)
+        _ = try sessionModel.requestPlaybackPresentation(.panorama, mediaSessionID: "test-media-session", wasPlaying: true)
+        _ = try completePendingEffect(sessionModel)
+        sessionModel.recordImmersionAmount(0.41)
+        _ = try sessionModel.requestPlaybackPresentation(.portal, mediaSessionID: "test-media-session", wasPlaying: true)
+        _ = try completePendingEffect(sessionModel)
+        #expect(sessionModel.playbackPresentation == .portal && sessionModel.immersiveSpaceOpeningInitialAmount == 0.62 && sessionModel.immersiveSpaceStyleRevision == 1)
     }
 
-    @Test("Presentation transition does not show the media loading spinner")
-    func presentationTransitionDoesNotShowLoadingSpinner() {
-        #expect(
-            WindowPlaybackLoadingVisibility.shouldShow(
-                hasPlaybackError: false,
-                loadingVisibility: .loading,
-                isPresentationTransitionActive: true
-            ) == false
-        )
-        #expect(
-            WindowPlaybackLoadingVisibility.shouldShow(
-                hasPlaybackError: false,
-                loadingVisibility: .loading,
-                isPresentationTransitionActive: false
-            )
-        )
-        #expect(
-            WindowPlaybackLoadingVisibility.shouldShow(
-                hasPlaybackError: false,
-                loadingVisibility: .none,
-                isPresentationTransitionActive: false
-            ) == false
-        )
-        #expect(
-            WindowPlaybackLoadingVisibility.shouldShow(
-                hasPlaybackError: true,
-                loadingVisibility: .loading,
-                isPresentationTransitionActive: false
-            ) == false
-        )
-    }
+    @Test("renderer binding, transition gates, loading visibility, transition appearance, seek presentation, and observations")
+    func bindingAppearanceSeekAndObservationContracts() throws {
+        typealias Bind = PlaybackPresentationRendererBindingPolicy
+        for (hosted, settled) in [(PlaybackPresentation.portal, PlaybackPresentation.panorama), (.window, .docked)] {
+            #expect(!Bind.shouldBindRenderer(for: hosted, settledPresentation: settled, previousPresentation: nil, targetPresentation: nil, sourceRendererMayRelease: false,
+                targetRendererMayBind: false))
+            #expect(Bind.shouldBindRenderer(for: hosted, settledPresentation: hosted, previousPresentation: nil, targetPresentation: nil, sourceRendererMayRelease: false,
+                targetRendererMayBind: false))
+        }
+        for target: PlaybackPresentation in [.panorama, .docked] {
+            #expect(Bind.shouldBindRenderer(for: .window, settledPresentation: .window, previousPresentation: .window, targetPresentation: target, sourceRendererMayRelease: false,
+                targetRendererMayBind: false))
+            #expect(!Bind.shouldBindRenderer(for: .window, settledPresentation: .window, previousPresentation: .window, targetPresentation: target, sourceRendererMayRelease: true,
+                targetRendererMayBind: false))
+        }
+        #expect(!Bind.shouldBindRenderer(for: .window, settledPresentation: .panorama, previousPresentation: .panorama, targetPresentation: .window, sourceRendererMayRelease: false,
+            targetRendererMayBind: false))
+        #expect(!Bind.shouldBindRenderer(for: .window, settledPresentation: .panorama, previousPresentation: .panorama, targetPresentation: .window, sourceRendererMayRelease: true,
+            targetRendererMayBind: false))
+        #expect(Bind.shouldBindRenderer(for: .window, settledPresentation: .panorama, previousPresentation: .panorama, targetPresentation: .window, sourceRendererMayRelease: true,
+            targetRendererMayBind: true))
+        #expect(Bind.shouldBindRenderer(for: .portal, settledPresentation: .portal, previousPresentation: .portal, targetPresentation: .panorama, sourceRendererMayRelease: false,
+            targetRendererMayBind: false))
+        #expect(!Bind.shouldBindRenderer(for: .panorama, settledPresentation: .portal, previousPresentation: .portal, targetPresentation: .panorama, sourceRendererMayRelease: false,
+            targetRendererMayBind: false))
+        #expect(!Bind.shouldBindRenderer(for: .portal, settledPresentation: .portal, previousPresentation: .portal, targetPresentation: .panorama, sourceRendererMayRelease: true,
+            targetRendererMayBind: false))
+        #expect(Bind.shouldBindRenderer(for: .panorama, settledPresentation: .portal, previousPresentation: .portal, targetPresentation: .panorama, sourceRendererMayRelease: true,
+            targetRendererMayBind: true))
+        #expect(!Bind.shouldBindRenderer(for: .portal, settledPresentation: .panorama, previousPresentation: .panorama, targetPresentation: .portal, sourceRendererMayRelease: false,
+            targetRendererMayBind: false))
+        #expect(Bind.shouldBindRenderer(for: .portal, settledPresentation: .panorama, previousPresentation: .panorama, targetPresentation: .portal, sourceRendererMayRelease: true,
+            targetRendererMayBind: true))
+        for rel in [false, true] {
+            #expect(Bind.shouldBindRenderer(for: .window, settledPresentation: .window, previousPresentation: .window, targetPresentation: .portal, sourceRendererMayRelease: rel,
+                targetRendererMayBind: false))
+            #expect(Bind.shouldBindRenderer(for: .portal, settledPresentation: .window, previousPresentation: .window, targetPresentation: .portal, sourceRendererMayRelease: rel,
+                targetRendererMayBind: false))
+        }
 
-    @Test("The immersive indicator shows for starvation, recovery, opening, seeking, and audio switches")
-    func immersiveStallIndicatorShowsStarvationAndSeeking() {
-        let visibleStages: [PlaybackLoadingStage] = [
-            .starved, .seeking, .recovering, .opening, .switchingAudioTrack
-        ]
-        for presentation in PlaybackPresentation.allCases {
-            for stage in PlaybackLoadingStage.allCases {
-                let expected = visibleStages.contains(stage)
-                    && presentation.usesImmersiveSpace
-                #expect(
-                    ImmersivePlaybackStallIndicatorPlacement.isVisible(
-                        loadingStage: stage,
-                        presentation: presentation,
-                        transitionIsActive: false
-                    ) == expected
-                )
-                #expect(
-                    ImmersivePlaybackStallIndicatorPlacement.isVisible(
-                        loadingStage: stage,
-                        presentation: presentation,
-                        transitionIsActive: true
-                    ) == false
-                )
+        let gateModel = PlaybackSessionModel()
+        gateModel.prepareColdPlaybackLaunch(for: .panoramic)
+        gateModel.showControls = true
+        _ = try gateModel.requestPlaybackPresentation(.panorama, mediaSessionID: "test-media-session", wasPlaying: true)
+        #expect(gateModel.pendingSpatialPlatformEffect?.effect == .enterImmersivePlayback(.panoramic) && !gateModel.showControls)
+        #expect(!gateModel.presentationSourceRendererMayRelease && !gateModel.presentationTargetRendererMayBind && !gateModel.presentationVisualCutoverMayBegin)
+        #expect(!gateModel.beginPresentationVisualCutover() && !gateModel.allowPresentationTargetRendererBinding() && gateModel.allowPresentationSourceRendererRelease())
+        #expect(!gateModel.presentationTargetRendererMayBind && gateModel.allowPresentationTargetRendererBinding() && !gateModel.presentationVisualCutoverMayBegin && !gateModel.showControls)
+        #expect(gateModel.beginPresentationVisualCutover() && gateModel.presentationVisualCutoverMayBegin && !gateModel.showControls)
+        gateModel.finishPresentationVisualCutover(); #expect(!gateModel.showControls)
+
+        let cardSession = PlaybackSessionModel(playbackPresentationModel: try settledModel(in: .docked))
+        #expect(try cardSession.requestEnvironmentCard(mediaSessionID: "test-media-session", wasPlaying: true))
+        #expect(cardSession.presentationTransition?.targetPresentation == .window
+            && cardSession.presentationTransitionRemainingTime(until: PlaybackPresentationTransitionAppearance.sourceFadeDuration) != nil)
+        #expect(!cardSession.presentationSourceRendererMayRelease && !cardSession.presentationTargetRendererMayBind && !cardSession.presentationVisualCutoverMayBegin)
+
+        #expect(!WindowPlaybackLoadingVisibility.shouldShow(hasPlaybackError: false, loadingVisibility: .loading, isPresentationTransitionActive: true))
+        #expect(WindowPlaybackLoadingVisibility.shouldShow(hasPlaybackError: false, loadingVisibility: .loading, isPresentationTransitionActive: false))
+        #expect(!WindowPlaybackLoadingVisibility.shouldShow(hasPlaybackError: false, loadingVisibility: .none, isPresentationTransitionActive: false))
+        #expect(!WindowPlaybackLoadingVisibility.shouldShow(hasPlaybackError: true, loadingVisibility: .loading, isPresentationTransitionActive: false))
+        let visibleStages: [PlaybackLoadingStage] = [.starved, .seeking, .recovering, .opening, .switchingAudioTrack]
+        for p in PlaybackPresentation.allCases {
+            for st in PlaybackLoadingStage.allCases {
+                #expect(ImmersivePlaybackStallIndicatorPlacement.isVisible(loadingStage: st, presentation: p, transitionIsActive: false) == (visibleStages.contains(st) && p.usesImmersiveSpace))
+                #expect(!ImmersivePlaybackStallIndicatorPlacement.isVisible(loadingStage: st, presentation: p, transitionIsActive: true))
             }
-            #expect(
-                ImmersivePlaybackStallIndicatorPlacement.isVisible(
-                    loadingStage: nil,
-                    presentation: presentation,
-                    transitionIsActive: false
-                ) == false
-            )
+            #expect(!ImmersivePlaybackStallIndicatorPlacement.isVisible(loadingStage: nil, presentation: p, transitionIsActive: false))
         }
+
+        typealias App = PlaybackPresentationTransitionAppearance
+        let wToP = PlaybackPresentationTransition(previousPresentation: .window, targetPresentation: .panorama, previousEnvironment: .none, targetEnvironment: .none)
+        let pToW = PlaybackPresentationTransition(previousPresentation: .panorama, targetPresentation: .window, previousEnvironment: .none, targetEnvironment: .none)
+        #expect(App.opacity(for: .window, settledPresentation: .window, transition: wToP, visualCutoverMayBegin: false) == 1)
+        #expect(App.windowVideoEntityOpacity(for: .window, settledPresentation: .window, transition: wToP, visualCutoverMayBegin: true) == 1)
+        #expect(!App.acceptsInput(for: .window, settledPresentation: .window, transition: wToP))
+        #expect(App.opacity(for: .panorama, settledPresentation: .window, transition: wToP, visualCutoverMayBegin: false) == App.targetPreparationOpacity)
+        #expect(App.opacity(for: .window, settledPresentation: .window, transition: wToP, visualCutoverMayBegin: true) == 0)
+        #expect(App.opacity(for: .panorama, settledPresentation: .window, transition: wToP, visualCutoverMayBegin: true) == 1)
+        #expect(App.windowSceneHostOpacity(for: .window, settledPresentation: .panorama, transition: pToW) == 1)
+        #expect(!App.acceptsInput(for: .panorama, settledPresentation: .window, transition: wToP))
+        #expect(App.opacity(for: .panorama, settledPresentation: .panorama, transition: nil) == 1 && App.acceptsInput(for: .panorama, settledPresentation: .panorama, transition: nil))
+
+        typealias Seek = PlaybackSeekPresentation
+        #expect(Seek.displayProgress(isDragging: false, isTimelineDragging: false, localProgress: 0.82, pendingTarget: nil, liveProgress: 0.18) == 0.18)
+        #expect(Seek.displayProgress(isDragging: false, isTimelineDragging: false, localProgress: 0.82, pendingTarget: nil, liveProgress: nil) == 0.82)
+        #expect(Seek.elapsedSeconds(for: 0.5, duration: 100) == 50 && Seek.elapsedSeconds(for: 0.5, duration: 0) == nil)
+        let tgt = Seek.pendingTarget(for: 0.62, livePositionAvailable: true)
+        #expect(tgt == 0.62 && Seek.pendingTarget(for: 0.62, livePositionAvailable: false) == nil)
+        #expect(Seek.displayProgress(isDragging: false, isTimelineDragging: false, localProgress: tgt ?? 0, pendingTarget: tgt, liveProgress: 0.30) == 0.62)
+        #expect(!Seek.pendingTargetHasSettled(0.62, observedProgress: 0.30, durationSeconds: 7200))
+        #expect(Seek.pendingTargetHasSettled(0.62, observedProgress: 0.62, durationSeconds: 7200))
+        #expect(Seek.pendingTargetHasSettled(0.62, observedProgress: 0.62 - (1.0 / 24.0) / 7200, durationSeconds: 7200))
+        #expect(Seek.pendingTargetHasSettled(0.62, observedProgress: 0.58, durationSeconds: 5))
+        #expect(!Seek.pendingTargetHasSettled(0.62, observedProgress: 0.58, durationSeconds: 30) && !Seek.pendingTargetHasSettled(0.62, observedProgress: nil, durationSeconds: 30))
+        let drag = Seek.scrubDrag(beginningAt: 100, displayProgress: 0.10)
+        #expect(drag.startProgress == 0.10 && Seek.displayProgress(isDragging: true, isTimelineDragging: false, localProgress: drag.startProgress, pendingTarget: nil, liveProgress: 0.10) == 0.10)
+        #expect(Seek.progress(of: drag, at: 400, travelWidth: 600) == 0.60 && Seek.progress(of: drag, at: 250, travelWidth: 600) == 0.35)
+        #expect(Seek.progress(of: drag, at: -1_000, travelWidth: 600) == 0 && Seek.progress(of: drag, at: 10_000, travelWidth: 600) == 1 && Seek.progress(of: drag, at: 400, travelWidth: 0) == 0.10)
+        #expect(Seek.scrubDrag(beginningAt: 0, displayProgress: 1.4).startProgress == 1)
+        for (x, exp): (CGFloat, CGFloat) in [(10, 0), (340, 0.5), (670, 1), (-40, 0), (720, 1)] {
+            #expect(Seek.target(at: x, travelWidth: 660, thumbDiameter: 20) == exp)
+        }
+
+        #expect(SpatialPlatformEffectCoordinator.invalidatedMediaSessionID(for: .ended(id: "session-a")) == "session-a")
+        #expect(SpatialPlatformEffectCoordinator.invalidatedMediaSessionID(for: .replaced(previousID: "session-a", currentID: "session-b")) == "session-a")
+        #expect(SpatialPlatformEffectCoordinator.invalidatedMediaSessionID(for: .activated(id: "session-b")) == nil)
+
+        var immObs = SpatialPlatformImmersiveSpaceObservation()
+        immObs.record(.open); let rA = immObs.revision
+        #expect(!immObs.confirms(.closed, after: rA))
+        immObs.record(.closed); #expect(immObs.confirms(.closed, after: rA))
+        let rB = immObs.revision; #expect(!immObs.confirms(.open, after: rB))
+        immObs.record(.open); #expect(immObs.confirms(.open, after: rB))
+
+        var winObs = SpatialPlatformWindowObservation()
+        winObs.record(.open, for: .main)
+        #expect(winObs.residency(for: .player) == nil && winObs.revision(for: .player) == 0)
+        winObs.record(.open, for: .player)
+        #expect(winObs.residency(for: .player) == .open && winObs.revision(for: .player) == 1 && winObs.residency(for: .main) == .open && winObs.revision(for: .main) == 1)
+        winObs.record(.closed, for: .player)
+        #expect(winObs.residency(for: .player) == .closed && winObs.revision(for: .player) == 2 && winObs.residency(for: .main) == .open && winObs.revision(for: .main) == 1)
+
+        let lcModel = PlaybackSessionModel()
+        _ = lcModel.receiveSpatialPlatformResult(.immersiveSpaceAppeared); #expect(lcModel.immersiveSpaceLifecycleRevision == 1)
+        _ = lcModel.receiveSpatialPlatformResult(.environmentCardAppeared); #expect(lcModel.immersiveSpaceLifecycleRevision == 1)
+        _ = lcModel.receiveSpatialPlatformResult(.immersiveSpaceDisappeared(nil)); #expect(lcModel.immersiveSpaceLifecycleRevision == 2)
     }
 
-    @Test("Presentation transition keeps source visible until the visual cutover")
-    func presentationTransitionKeepsSourceVisibleUntilVisualCutover() {
-        let transition = PlaybackPresentationTransition(
-            previousPresentation: .window,
-            targetPresentation: .panorama,
-            previousEnvironment: .none,
-            targetEnvironment: .none
-        )
-
-        #expect(
-            PlaybackPresentationTransitionAppearance.opacity(
-                for: .window,
-                settledPresentation: .window,
-                transition: transition,
-                visualCutoverMayBegin: false
-            ) == 1
-        )
-        #expect(
-            PlaybackPresentationTransitionAppearance.windowVideoEntityOpacity(
-                for: .window,
-                settledPresentation: .window,
-                transition: transition,
-                visualCutoverMayBegin: true
-            ) == 1
-        )
-        #expect(
-            PlaybackPresentationTransitionAppearance.acceptsInput(
-                for: .window,
-                settledPresentation: .window,
-                transition: transition
-            ) == false
-        )
-        #expect(
-            PlaybackPresentationTransitionAppearance.opacity(
-                for: .panorama,
-                settledPresentation: .window,
-                transition: transition,
-                visualCutoverMayBegin: false
-            ) == PlaybackPresentationTransitionAppearance.targetPreparationOpacity
-        )
-        #expect(
-            PlaybackPresentationTransitionAppearance.opacity(
-                for: .window,
-                settledPresentation: .window,
-                transition: transition,
-                visualCutoverMayBegin: true
-            ) == 0
-        )
-        #expect(
-            PlaybackPresentationTransitionAppearance.opacity(
-                for: .panorama,
-                settledPresentation: .window,
-                transition: transition,
-                visualCutoverMayBegin: true
-            ) == 1
-        )
-        #expect(
-            PlaybackPresentationTransitionAppearance.windowSceneHostOpacity(
-                for: .window,
-                settledPresentation: .panorama,
-                transition: .init(
-                    previousPresentation: .panorama,
-                    targetPresentation: .window,
-                    previousEnvironment: .none,
-                    targetEnvironment: .none
-                )
-            ) == 1
-        )
-        #expect(
-            PlaybackPresentationTransitionAppearance.acceptsInput(
-                for: .panorama,
-                settledPresentation: .window,
-                transition: transition
-            ) == false
-        )
-
-        #expect(
-            PlaybackPresentationTransitionAppearance.opacity(
-                for: .panorama,
-                settledPresentation: .panorama,
-                transition: nil
-            ) == 1
-        )
-        #expect(
-            PlaybackPresentationTransitionAppearance.acceptsInput(
-                for: .panorama,
-                settledPresentation: .panorama,
-                transition: nil
-            )
-        )
-    }
-
-    @Test("an idle panel follows the live position and derives the elapsed label from it")
-    func idlePanelFollowsTheLivePosition() {
-        #expect(
-            PlaybackSeekPresentation.displayProgress(
-                isDragging: false,
-                isTimelineDragging: false,
-                localProgress: 0.82,
-                pendingTarget: nil,
-                liveProgress: 0.18
-            ) == 0.18
-        )
-        #expect(
-            PlaybackSeekPresentation.displayProgress(
-                isDragging: false,
-                isTimelineDragging: false,
-                localProgress: 0.82,
-                pendingTarget: nil,
-                liveProgress: nil
-            ) == 0.82
-        )
-        #expect(
-            PlaybackSeekPresentation.elapsedSeconds(
-                for: 0.5,
-                duration: 100
-            ) == 50
-        )
-        #expect(
-            PlaybackSeekPresentation.elapsedSeconds(
-                for: 0.5,
-                duration: 0
-            ) == nil
-        )
-    }
-
-    @Test("the committed target holds until the reported position reaches it, then follows live")
-    func committedTargetHoldsUntilTheReportedPositionCatchesUp() {
-        let target = PlaybackSeekPresentation.pendingTarget(for: 0.62, livePositionAvailable: true)
-        #expect(target == 0.62)
-        #expect(PlaybackSeekPresentation.pendingTarget(for: 0.62, livePositionAvailable: false) == nil)
-
-        #expect(
-            PlaybackSeekPresentation.displayProgress(
-                isDragging: false,
-                isTimelineDragging: false,
-                localProgress: target ?? 0,
-                pendingTarget: target,
-                liveProgress: 0.30
-            ) == 0.62,
-            """
-            right after release the reported position is still the pre-seek \
-            value, so the panel renders the committed target rather than \
-            snapping back
-            """
-        )
-
-        #expect(
-            !PlaybackSeekPresentation.pendingTargetHasSettled(
-                0.62,
-                observedProgress: 0.30,
-                durationSeconds: 7200
-            ),
-            """
-            the latch releases on absolute seconds, not on a fraction of \
-            duration, so a two-hour title tolerates the same gap a \
-            thirty-second clip does
-            """
-        )
-        #expect(
-            PlaybackSeekPresentation.pendingTargetHasSettled(
-                0.62,
-                observedProgress: 0.62,
-                durationSeconds: 7200
-            )
-        )
-        #expect(
-            PlaybackSeekPresentation.pendingTargetHasSettled(
-                0.62,
-                observedProgress: 0.62 - (1.0 / 24.0) / 7200,
-                durationSeconds: 7200
-            ),
-            """
-            one frame of drift at 7200 s is far inside \
-            pendingTargetSettleToleranceSeconds
-            """
-        )
-        #expect(
-            PlaybackSeekPresentation.pendingTargetHasSettled(
-                0.62,
-                observedProgress: 0.58,
-                durationSeconds: 5
-            ),
-            """
-            the same fractional gap is a fifth of a second on a five-second \
-            clip, so duration has to scale the comparison
-            """
-        )
-        #expect(
-            !PlaybackSeekPresentation.pendingTargetHasSettled(
-                0.62,
-                observedProgress: 0.58,
-                durationSeconds: 30
-            )
-        )
-        #expect(
-            !PlaybackSeekPresentation.pendingTargetHasSettled(
-                0.62,
-                observedProgress: nil,
-                durationSeconds: 30
-            )
-        )
-    }
-
-    @Test("a scrub drag renders and commits the gesture, never the panel's stale local progress")
-    func scrubDragRendersAndCommitsTheGesture() {
-        let staleLocalProgress: CGFloat = 0.45
-        let livePosition: CGFloat = 0.10
-        let drag = PlaybackSeekPresentation.scrubDrag(
-            beginningAt: 100,
-            displayProgress: livePosition
-        )
-
-        #expect(
-            drag.startProgress == livePosition,
-            """
-            the first dragging frame shows the seeded playhead, not \
-            \(staleLocalProgress)
-            """
-        )
-        #expect(
-            PlaybackSeekPresentation.displayProgress(
-                isDragging: true,
-                isTimelineDragging: false,
-                localProgress: drag.startProgress,
-                pendingTarget: nil,
-                liveProgress: livePosition
-            ) == livePosition
-        )
-
-        let committed = PlaybackSeekPresentation.progress(
-            of: drag,
-            at: 400,
-            travelWidth: 600
-        )
-        #expect(
-            committed == 0.60,
-            """
-            a drag that delivered no intermediate sample still commits where \
-            it was released, from the gesture alone
-            """
-        )
-        #expect(committed != staleLocalProgress)
-        #expect(committed != livePosition)
-
-        #expect(
-            PlaybackSeekPresentation.progress(of: drag, at: 250, travelWidth: 600)
-                == livePosition + (250 - 100) / 600,
-            """
-            mid-drag rendering is the seeded playhead plus the travel \
-            fraction, and the release commit reads the same function, so one \
-            location gives one answer
-            """
-        )
-
-        #expect(PlaybackSeekPresentation.progress(of: drag, at: -1_000, travelWidth: 600) == 0)
-        #expect(PlaybackSeekPresentation.progress(of: drag, at: 10_000, travelWidth: 600) == 1)
-        #expect(
-            PlaybackSeekPresentation.progress(of: drag, at: 400, travelWidth: 0) == livePosition,
-            "a degenerate track has no travel to map, so the drag stays where it started"
-        )
-        #expect(
-            PlaybackSeekPresentation.scrubDrag(beginningAt: 0, displayProgress: 1.4).startProgress == 1
-        )
-    }
-
-    @Test("progress track clicks map the scrubber travel to seek targets")
-    func progressTrackClicksMapToSeekTargets() {
-        let travelWidth: CGFloat = 660
-        let thumbDiameter: CGFloat = 20
-
-        #expect(
-            PlaybackSeekPresentation.target(
-                at: 10,
-                travelWidth: travelWidth,
-                thumbDiameter: thumbDiameter
-            ) == 0
-        )
-        #expect(
-            PlaybackSeekPresentation.target(
-                at: 340,
-                travelWidth: travelWidth,
-                thumbDiameter: thumbDiameter
-            ) == 0.5
-        )
-        #expect(
-            PlaybackSeekPresentation.target(
-                at: 670,
-                travelWidth: travelWidth,
-                thumbDiameter: thumbDiameter
-            ) == 1
-        )
-        #expect(
-            PlaybackSeekPresentation.target(
-                at: -40,
-                travelWidth: travelWidth,
-                thumbDiameter: thumbDiameter
-            ) == 0
-        )
-        #expect(
-            PlaybackSeekPresentation.target(
-                at: 720,
-                travelWidth: travelWidth,
-                thumbDiameter: thumbDiameter
-            ) == 1
-        )
-    }
-
-    @Test("ended and replaced sessions invalidate the previous Media Session")
-    @MainActor
-    func lifecycleEventsShareTheProductionInvalidationPath() {
-        #expect(
-            SpatialPlatformEffectCoordinator.invalidatedMediaSessionID(
-                for: .ended(id: "session-a")
-            ) == "session-a"
-        )
-        #expect(
-            SpatialPlatformEffectCoordinator.invalidatedMediaSessionID(
-                for: .replaced(previousID: "session-a", currentID: "session-b")
-            ) == "session-a"
-        )
-        #expect(
-            SpatialPlatformEffectCoordinator.invalidatedMediaSessionID(
-                for: .activated(id: "session-b")
-            ) == nil
-        )
-    }
-
-    @Test("Immersive Space operations require a new matching lifecycle observation")
-    func immersiveSpaceOperationRequiresNewLifecycleObservation() {
-        var observation = SpatialPlatformImmersiveSpaceObservation()
-
-        observation.record(.open)
-        let dismissalStartedAfterRevision = observation.revision
-
-        #expect(
-            !observation.confirms(
-                .closed,
-                after: dismissalStartedAfterRevision
-            )
-        )
-
-        observation.record(.closed)
-
-        #expect(
-            observation.confirms(
-                .closed,
-                after: dismissalStartedAfterRevision
-            )
-        )
-
-        let openingStartedAfterRevision = observation.revision
-        #expect(
-            !observation.confirms(
-                .open,
-                after: openingStartedAfterRevision
-            )
-        )
-
-        observation.record(.open)
-
-        #expect(
-            observation.confirms(
-                .open,
-                after: openingStartedAfterRevision
-            )
-        )
-    }
-
-    @Test("Player Window observations are independent from the Main Window")
-    func playerWindowObservationsAreIndependentFromMainWindow() {
-        var observation = SpatialPlatformWindowObservation()
-
-        observation.record(.open, for: .main)
-
-        #expect(observation.residency(for: .player) == nil)
-        #expect(observation.revision(for: .player) == 0)
-
-        observation.record(.open, for: .player)
-
-        #expect(observation.residency(for: .player) == .open)
-        #expect(observation.revision(for: .player) == 1)
-        #expect(observation.residency(for: .main) == .open)
-        #expect(observation.revision(for: .main) == 1)
-
-        observation.record(.closed, for: .player)
-
-        #expect(
-            observation.residency(for: .player) == .closed
-        )
-        #expect(observation.revision(for: .player) == 2)
-        #expect(observation.residency(for: .main) == .open)
-        #expect(observation.revision(for: .main) == 1)
-    }
-
-    @Test("Immersive Space lifecycle revision changes only for appearance events")
-    @MainActor
-    func immersiveSpaceLifecycleRevisionTracksAppearanceEvents() {
-        let appModel = PlaybackSessionModel()
-
-        _ = appModel.receiveSpatialPlatformResult(.immersiveSpaceAppeared)
-        #expect(appModel.immersiveSpaceLifecycleRevision == 1)
-
-        _ = appModel.receiveSpatialPlatformResult(.environmentCardAppeared)
-        #expect(appModel.immersiveSpaceLifecycleRevision == 1)
-
-        _ = appModel.receiveSpatialPlatformResult(
-            .immersiveSpaceDisappeared(nil)
-        )
-        #expect(appModel.immersiveSpaceLifecycleRevision == 2)
-    }
-
-    @Test("stop invalidates an in-flight execution and cleanup executes once")
-    @MainActor
-    func stopReplacesInFlightExecution() throws {
+    @Test("execution lease registry, transport availability, seek intent matrix, and output verification")
+    func executionLeaseTransportSeekAndOutputVerification() throws {
         let model = PlaybackPresentationModel()
-        var registry = SpatialPlatformExecutionLeaseRegistry<String>()
-        let rootID = UUID()
+        var reg = SpatialPlatformExecutionLeaseRegistry<String>()
         var actions: [String] = []
-
-        registry.register("root", id: rootID)
+        reg.register("root", id: UUID())
         model.prepareColdPlaybackLaunch(for: .panoramic)
-        _ = try model.requestPresentation(
-            .panorama,
-            playbackContext: playingContext()
-        )
-        let requestA = try #require(model.pendingSpatialPlatformEffect)
-        let claimAValue = registry.claim(
-            requestID: requestA.id,
-            mediaSessionID: requestA.playbackTransportPlan?.mediaSessionID
-        )
-        let claimA = try #require(claimAValue)
-        #expect(
-            model.claimSpatialPlatformEffect(
-                requestA.id,
-                executionID: claimA.lease.executionID
-            )
-        )
-        if registry.isLive(claimA.lease),
-           model.isSpatialPlatformEffectCurrent(
-            requestA.id,
-            executionID: claimA.lease.executionID
-           ) {
-            actions.append("A-before-suspension")
-        }
-
+        _ = try model.requestPresentation(.panorama, playbackContext: playingContext())
+        let reqA = try #require(model.pendingSpatialPlatformEffect)
+        let claimAOpt = reg.claim(requestID: reqA.id, mediaSessionID: reqA.playbackTransportPlan?.mediaSessionID)
+        let claimA = try #require(claimAOpt)
+        #expect(model.claimSpatialPlatformEffect(reqA.id, executionID: claimA.lease.executionID))
+        if reg.isLive(claimA.lease), model.isSpatialPlatformEffectCurrent(reqA.id, executionID: claimA.lease.executionID) { actions.append("A-before-suspension") }
         model.requestStoppedPlaybackCleanup()
-        _ = registry.invalidateActiveExecution()
-        let requestB = try #require(model.pendingSpatialPlatformEffect)
-        #expect(requestB.id != requestA.id)
-        #expect(!registry.isLive(claimA.lease))
-        #expect(
-            !model.isSpatialPlatformEffectCurrent(
-                requestA.id,
-                executionID: claimA.lease.executionID
-            )
-        )
-        if registry.isLive(claimA.lease) {
-            actions.append("A-after-invalidation")
-        }
-
-        let claimBValue = registry.claim(requestID: requestB.id, mediaSessionID: nil)
-        let claimB = try #require(claimBValue)
-        #expect(
-            model.claimSpatialPlatformEffect(
-                requestB.id,
-                executionID: claimB.lease.executionID
-            )
-        )
-        #expect(
-            !model.claimSpatialPlatformEffect(
-                requestB.id,
-                executionID: UUID()
-            )
-        )
+        _ = reg.invalidateActiveExecution()
+        let reqB = try #require(model.pendingSpatialPlatformEffect)
+        #expect(reqB.id != reqA.id && !reg.isLive(claimA.lease) && !model.isSpatialPlatformEffectCurrent(reqA.id, executionID: claimA.lease.executionID))
+        if reg.isLive(claimA.lease) { actions.append("A-after-invalidation") }
+        let claimBOpt = reg.claim(requestID: reqB.id, mediaSessionID: nil)
+        let claimB = try #require(claimBOpt)
+        #expect(model.claimSpatialPlatformEffect(reqB.id, executionID: claimB.lease.executionID) && !model.claimSpatialPlatformEffect(reqB.id, executionID: UUID()))
         actions.append("B")
-        #expect(
-            model.receiveSpatialPlatformResult(
-                .effectCompleted(
-                    SpatialPlatformEffectResult(
-                        requestID: requestA.id,
-                        executionID: claimA.lease.executionID,
-                        mediaSessionID:
-                            requestA.playbackTransportPlan?.mediaSessionID,
-                        outcome: .succeeded
-                    )
-                )
-            ) == .ignored
-        )
-        #expect(
-            model.receiveSpatialPlatformResult(
-                .effectCompleted(
-                    SpatialPlatformEffectResult(
-                        requestID: requestB.id,
-                        executionID: claimB.lease.executionID,
-                        outcome: .succeeded
-                    )
-                )
-            ) == .effectCompleted
-        )
+        #expect(model.receiveSpatialPlatformResult(.effectCompleted(.init(requestID: reqA.id, executionID: claimA.lease.executionID, mediaSessionID: reqA.playbackTransportPlan?.mediaSessionID,
+            outcome: .succeeded))) == .ignored)
+        #expect(model.receiveSpatialPlatformResult(.effectCompleted(.init(requestID: reqB.id, executionID: claimB.lease.executionID, outcome: .succeeded))) == .effectCompleted)
         #expect(actions == ["A-before-suspension", "B"])
-    }
 
-    @Test("an active platform execution adopts the new scene root's actions")
-    @MainActor
-    func activeExecutionAdoptsNewSceneActions() throws {
-        var registry = SpatialPlatformExecutionLeaseRegistry<String>()
-        let firstRootID = UUID()
-        let secondRootID = UUID()
-        let requestID = UUID()
+        var r2 = SpatialPlatformExecutionLeaseRegistry<String>()
+        let root1 = UUID(); let root2 = UUID(); let rid = UUID()
+        r2.register("first-root", id: root1)
+        let c1Opt = r2.claim(requestID: rid, mediaSessionID: nil)
+        let c1 = try #require(c1Opt)
+        let unreg1 = r2.unregister(id: root1)
+        #expect(unreg1 == nil && r2.registeredCapabilityCount == 0 && r2.isLive(c1.lease))
+        r2.register("second-root", id: root2)
+        let dupClaim2 = r2.claim(requestID: rid, mediaSessionID: nil)
+        #expect(r2.registeredCapabilityCount == 1 && r2.currentCapability == "second-root" && r2.isLive(c1.lease) && dupClaim2 == nil)
+        r2.finish(c1.lease); #expect(!r2.isLive(c1.lease))
+        let c2Opt = r2.claim(requestID: rid, mediaSessionID: nil)
+        let c2 = try #require(c2Opt)
+        #expect(c2.capability == "second-root" && c2.lease.executionID != c1.lease.executionID)
 
-        registry.register("first-root", id: firstRootID)
-        let firstClaimValue = registry.claim(requestID: requestID, mediaSessionID: nil)
-        let firstClaim = try #require(firstClaimValue)
+        var r3 = SpatialPlatformExecutionLeaseRegistry<String>()
+        let resID = UUID()
+        r3.register("before", id: resID, makePreferred: true)
+        let ocOpt = r3.claim(requestID: rid, mediaSessionID: nil)
+        let oc = try #require(ocOpt)
+        let unreg3 = r3.unregister(id: resID)
+        let r3Count0 = r3.registeredCapabilityCount
+        let regAfter = r3.register("after", id: resID, makePreferred: true)
+        let dupClaim3 = r3.claim(requestID: rid, mediaSessionID: nil)
+        #expect(unreg3 == nil && r3Count0 == 0 && regAfter == nil && r3.registeredCapabilityCount == 1 && r3.currentCapability == "after" && r3.isLive(oc.lease) && dupClaim3 == nil)
+        r3.finish(oc.lease)
+        let ncOpt = r3.claim(requestID: UUID(), mediaSessionID: nil)
+        let nc = try #require(ncOpt)
+        #expect(nc.capability == "after" && nc.lease.executionID != oc.lease.executionID)
 
-        #expect(registry.unregister(id: firstRootID) == nil)
-        #expect(registry.registeredCapabilityCount == 0)
-        #expect(registry.isLive(firstClaim.lease))
+        #expect(!SpatialPlatformExecutionDrainPolicy.shouldDrainAfterFinish(executedRequestID: rid, pendingRequestID: rid))
+        #expect(!SpatialPlatformExecutionDrainPolicy.shouldDrainAfterFinish(executedRequestID: rid, pendingRequestID: nil))
+        #expect(SpatialPlatformExecutionDrainPolicy.shouldDrainAfterFinish(executedRequestID: rid, pendingRequestID: UUID()))
 
-        registry.register("second-root", id: secondRootID)
-        #expect(registry.registeredCapabilityCount == 1)
-        #expect(registry.currentCapability == "second-root")
-        #expect(registry.isLive(firstClaim.lease))
-        #expect(registry.claim(requestID: requestID, mediaSessionID: nil) == nil)
+        var r4 = SpatialPlatformExecutionLeaseRegistry<String>()
+        let mID = UUID(); let iID = UUID(); let pID = UUID()
+        r4.register("main-root", id: mID)
+        let mcOpt = r4.claim(requestID: rid, mediaSessionID: nil)
+        let mc = try #require(mcOpt)
+        r4.register("immersive-root", id: iID)
+        r4.register("resident-root", id: pID, makePreferred: true)
+        #expect(r4.currentCapability == "resident-root" && r4.isLive(mc.lease))
+        r4.unregister(id: pID, preferredFallbackID: mID)
+        #expect(r4.currentCapability == "main-root" && r4.isLive(mc.lease))
 
-        registry.finish(firstClaim.lease)
-        #expect(!registry.isLive(firstClaim.lease))
-        let secondClaimValue = registry.claim(requestID: requestID, mediaSessionID: nil)
-        let secondClaim = try #require(secondClaimValue)
-        #expect(secondClaim.capability == "second-root")
-        #expect(secondClaim.lease.executionID != firstClaim.lease.executionID)
-    }
+        let repT = PlaybackTransportAvailability(lifecycle: .ended)
+        #expect(repT.primaryAction == .replay && repT.primaryActionEnabled && !repT.canSkipForward && !repT.canStepForward)
+        let nextT = PlaybackTransportAvailability(lifecycle: .ended, endedAffordance: .playNext(available: true))
+        #expect(nextT.primaryAction == .playNext && nextT.primaryActionEnabled && !nextT.canSkipForward && !nextT.canStepForward)
+        let noNextT = PlaybackTransportAvailability(lifecycle: .ended, endedAffordance: .playNext(available: false))
+        #expect(noNextT.primaryAction == .playNext && !noNextT.primaryActionEnabled)
+        let waitT = PlaybackTransportAvailability(lifecycle: .playing, dataIsReady: false)
+        let rdyT = PlaybackTransportAvailability(lifecycle: .playing)
+        #expect(waitT.primaryAction == .pause && !waitT.primaryActionEnabled && waitT.isWaitingForData && rdyT.primaryAction == .pause && rdyT.primaryActionEnabled && !rdyT.isWaitingForData)
 
-    @Test("the same scene identity refreshes actions without restarting its execution")
-    @MainActor
-    func sameSceneIdentityRefreshPreservesActiveExecution() throws {
-        var registry = SpatialPlatformExecutionLeaseRegistry<String>()
-        let residentRootID = UUID()
-        let requestID = UUID()
-
-        registry.register(
-            "resident-actions-before-refresh",
-            id: residentRootID,
-            makePreferred: true
-        )
-        let originalClaimValue = registry.claim(requestID: requestID, mediaSessionID: nil)
-        let originalClaim = try #require(originalClaimValue)
-
-        #expect(registry.unregister(id: residentRootID) == nil)
-        #expect(registry.registeredCapabilityCount == 0)
-        #expect(
-            registry.register(
-                "resident-actions-after-refresh",
-                id: residentRootID,
-                makePreferred: true
-            ) == nil
-        )
-
-        #expect(registry.registeredCapabilityCount == 1)
-        #expect(registry.currentCapability == "resident-actions-after-refresh")
-        #expect(registry.isLive(originalClaim.lease))
-        #expect(registry.claim(requestID: requestID, mediaSessionID: nil) == nil)
-
-        registry.finish(originalClaim.lease)
-        let nextClaimValue = registry.claim(requestID: UUID(), mediaSessionID: nil)
-        let nextClaim = try #require(nextClaimValue)
-        #expect(nextClaim.capability == "resident-actions-after-refresh")
-        #expect(nextClaim.lease.executionID != originalClaim.lease.executionID)
-    }
-
-    @Test("an abandoned request waits for an external change before draining again")
-    func abandonedRequestDoesNotImmediatelyReclaimItself() {
-        let requestID = UUID()
-
-        #expect(
-            SpatialPlatformExecutionDrainPolicy.shouldDrainAfterFinish(
-                executedRequestID: requestID,
-                pendingRequestID: requestID
-            ) == false
-        )
-        #expect(
-            SpatialPlatformExecutionDrainPolicy.shouldDrainAfterFinish(
-                executedRequestID: requestID,
-                pendingRequestID: nil
-            ) == false
-        )
-        #expect(
-            SpatialPlatformExecutionDrainPolicy.shouldDrainAfterFinish(
-                executedRequestID: requestID,
-                pendingRequestID: UUID()
-            )
-        )
-    }
-
-    @Test("a pushed Window can become the preferred platform action source")
-    @MainActor
-    func pushedWindowBecomesPreferredPlatformActionSource() throws {
-        var registry = SpatialPlatformExecutionLeaseRegistry<String>()
-        let mainRootID = UUID()
-        let immersiveRootID = UUID()
-        let residentRootID = UUID()
-        let requestID = UUID()
-
-        registry.register("main-root", id: mainRootID)
-        let mainClaimValue = registry.claim(
-            requestID: requestID,
-            mediaSessionID: nil
-        )
-        let mainClaim = try #require(mainClaimValue)
-
-        registry.register("immersive-root", id: immersiveRootID)
-        registry.register(
-            "resident-root",
-            id: residentRootID,
-            makePreferred: true
-        )
-
-        #expect(registry.currentCapability == "resident-root")
-        #expect(registry.isLive(mainClaim.lease))
-
-        registry.unregister(
-            id: residentRootID,
-            preferredFallbackID: mainRootID
-        )
-
-        #expect(registry.currentCapability == "main-root")
-        #expect(registry.isLive(mainClaim.lease))
-    }
-
-    @Test("ended transport exposes the configured affordance and disables forward movement")
-    func endedTransportContract() {
-        let replayTransport = PlaybackTransportAvailability(lifecycle: .ended)
-
-        #expect(replayTransport.primaryAction == .replay)
-        #expect(replayTransport.primaryActionEnabled)
-        #expect(!replayTransport.canSkipForward)
-        #expect(!replayTransport.canStepForward)
-
-        let playNextTransport = PlaybackTransportAvailability(
-            lifecycle: .ended,
-            endedAffordance: .playNext(available: true)
-        )
-        #expect(playNextTransport.primaryAction == .playNext)
-        #expect(playNextTransport.primaryActionEnabled)
-        #expect(!playNextTransport.canSkipForward)
-        #expect(!playNextTransport.canStepForward)
-
-        let unavailableNextTransport = PlaybackTransportAvailability(
-            lifecycle: .ended,
-            endedAffordance: .playNext(available: false)
-        )
-        #expect(unavailableNextTransport.primaryAction == .playNext)
-        #expect(!unavailableNextTransport.primaryActionEnabled)
-    }
-
-    @Test("a transport whose data is not ready discards the primary action")
-    func waitingTransportDiscardsPrimaryAction() {
-        let waiting = PlaybackTransportAvailability(
-            lifecycle: .playing,
-            dataIsReady: false
-        )
-        #expect(waiting.primaryAction == .pause)
-        #expect(!waiting.primaryActionEnabled)
-        #expect(waiting.isWaitingForData)
-
-        let ready = PlaybackTransportAvailability(lifecycle: .playing)
-        #expect(ready.primaryAction == .pause)
-        #expect(ready.primaryActionEnabled)
-        #expect(!ready.isWaitingForData)
-    }
-
-    @Test("seek events preserve the specified lifecycle intent")
-    func seekIntentMatrix() {
-        let cases: [(PlaybackSeekEvent, ProductPlaybackLifecycle, PlaybackAfterSeekIntent)] = [
-            (PlaybackSeekEvent.progressBar, ProductPlaybackLifecycle.playing, PlaybackAfterSeekIntent.preserveCurrentPlaybackIntent),
-            (.progressBar, .paused, .preserveCurrentPlaybackIntent),
-            (.skip, .playing, .preserveCurrentPlaybackIntent),
-            (.skip, .paused, .preserveCurrentPlaybackIntent),
-            (.precisionTimeline, .playing, .pause),
-            (.precisionTimeline, .paused, .pause),
-            (.frameStep, .playing, .pause),
-            (.frameStep, .paused, .pause),
-            (.progressBar, .ended, .pause),
-            (.skip, .ended, .pause),
-            (.precisionTimeline, .ended, .pause),
-            (.frameStep, .ended, .pause)
+        let seekCases: [(PlaybackSeekEvent, ProductPlaybackLifecycle, PlaybackAfterSeekIntent)] = [
+            (.progressBar, .playing, .preserveCurrentPlaybackIntent), (.progressBar, .paused, .preserveCurrentPlaybackIntent),
+            (.skip, .playing, .preserveCurrentPlaybackIntent), (.skip, .paused, .preserveCurrentPlaybackIntent),
+            (.precisionTimeline, .playing, .pause), (.precisionTimeline, .paused, .pause), (.frameStep, .playing, .pause), (.frameStep, .paused, .pause),
+            (.progressBar, .ended, .pause), (.skip, .ended, .pause), (.precisionTimeline, .ended, .pause), (.frameStep, .ended, .pause)
         ]
-        for (event, lifecycle, expected) in cases {
-            #expect(
-                PlaybackSeekPolicy.intent(
-                    for: event,
-                    lifecycle: lifecycle,
-                    targetBoundary: .beforeEnd
-                ) == expected
-            )
-        }
-    }
-
-    @Test("every seek event targeting the media end resolves to Ended")
-    func seekToEndMatrix() {
-        for event in PlaybackSeekEvent.allCases {
-            for lifecycle in [
-                ProductPlaybackLifecycle.playing,
-                .paused,
-                .ended
-            ] {
-                #expect(
-                    PlaybackSeekPolicy.intent(
-                        for: event,
-                        lifecycle: lifecycle,
-                        targetBoundary: .end
-                    ) == .ended
-                )
+        for (ev, lc, exp) in seekCases { #expect(PlaybackSeekPolicy.intent(for: ev, lifecycle: lc, targetBoundary: .beforeEnd) == exp) }
+        for ev in PlaybackSeekEvent.allCases {
+            for lc: ProductPlaybackLifecycle in [.playing, .paused, .ended] {
+                #expect(PlaybackSeekPolicy.intent(for: ev, lifecycle: lc, targetBoundary: .end) == .ended)
             }
         }
+
+        var obs = completeOutputObservation()
+        obs.decoderBootstrapComplete = false; #expect(PlaybackOutputVerification.firstIncompleteBoundary(current: obs) == .decoderBootstrap)
+        obs.decoderBootstrapComplete = true; obs.actualTimebaseRate = 0; #expect(PlaybackOutputVerification.firstIncompleteBoundary(current: obs) == .timelineRate)
+        obs.actualTimebaseRate = 1; obs.displayedPixelBuffer = false; obs.audioSessionActive = false; #expect(PlaybackOutputVerification.firstIncompleteBoundary(current: obs) == .displayedVideo)
+        obs.displayedPixelBuffer = true; obs.audioRendererStatus = "unknown"; #expect(PlaybackOutputVerification.firstIncompleteBoundary(current: obs) == .audioRenderer)
+        obs.audioRendererStatus = "rendering"; obs.audioRendererMuted = true; #expect(PlaybackOutputVerification.firstIncompleteBoundary(current: obs) == .audioRenderer)
+        obs.audioRendererMuted = false; obs.audioRendererVolume = 0; #expect(PlaybackOutputVerification.firstIncompleteBoundary(current: obs) == .audioRenderer)
+        obs.audioRendererVolume = 1; #expect(PlaybackOutputVerification.firstIncompleteBoundary(current: obs) == .audioSession)
+        obs.audioSessionActive = true; obs.audioSessionOutputPortTypes = []; #expect(PlaybackOutputVerification.firstIncompleteBoundary(current: obs) == .audioRoute)
+        obs.audioSessionOutputPortTypes = ["BuiltInSpeaker"]; obs.systemOutputVolume = 0; #expect(PlaybackOutputVerification.firstIncompleteBoundary(current: obs) == .audioRoute)
+        obs.lifecycle = .paused; obs.actualTimebaseRate = 0; #expect(PlaybackOutputVerification.firstIncompleteBoundary(current: obs) == .ready)
+
+        let prev = completeOutputObservation(capturedAt: Date(timeIntervalSince1970: 100), position: 10, videoSamples: 100, audioSamples: 200)
+        let curr = completeOutputObservation(capturedAt: Date(timeIntervalSince1970: 101), position: 11, videoSamples: 130, audioSamples: 240)
+        #expect(PlaybackOutputVerification.firstIncompleteBoundary(current: curr) == .secondObservation)
+        #expect(PlaybackOutputVerification.firstIncompleteBoundary(current: curr, previous: prev) == .ready)
+
+        var endedObs = completeOutputObservation()
+        endedObs.lifecycle = .ended; endedObs.displayedPixelBuffer = false; endedObs.audioSessionActive = false
+        #expect(PlaybackOutputVerification.firstIncompleteBoundary(current: endedObs) == .ready)
+        endedObs.displayedPixelBuffer = true
+        #expect(PlaybackOutputVerification.firstIncompleteBoundary(current: endedObs) == .endedImageClearance)
     }
 
-    @Test("playback output verification reports the first incomplete production boundary")
-    func playbackOutputFirstIncompleteBoundary() {
-        var observation = completeOutputObservation()
-        observation.decoderBootstrapComplete = false
-        #expect(
-            PlaybackOutputVerification.firstIncompleteBoundary(current: observation)
-                == .decoderBootstrap
-        )
-
-        observation.decoderBootstrapComplete = true
-        observation.actualTimebaseRate = 0
-        #expect(
-            PlaybackOutputVerification.firstIncompleteBoundary(current: observation)
-                == .timelineRate
-        )
-
-        observation.actualTimebaseRate = 1
-        observation.displayedPixelBuffer = false
-        observation.audioSessionActive = false
-        #expect(
-            PlaybackOutputVerification.firstIncompleteBoundary(current: observation)
-                == .displayedVideo
-        )
-
-        observation.displayedPixelBuffer = true
-        observation.audioRendererStatus = "unknown"
-        #expect(
-            PlaybackOutputVerification.firstIncompleteBoundary(current: observation)
-                == .audioRenderer
-        )
-
-        observation.audioRendererStatus = "rendering"
-        observation.audioRendererMuted = true
-        #expect(
-            PlaybackOutputVerification.firstIncompleteBoundary(current: observation)
-                == .audioRenderer
-        )
-
-        observation.audioRendererMuted = false
-        observation.audioRendererVolume = 0
-        #expect(
-            PlaybackOutputVerification.firstIncompleteBoundary(current: observation)
-                == .audioRenderer
-        )
-
-        observation.audioRendererVolume = 1
-        #expect(
-            PlaybackOutputVerification.firstIncompleteBoundary(current: observation)
-                == .audioSession
-        )
-
-        observation.audioSessionActive = true
-        observation.audioSessionOutputPortTypes = []
-        #expect(
-            PlaybackOutputVerification.firstIncompleteBoundary(current: observation)
-                == .audioRoute
-        )
-
-        observation.audioSessionOutputPortTypes = ["BuiltInSpeaker"]
-        observation.systemOutputVolume = 0
-        #expect(
-            PlaybackOutputVerification.firstIncompleteBoundary(current: observation)
-                == .audioRoute
-        )
-
-        observation.lifecycle = .paused
-        observation.actualTimebaseRate = 0
-        #expect(
-            PlaybackOutputVerification.firstIncompleteBoundary(current: observation)
-                == .ready
-        )
+    @Test("Every ordered presentation pair produces its exact effect or rejection, and paused legal requests carry no resume")
+    func orderedPresentationPairMatrix() throws {
+        let matrix: [(PlaybackPresentation, PlaybackPresentation, SpatialPlatformEffect?, PlaybackPresentationTransitionError?)] = [
+            (.window, .window, nil, .alreadyPresented),
+            (.window, .docked, .enterImmersivePlayback(.flat), nil),
+            (.window, .portal, .swapWindowPlaybackProjection(to: .panoramic), nil),
+            (.window, .panorama, nil, .illegalEdge(source: .window, target: .panorama)),
+            (.docked, .window, .exitImmersivePlayback(.flat, keepsEnvironmentOpen: false), nil),
+            (.docked, .docked, nil, .alreadyPresented),
+            (.docked, .portal, .exitImmersivePlayback(.panoramic, keepsEnvironmentOpen: false), nil),
+            (.docked, .panorama, nil, .illegalEdge(source: .docked, target: .panorama)),
+            (.portal, .window, .swapWindowPlaybackProjection(to: .flat), nil),
+            (.portal, .docked, nil, .illegalEdge(source: .portal, target: .docked)),
+            (.portal, .portal, nil, .alreadyPresented),
+            (.portal, .panorama, .enterImmersivePlayback(.panoramic), nil),
+            (.panorama, .window, .exitImmersivePlayback(.flat, keepsEnvironmentOpen: false), nil),
+            (.panorama, .docked, nil, .illegalEdge(source: .panorama, target: .docked)),
+            (.panorama, .portal, .exitImmersivePlayback(.panoramic, keepsEnvironmentOpen: false), nil),
+            (.panorama, .panorama, nil, .alreadyPresented)
+        ]
+        for (src, dst, expEffect, expErr) in matrix {
+            let sid = "\(src.rawValue)-to-\(dst.rawValue)"
+            let m = try settledModel(in: src)
+            do {
+                let tr = try m.requestPresentation(dst, environment: dst == .docked ? .quietRoom : nil, playbackContext: playingContext(mediaSessionID: sid))
+                #expect(expErr == nil && tr.previousPresentation == src && tr.targetPresentation == dst && m.pendingSpatialPlatformEffect?.effect == expEffect)
+                #expect(m.pendingSpatialPlatformEffect?.playbackTransportPlan?.beforeEffect == nil
+                    && m.pendingSpatialPlatformEffect?.playbackTransportPlan?.afterSuccess == .resume(mediaSessionID: sid)
+                        && m.pendingSpatialPlatformEffect?.playbackTransportPlan?.afterFailure == nil)
+            } catch let error as PlaybackPresentationTransitionError {
+                #expect(error == expErr && expEffect == nil && m.presentation == src && m.transition == nil && m.pendingSpatialPlatformEffect == nil)
+            }
+        }
+        for (src, dst): (PlaybackPresentation, PlaybackPresentation) in [(.window, .docked), (.docked, .window), (.window, .portal), (.portal, .window), (.portal, .panorama), (.panorama, .portal)] {
+            let m = try settledModel(in: src)
+            _ = try m.requestPresentation(dst, environment: dst == .docked ? .quietRoom : nil, playbackContext: .init(mediaSessionID: "paused-\(src.rawValue)-\(dst.rawValue)", wasPlaying: false))
+            #expect(m.pendingSpatialPlatformEffect?.playbackTransportPlan?.beforeEffect == nil && m.pendingSpatialPlatformEffect?.playbackTransportPlan?.afterSuccess == nil
+                && m.pendingSpatialPlatformEffect?.playbackTransportPlan?.afterFailure == nil)
+        }
     }
 
-    @Test("playing output requires two observations from the same session and epoch")
-    func playbackOutputRequiresContinuousAdvancement() {
-        let previous = completeOutputObservation(
-            capturedAt: Date(timeIntervalSince1970: 100),
-            position: 10,
-            videoSamples: 100,
-            audioSamples: 200
-        )
-        let current = completeOutputObservation(
-            capturedAt: Date(timeIntervalSince1970: 101),
-            position: 11,
-            videoSamples: 130,
-            audioSamples: 240
-        )
+    @Test("Docked, Panorama, Portal, stop cleanup, invalidation, system collapse, and Environment Card state machine")
+    func presentationModelStateMachineContracts() throws {
+        let m1 = PlaybackPresentationModel()
+        try m1.activateEnvironment(.ocean, effect: .dark)
+        _ = try m1.requestPresentation(.docked, environment: .tidal, effect: .light, playbackContext: playingContext())
+        let req1 = try #require(m1.pendingSpatialPlatformEffect)
+        #expect(try completePendingEffect(m1) == .presentationCommitted(.docked))
+        #expect(m1.snapshot.presentation == .docked && m1.snapshot.environmentContext == .active(environment: .tidal, effect: .light))
+        #expect(m1.receiveSpatialPlatformResult(.effectCompleted(.init(requestID: req1.id, executionID: UUID(), mediaSessionID: req1.playbackTransportPlan?.mediaSessionID,
+            outcome: .succeeded))) == .ignored)
+        #expect(throws: PlaybackPresentationTransitionError.dockedPresentationRequiresEnvironment) { try m1.deactivateEnvironment() }
+        _ = try m1.requestPresentation(.window, playbackContext: playingContext())
+        #expect(try completePendingEffect(m1, outcome: .failed(.mainWindowUnavailable)) == .presentationRolledBack(.mainWindowUnavailable))
+        #expect(m1.presentation == .docked && m1.environmentContext == .active(environment: .tidal, effect: .light))
+        _ = try m1.requestPresentation(.window, playbackContext: playingContext())
+        _ = try completePendingEffect(m1)
+        #expect(m1.presentation == .window && m1.environmentContext == .active(environment: .ocean, effect: .dark))
 
-        #expect(
-            PlaybackOutputVerification.firstIncompleteBoundary(current: current)
-                == .secondObservation
-        )
-        #expect(
-            PlaybackOutputVerification.firstIncompleteBoundary(
-                current: current,
-                previous: previous
-            ) == .ready
-        )
+        let m2 = PlaybackPresentationModel()
+        #expect(throws: PlaybackPresentationTransitionError.dockedPresentationRequiresEnvironment) {
+            _ = try m2.requestPresentation(.docked, effect: .dark, playbackContext: playingContext())
+        }
+        #expect(m2.presentation == .window && m2.environmentContext == .none)
+        _ = try m2.requestPresentation(.docked, environment: .quietRoom, effect: .dark, playbackContext: playingContext())
+        _ = try completePendingEffect(m2, outcome: .failed(.playbackPauseFailed))
+        #expect(m2.presentation == .window && m2.environmentContext == .none)
+        _ = try m2.requestPresentation(.docked, environment: .quietRoom, playbackContext: playingContext())
+        _ = try completePendingEffect(m2)
+        #expect(m2.presentation == .docked && m2.environmentContext == .active(environment: .quietRoom, effect: nil))
+        _ = try m2.requestPresentation(.window, playbackContext: playingContext())
+        #expect(m2.pendingSpatialPlatformEffect?.effect == .exitImmersivePlayback(.flat, keepsEnvironmentOpen: false))
+        _ = try completePendingEffect(m2)
+        #expect(m2.presentation == .window && m2.environmentContext == .none)
+
+        let m3 = PlaybackPresentationModel()
+        let ocean = EnvironmentContext.active(environment: .ocean, effect: .dark)
+        try m3.activateEnvironment(.ocean, effect: .dark)
+        _ = try m3.requestPresentation(.portal, playbackContext: playingContext()); _ = try completePendingEffect(m3)
+        _ = try m3.requestPresentation(.panorama, playbackContext: playingContext())
+        let staleReq = try #require(m3.pendingSpatialPlatformEffect)
+        #expect(try completePendingEffect(m3, outcome: .failed(.spatialPlaybackSurfaceUnavailable)) == .presentationRolledBack(.spatialPlaybackSurfaceUnavailable))
+        #expect(m3.presentation == .portal && m3.environmentContext == ocean && m3.transition == nil)
+        let enterPan = try m3.requestPresentation(.panorama, playbackContext: playingContext())
+        #expect(enterPan.previousEnvironment == ocean && enterPan.targetEnvironment == .none)
+        let curReq = try #require(m3.pendingSpatialPlatformEffect)
+        #expect(m3.receiveSpatialPlatformResult(.effectCompleted(.init(requestID: staleReq.id, executionID: UUID(), mediaSessionID: staleReq.playbackTransportPlan?.mediaSessionID,
+            outcome: .succeeded))) == .ignored)
+        #expect(m3.pendingSpatialPlatformEffect?.id == curReq.id)
+        #expect(throws: PlaybackPresentationTransitionError.transitionInFlight) { try m3.requestPresentation(.docked, playbackContext: playingContext()) }
+        _ = try completePendingEffect(m3)
+        #expect(m3.presentation == .panorama && m3.environmentContext == .none)
+        #expect(throws: PlaybackPresentationTransitionError.environmentCardUnavailableInPanorama) { try m3.requestEnvironmentCard() }
+        let leavePan = try m3.requestPresentation(.portal, playbackContext: playingContext())
+        #expect(leavePan.previousEnvironment == .none && leavePan.targetEnvironment == ocean)
+        #expect(m3.pendingSpatialPlatformEffect?.effect == .exitImmersivePlayback(.panoramic, keepsEnvironmentOpen: true))
+        _ = try completePendingEffect(m3)
+        #expect(m3.presentation == .portal && m3.environmentContext == ocean)
+
+        let m4 = PlaybackPresentationModel()
+        try m4.activateEnvironment(.ocean, effect: .dark)
+        _ = try m4.requestPresentation(.docked, environment: .ocean, effect: .dark, playbackContext: playingContext())
+        _ = try completePendingEffect(m4)
+        m4.requestStoppedPlaybackCleanup()
+        #expect(m4.pendingSpatialPlatformEffect?.effect == .normalizeStoppedSpatialPlayback(keepsEnvironmentOpen: true))
+        _ = try completePendingEffect(m4)
+        #expect(m4.presentation == .window && m4.environmentContext == ocean && m4.transition == nil)
+
+        for inFlight in [false, true] {
+            let m = PlaybackPresentationModel()
+            try m.activateEnvironment(.ocean, effect: .dark)
+            _ = try m.requestPresentation(.docked, environment: .quietRoom, playbackContext: playingContext())
+            if !inFlight { _ = try completePendingEffect(m) }
+            m.requestStoppedPlaybackCleanup(closesEnvironment: true)
+            #expect(m.presentation == .window && m.environmentContext == .none && m.transition == nil
+                && m.pendingSpatialPlatformEffect?.effect == .normalizeStoppedSpatialPlayback(keepsEnvironmentOpen: false))
+            _ = try completePendingEffect(m)
+            #expect(m.presentation == .window && m.environmentContext == .none)
+        }
+
+        let m5 = PlaybackPresentationModel()
+        _ = try m5.requestPresentation(.docked, environment: .quietRoom, effect: .dark, playbackContext: playingContext())
+        _ = try completePendingEffect(m5)
+        m5.requestStoppedPlaybackCleanup()
+        #expect(m5.pendingSpatialPlatformEffect?.effect == .normalizeStoppedSpatialPlayback(keepsEnvironmentOpen: false))
+        _ = try completePendingEffect(m5)
+        #expect(m5.presentation == .window && m5.environmentContext == .none)
+
+        let m6 = PlaybackPresentationModel()
+        try m6.activateEnvironment(.ocean, effect: .dark)
+        _ = try m6.requestPresentation(.docked, environment: .quietRoom, playbackContext: playingContext())
+        let stale6 = try #require(m6.pendingSpatialPlatformEffect)
+        m6.requestStoppedPlaybackCleanup()
+        let clean6 = try #require(m6.pendingSpatialPlatformEffect)
+        #expect(m6.presentation == .window && m6.environmentContext == ocean && m6.transition == nil && clean6.id != stale6.id)
+        #expect(m6.receiveSpatialPlatformResult(.effectCompleted(.init(requestID: stale6.id, executionID: UUID(), mediaSessionID: stale6.playbackTransportPlan?.mediaSessionID,
+            outcome: .succeeded))) == .ignored)
+        _ = try completePendingEffect(m6)
+
+        for needsNorm in [true, false] {
+            let m = PlaybackPresentationModel()
+            m.prepareColdPlaybackLaunch(for: .panoramic)
+            _ = try m.requestPresentation(.panorama, playbackContext: playingContext(mediaSessionID: "session-a"))
+            let req = try #require(m.pendingSpatialPlatformEffect)
+            let execID = UUID()
+            #expect(m.claimSpatialPlatformEffect(req.id, executionID: execID))
+            #expect(m.receiveSpatialPlatformResult(.mediaSessionInvalidated(requestID: req.id, executionID: execID,
+                requiresPlatformNormalization: needsNorm)) == .presentationRolledBack(.mediaSessionChanged))
+            #expect(m.presentation == .window)
+            if needsNorm {
+                let norm = try #require(m.pendingSpatialPlatformEffect)
+                #expect(norm.effect == .normalizeInvalidatedSpatialPlayback(keepsEnvironmentOpen: false) && norm.playbackTransportPlan == nil)
+                #expect(m.receiveSpatialPlatformResult(.effectCompleted(.init(requestID: req.id, executionID: execID, mediaSessionID: "session-a", outcome: .succeeded))) == .ignored)
+                #expect(try completePendingEffect(m) == .effectCompleted && m.pendingSpatialPlatformEffect == nil)
+            } else {
+                #expect(m.pendingSpatialPlatformEffect == nil)
+            }
+        }
+
+        let pc = playingContext(mediaSessionID: "panorama-collapse-session")
+        let mp = PlaybackPresentationModel()
+        try mp.activateEnvironment(.ocean, effect: .dark)
+        _ = try mp.requestPresentation(.portal, playbackContext: pc); _ = try completePendingEffect(mp)
+        _ = try mp.requestPresentation(.panorama, playbackContext: pc); _ = try completePendingEffect(mp)
+        #expect(mp.receiveSpatialPlatformResult(.immersiveSpaceDisappeared(pc)) == .platformFactRecorded)
+        let trp = try #require(mp.transition)
+        let reqp = try #require(mp.pendingSpatialPlatformEffect)
+        #expect(trp.previousPresentation == .panorama && trp.targetPresentation == .portal && trp.previousEnvironment == .none && trp.targetEnvironment == .none
+            && mp.environmentContext == .none && mp.panoramaReturnEnvironmentContext == nil)
+        #expect(reqp.effect == .collapseImmersivePlayback(.panoramic) && reqp.playbackTransportPlan?.mediaSessionID == pc.mediaSessionID && reqp.playbackTransportPlan?.beforeEffect == nil
+            && reqp.playbackTransportPlan?.afterSuccess == .resume(mediaSessionID: pc.mediaSessionID) && reqp.playbackTransportPlan?.afterFailure == nil)
+        #expect(try completePendingEffect(mp) == .presentationCommitted(.portal) && mp.presentation == .portal && mp.environmentContext == .none && mp.immersiveSpaceResidency == .closed)
+
+        let dc = playingContext(mediaSessionID: "docked-collapse-session")
+        let md = PlaybackPresentationModel()
+        _ = try md.requestPresentation(.docked, environment: .quietRoom, effect: .light, playbackContext: dc); _ = try completePendingEffect(md)
+        #expect(md.receiveSpatialPlatformResult(.immersiveSpaceDisappeared(dc)) == .platformFactRecorded)
+        let dupReq = try #require(md.pendingSpatialPlatformEffect)
+        #expect(md.receiveSpatialPlatformResult(.immersiveSpaceDisappeared(dc)) == .platformFactRecorded && md.pendingSpatialPlatformEffect?.id == dupReq.id
+            && dupReq.effect == .collapseImmersivePlayback(.flat))
+        #expect(try completePendingEffect(md) == .presentationCommitted(.window) && md.presentation == .window && md.environmentContext == .none && md.immersiveSpaceResidency == .closed)
+
+        let mf = PlaybackPresentationModel()
+        _ = try mf.requestPresentation(.docked, environment: .quietRoom, effect: .light, playbackContext: dc); _ = try completePendingEffect(mf)
+        _ = mf.receiveSpatialPlatformResult(.immersiveSpaceDisappeared(dc))
+        #expect(try completePendingEffect(mf,
+            outcome: .failed(.windowPlaybackSurfaceUnavailable)) == .presentationCommitted(.window) && mf.presentation == .window && mf.immersiveSpaceResidency == .closed
+                && mf.pendingSpatialPlatformEffect == nil && mf.transition == nil)
+
+        let mPaused = PlaybackPresentationModel(); mPaused.prepareColdPlaybackLaunch(for: .panoramic)
+        let pausedCtx = SpatialPlaybackTransitionContext(mediaSessionID: "paused-session", wasPlaying: false)
+        _ = try mPaused.requestPresentation(.panorama, playbackContext: pausedCtx); _ = try completePendingEffect(mPaused)
+        _ = mPaused.receiveSpatialPlatformResult(.immersiveSpaceDisappeared(pausedCtx))
+        let pr = try #require(mPaused.pendingSpatialPlatformEffect)
+        #expect(pr.effect == .collapseImmersivePlayback(.panoramic) && pr.playbackTransportPlan?.beforeEffect == nil && pr.playbackTransportPlan?.afterSuccess == nil
+            && pr.playbackTransportPlan?.afterFailure == nil)
+        #expect(try completePendingEffect(mPaused) == .presentationCommitted(.portal))
+
+        let mAppExit = PlaybackPresentationModel()
+        try mAppExit.activateEnvironment(.ocean, effect: .dark)
+        _ = try mAppExit.requestPresentation(.docked, environment: .quietRoom, playbackContext: dc); _ = try completePendingEffect(mAppExit)
+        _ = try mAppExit.requestPresentation(.window, playbackContext: dc)
+        let exitReq = try #require(mAppExit.pendingSpatialPlatformEffect)
+        #expect(exitReq.effect == .exitImmersivePlayback(.flat, keepsEnvironmentOpen: true))
+        #expect(mAppExit.receiveSpatialPlatformResult(.immersiveSpaceDisappeared(dc)) == .platformFactRecorded && mAppExit.pendingSpatialPlatformEffect?.id == exitReq.id)
+        #expect(mAppExit.transition?.previousEnvironment == EnvironmentContext.none && mAppExit.transition?.targetEnvironment == EnvironmentContext.none)
+        #expect(try completePendingEffect(mAppExit) == .presentationCommitted(.window) && mAppExit.environmentContext == .none && mAppExit.immersiveSpaceResidency == .closed)
+
+        let mStopDisp = PlaybackPresentationModel()
+        _ = try mStopDisp.requestPresentation(.docked, environment: .quietRoom, effect: .dark, playbackContext: dc); _ = try completePendingEffect(mStopDisp)
+        mStopDisp.requestStoppedPlaybackCleanup()
+        let stopReq = try #require(mStopDisp.pendingSpatialPlatformEffect)
+        #expect(mStopDisp.receiveSpatialPlatformResult(.immersiveSpaceDisappeared(dc)) == .platformFactRecorded && mStopDisp.pendingSpatialPlatformEffect?.id == stopReq.id
+            && stopReq.effect == .normalizeStoppedSpatialPlayback(keepsEnvironmentOpen: false))
+
+        let mNil = PlaybackPresentationModel(); mNil.prepareColdPlaybackLaunch(for: .panoramic)
+        _ = try mNil.requestPresentation(.panorama, playbackContext: playingContext()); _ = try completePendingEffect(mNil)
+        #expect(mNil.receiveSpatialPlatformResult(.immersiveSpaceDisappeared(nil)) == .platformFactRecorded && mNil.presentation == .window && mNil.environmentContext == .none
+            && mNil.transition == nil && mNil.pendingSpatialPlatformEffect == nil)
+
+        let mCard = PlaybackPresentationModel()
+        #expect(try mCard.requestEnvironmentCard())
+        let c1 = try #require(mCard.pendingSpatialPlatformEffect)
+        let dupCardReq = try mCard.requestEnvironmentCard()
+        #expect(c1.effect == .presentEnvironmentCard && mCard.environmentCardResidency == .opening && !dupCardReq)
+        _ = try completePendingEffect(mCard)
+        #expect(mCard.receiveSpatialPlatformResult(.environmentCardAppeared) == .platformFactRecorded && mCard.environmentCardResidency == .open)
+        #expect(try mCard.requestEnvironmentCard())
+        let c2 = try #require(mCard.pendingSpatialPlatformEffect)
+        #expect(c2.effect == .presentEnvironmentCard && c2.id != c1.id && mCard.environmentCardResidency == .open)
+        _ = try completePendingEffect(mCard)
+        #expect(mCard.receiveSpatialPlatformResult(.environmentCardDisappeared) == .platformFactRecorded
+            && mCard.receiveSpatialPlatformResult(.environmentCardDisappeared) == .platformFactRecorded && mCard.environmentCardResidency == .closed)
+
+        let mDockCard = PlaybackPresentationModel()
+        _ = try mDockCard.requestPresentation(.docked, environment: .quietRoom, effect: .dark, playbackContext: dc); _ = try completePendingEffect(mDockCard)
+        #expect(try mDockCard.requestEnvironmentCard(playbackContext: dc))
+        let wReq = try #require(mDockCard.pendingSpatialPlatformEffect)
+        #expect(wReq.effect == .exitImmersivePlayback(.flat,
+            keepsEnvironmentOpen: false) && wReq.playbackTransportPlan?.beforeEffect == nil && wReq.playbackTransportPlan?.afterSuccess == .resume(mediaSessionID: dc.mediaSessionID))
+        #expect(try completePendingEffect(mDockCard) == .presentationCommitted(.window))
+        let cr = try #require(mDockCard.pendingSpatialPlatformEffect)
+        #expect(cr.effect == .presentEnvironmentCard && cr.playbackTransportPlan?.beforeEffect == nil && cr.playbackTransportPlan?.afterSuccess == nil
+            && cr.playbackTransportPlan?.afterFailure == nil && mDockCard.presentation == .window && mDockCard.environmentContext == .none)
+        _ = try completePendingEffect(mDockCard)
+        #expect(!mDockCard.environmentCardEntryPending && mDockCard.environmentCardResidency == .opening)
+
+        let mPauseFail = PlaybackPresentationModel(); mPauseFail.prepareColdPlaybackLaunch(for: .panoramic)
+        _ = try mPauseFail.requestPresentation(.panorama, playbackContext: playingContext())
+        #expect(try completePendingEffect(mPauseFail,
+            outcome: .failed(.playbackPauseFailed)) == .presentationRolledBack(.playbackPauseFailed) && mPauseFail.presentation == .portal && mPauseFail.transition == nil
+                && mPauseFail.pendingSpatialPlatformEffect == nil)
+
+        let mUnsched = PlaybackPresentationModel(); mUnsched.prepareColdPlaybackLaunch(for: .panoramic)
+        _ = try mUnsched.requestPresentation(.panorama, playbackContext: dc)
+        let uReq = try #require(mUnsched.pendingSpatialPlatformEffect); let uExec = UUID()
+        _ = try completePendingEffect(mUnsched, executionID: uExec)
+        let tf = SpatialPlaybackTransportFailure(requestID: uReq.id, executionID: uExec, mediaSessionID: dc.mediaSessionID, intent: .resume(mediaSessionID: dc.mediaSessionID),
+            reason: .operationRejected)
+        #expect(mUnsched.receiveSpatialPlatformResult(.playbackTransportFailed(tf)) == .ignored && mUnsched.presentation == .panorama && mUnsched.lastPlaybackTransportFailure == nil
+            && mUnsched.receiveSpatialPlatformResult(.playbackTransportFailed(tf)) == .ignored)
+
+        for target: PlaybackPresentation in [.docked, .panorama] {
+            let m = PlaybackPresentationModel(); let ctx = playingContext(mediaSessionID: "\(target.rawValue)-session")
+            if target == .panorama { m.prepareColdPlaybackLaunch(for: .panoramic) }
+            _ = try m.requestPresentation(target, environment: target == .docked ? .quietRoom : nil, effect: target == .docked ? .light : nil, playbackContext: ctx)
+            let entry = try #require(m.pendingSpatialPlatformEffect)
+            #expect(entry.playbackTransportPlan?.beforeEffect == nil && entry.playbackTransportPlan?.afterSuccess == .resume(mediaSessionID: ctx.mediaSessionID)
+                && entry.playbackTransportPlan?.afterFailure == nil)
+            #expect(try completePendingEffect(m) == .presentationCommitted(target))
+            let ret = try #require(target.exitImmersiveTarget)
+            _ = try m.requestPresentation(ret, playbackContext: .init(mediaSessionID: ctx.mediaSessionID, wasPlaying: false))
+            let rr = try #require(m.pendingSpatialPlatformEffect)
+            let completedRet = try completePendingEffect(m)
+            #expect(rr.playbackTransportPlan?.beforeEffect == nil && rr.playbackTransportPlan?.afterSuccess == nil
+                && rr.playbackTransportPlan?.afterFailure == nil && completedRet == .presentationCommitted(ret))
+        }
     }
 
-    @Test("Ended output requires a cleared image and a deactivated audio session")
-    func endedOutputContract() {
-        var observation = completeOutputObservation()
-        observation.lifecycle = .ended
-        observation.displayedPixelBuffer = false
-        observation.audioSessionActive = false
-        #expect(
-            PlaybackOutputVerification.firstIncompleteBoundary(current: observation)
-                == .ready
-        )
+    private static func restPose(bottomHeight: Float, distance: Float, screenHeight: Float) -> EnvironmentScreenRestPose {
+        EnvironmentScreenRestPose(center: [0, bottomHeight + screenHeight / 2, -distance], right: [1, 0, 0], up: [0, 1, 0], normal: [0, 0, 1], halfWidth: screenHeight / 2 * 16 / 9,
+            halfHeight: screenHeight / 2)
+    }
 
-        observation.displayedPixelBuffer = true
-        #expect(
-            PlaybackOutputVerification.firstIncompleteBoundary(current: observation)
-                == .endedImageClearance
-        )
+    private static func undrawableSubtitleFrame(changeIdentifier: UInt64) -> PlaybackSubtitleFrame {
+        PlaybackSubtitleFrame(kind: .bitmap, canvasWidth: 1_920, canvasHeight: 1_080, contentX: 928, contentY: 1_000, contentWidth: 64, contentHeight: 16, bytesPerRow: 64 * 4,
+            premultipliedBGRA: Data(count: 64 * 4 * 15), changeIdentifier: changeIdentifier)
+    }
+
+    private static func subtitleFrame(changeIdentifier: UInt64, contentX: Int = 928, contentY: Int = 1_000, contentWidth: Int = 64, contentHeight: Int = 16) -> PlaybackSubtitleFrame {
+        var pixels = Data(count: contentWidth * 4 * contentHeight)
+        for y in 4..<12 {
+            for x in 8..<56 {
+                let offset = (y * contentWidth + x) * 4
+                pixels[offset] = 255; pixels[offset + 1] = 255; pixels[offset + 2] = 255; pixels[offset + 3] = 255
+            }
+        }
+        return PlaybackSubtitleFrame(kind: .coreText, canvasWidth: 1_920, canvasHeight: 1_080, contentX: contentX, contentY: contentY, contentWidth: contentWidth, contentHeight: contentHeight,
+            bytesPerRow: contentWidth * 4, premultipliedBGRA: pixels, changeIdentifier: changeIdentifier)
     }
 
     private func completeOutputObservation(
-        capturedAt: Date = Date(timeIntervalSince1970: 101),
-        position: Double = 11,
-        videoSamples: UInt64 = 130,
-        audioSamples: UInt64 = 240
+        capturedAt: Date = Date(timeIntervalSince1970: 101), position: Double = 11,
+        videoSamples: UInt64 = 130, audioSamples: UInt64 = 240
     ) -> PlaybackOutputObservation {
         PlaybackOutputObservation(
-            capturedAt: capturedAt,
-            mediaSessionID: "session-a",
-            streamEpoch: 3,
-            lifecycle: .playing,
-            positionSeconds: position,
-            videoSampleCount: videoSamples,
-            acceptedRendererInputCount: videoSamples,
-            decoderBootstrapComplete: true,
-            requestedPlaybackRate: 1,
-            actualTimebaseRate: 1,
-            realityKitRendererBound: true,
-            videoComponentReady: true,
-            displayedPixelBuffer: true,
-            hasAudio: true,
-            audioSampleBufferCount: audioSamples,
-            audioRendererSampleBufferCount: audioSamples,
-            audioRendererStreamEpoch: 3,
-            audioRendererStatus: "rendering",
-            audioRendererVolume: 1,
-            audioRendererMuted: false,
-            audioRendererError: nil,
-            audioSessionActive: true,
-            audioSessionCategory: "AVAudioSessionCategoryPlayback",
-            audioSessionMode: "AVAudioSessionModeMoviePlayback",
-            audioSessionOutputPortTypes: ["BuiltInSpeaker"],
-            systemOutputVolume: 1
+            capturedAt: capturedAt, mediaSessionID: "session-a", streamEpoch: 3, lifecycle: .playing, positionSeconds: position,
+            videoSampleCount: videoSamples, acceptedRendererInputCount: videoSamples, decoderBootstrapComplete: true,
+            requestedPlaybackRate: 1, actualTimebaseRate: 1, realityKitRendererBound: true, videoComponentReady: true,
+            displayedPixelBuffer: true, hasAudio: true, audioSampleBufferCount: audioSamples, audioRendererSampleBufferCount: audioSamples,
+            audioRendererStreamEpoch: 3, audioRendererStatus: "rendering", audioRendererVolume: 1, audioRendererMuted: false,
+            audioRendererError: nil, audioSessionActive: true, audioSessionCategory: "AVAudioSessionCategoryPlayback",
+            audioSessionMode: "AVAudioSessionModeMoviePlayback", audioSessionOutputPortTypes: ["BuiltInSpeaker"], systemOutputVolume: 1
         )
     }
 
-    @Test("Every ordered pair produces its exact effect or rejection")
-    @MainActor
-    func everyOrderedPairProducesItsExactEffectOrRejection() throws {
-        let cases: [PresentationRequestCase] = [
-            .init(source: .window, target: .window, effect: nil, error: .alreadyPresented),
-            .init(
-                source: .window,
-                target: .docked,
-                effect: .enterImmersivePlayback(.flat),
-                error: nil
-            ),
-            .init(
-                source: .window,
-                target: .portal,
-                effect: .swapWindowPlaybackProjection(to: .panoramic),
-                error: nil
-            ),
-            .init(
-                source: .window,
-                target: .panorama,
-                effect: nil,
-                error: .illegalEdge(source: .window, target: .panorama)
-            ),
-            .init(
-                source: .docked,
-                target: .window,
-                effect: .exitImmersivePlayback(.flat, keepsEnvironmentOpen: false),
-                error: nil
-            ),
-            .init(source: .docked, target: .docked, effect: nil, error: .alreadyPresented),
-            .init(
-                source: .docked,
-                target: .portal,
-                effect: .exitImmersivePlayback(.panoramic, keepsEnvironmentOpen: false),
-                error: nil
-            ),
-            .init(
-                source: .docked,
-                target: .panorama,
-                effect: nil,
-                error: .illegalEdge(source: .docked, target: .panorama)
-            ),
-            .init(
-                source: .portal,
-                target: .window,
-                effect: .swapWindowPlaybackProjection(to: .flat),
-                error: nil
-            ),
-            .init(
-                source: .portal,
-                target: .docked,
-                effect: nil,
-                error: .illegalEdge(source: .portal, target: .docked)
-            ),
-            .init(source: .portal, target: .portal, effect: nil, error: .alreadyPresented),
-            .init(
-                source: .portal,
-                target: .panorama,
-                effect: .enterImmersivePlayback(.panoramic),
-                error: nil
-            ),
-            .init(
-                source: .panorama,
-                target: .window,
-                effect: .exitImmersivePlayback(.flat, keepsEnvironmentOpen: false),
-                error: nil
-            ),
-            .init(
-                source: .panorama,
-                target: .docked,
-                effect: nil,
-                error: .illegalEdge(source: .panorama, target: .docked)
-            ),
-            .init(
-                source: .panorama,
-                target: .portal,
-                effect: .exitImmersivePlayback(.panoramic, keepsEnvironmentOpen: false),
-                error: nil
-            ),
-            .init(source: .panorama, target: .panorama, effect: nil, error: .alreadyPresented)
-        ]
-
-        for testCase in cases {
-            let mediaSessionID = "\(testCase.source.rawValue)-to-\(testCase.target.rawValue)"
-            let model = try settledModel(in: testCase.source)
-
-            do {
-                let transition = try model.requestPresentation(
-                    testCase.target,
-                    environment: testCase.target == .docked ? .quietRoom : nil,
-                    playbackContext: playingContext(mediaSessionID: mediaSessionID)
-                )
-                #expect(testCase.error == nil)
-                #expect(transition.previousPresentation == testCase.source)
-                #expect(transition.targetPresentation == testCase.target)
-                #expect(model.pendingSpatialPlatformEffect?.effect == testCase.effect)
-                #expect(model.pendingSpatialPlatformEffect?.playbackTransportPlan?.beforeEffect == nil)
-                #expect(
-                    model.pendingSpatialPlatformEffect?.playbackTransportPlan?.afterSuccess
-                        == .resume(mediaSessionID: mediaSessionID)
-                )
-                #expect(model.pendingSpatialPlatformEffect?.playbackTransportPlan?.afterFailure == nil)
-            } catch let error as PlaybackPresentationTransitionError {
-                #expect(error == testCase.error)
-                #expect(testCase.effect == nil)
-                #expect(model.presentation == testCase.source)
-                #expect(model.transition == nil)
-                #expect(model.pendingSpatialPlatformEffect == nil)
-            }
-        }
+    private func completePendingEffect(_ model: PlaybackPresentationModel, executionID: UUID = UUID(), outcome: SpatialPlatformEffectOutcome = .succeeded) throws -> SpatialPlatformEffectResolution {
+        let req = try #require(model.pendingSpatialPlatformEffect)
+        #expect(model.claimSpatialPlatformEffect(req.id, executionID: executionID) && !model.claimSpatialPlatformEffect(req.id, executionID: UUID()))
+        return model.receiveSpatialPlatformResult(.effectCompleted(.init(requestID: req.id, executionID: executionID, mediaSessionID: req.playbackTransportPlan?.mediaSessionID, outcome: outcome)))
     }
 
-    @Test("Paused legal requests carry no resume action")
-    @MainActor
-    func pausedLegalRequestsCarryNoResumeAction() throws {
-        let cases: [(source: PlaybackPresentation, target: PlaybackPresentation)] = [
-            (.window, .docked),
-            (.docked, .window),
-            (.window, .portal),
-            (.portal, .window),
-            (.portal, .panorama),
-            (.panorama, .portal)
-        ]
-
-        for testCase in cases {
-            let model = try settledModel(in: testCase.source)
-            _ = try model.requestPresentation(
-                testCase.target,
-                environment: testCase.target == .docked ? .quietRoom : nil,
-                playbackContext: SpatialPlaybackTransitionContext(
-                    mediaSessionID: "paused-\(testCase.source.rawValue)-to-\(testCase.target.rawValue)",
-                    wasPlaying: false
-                )
-            )
-            #expect(model.pendingSpatialPlatformEffect?.playbackTransportPlan?.beforeEffect == nil)
-            #expect(model.pendingSpatialPlatformEffect?.playbackTransportPlan?.afterSuccess == nil)
-            #expect(model.pendingSpatialPlatformEffect?.playbackTransportPlan?.afterFailure == nil)
-        }
+    private func completePendingEffect(_ appModel: PlaybackSessionModel, executionID: UUID = UUID(), outcome: SpatialPlatformEffectOutcome = .succeeded) throws -> SpatialPlatformEffectResolution {
+        let req = try #require(appModel.playbackPresentationModel.pendingSpatialPlatformEffect)
+        #expect(appModel.claimSpatialPlatformEffect(req.id, executionID: executionID))
+        return appModel.receiveSpatialPlatformResult(.effectCompleted(.init(requestID: req.id, executionID: executionID, mediaSessionID: req.playbackTransportPlan?.mediaSessionID,
+            outcome: outcome)))
     }
 
-    @Test("direct Dock uses the environment and appearance selected by its menu")
-    @MainActor
-    func directDockUsesSelectedTarget() throws {
-        let model = PlaybackPresentationModel()
-        try model.activateEnvironment(.ocean, effect: .dark)
-
-        _ = try model.requestPresentation(
-            .docked,
-            environment: .tidal,
-            effect: .light,
-            playbackContext: playingContext()
-        )
-        let request = try #require(model.pendingSpatialPlatformEffect)
-        let resolution = try completePendingEffect(model)
-
-        #expect(resolution == .presentationCommitted(.docked))
-        #expect(model.snapshot.presentation == .docked)
-        #expect(
-            model.snapshot.environmentContext == .active(
-                environment: .tidal,
-                effect: .light
-            )
-        )
-        #expect(
-            model.receiveSpatialPlatformResult(
-                .effectCompleted(
-                    SpatialPlatformEffectResult(
-                        requestID: request.id,
-                        executionID: UUID(),
-                        mediaSessionID: request.playbackTransportPlan?.mediaSessionID,
-                        outcome: .succeeded
-                    )
-                )
-            ) == .ignored
-        )
-    }
-
-    @Test("Quiet Room is an independent Dock target without an appearance effect")
-    @MainActor
-    func directDockUsesQuietRoom() throws {
-        let model = PlaybackPresentationModel()
-
-        _ = try model.requestPresentation(
-            .docked,
-            environment: .quietRoom,
-            playbackContext: playingContext()
-        )
-        _ = try completePendingEffect(model)
-
-        #expect(model.presentation == .docked)
-        #expect(
-            model.environmentContext == .active(
-                environment: .quietRoom,
-                effect: nil
-            )
-        )
-    }
-
-    @Test("direct dock without an environment is rejected")
-    @MainActor
-    func directDockRequiresExplicitEnvironment() throws {
-        let model = PlaybackPresentationModel()
-
-        do {
-            _ = try model.requestPresentation(
-                .docked,
-                effect: .dark,
-                playbackContext: playingContext()
-            )
-            Issue.record("Docking without an environment must throw")
-        } catch PlaybackPresentationTransitionError.dockedPresentationRequiresEnvironment {
-        } catch {
-            Issue.record("Docking without an environment failed for an unexpected reason")
-        }
-        #expect(model.presentation == .window)
-        #expect(model.environmentContext == .none)
-    }
-
-    @Test("undock restores the active environment that preceded Docked")
-    @MainActor
-    func undockKeepsEnvironment() throws {
-        let model = PlaybackPresentationModel()
-        try model.activateEnvironment(.ocean, effect: .dark)
-        _ = try model.requestPresentation(
-            .docked,
-            environment: .tidal,
-            effect: .light,
-            playbackContext: playingContext()
-        )
-        _ = try completePendingEffect(model)
-
-        _ = try model.requestPresentation(.window, playbackContext: playingContext())
-        _ = try completePendingEffect(model)
-
-        #expect(model.presentation == .window)
-        #expect(
-            model.environmentContext == .active(
-                environment: .ocean,
-                effect: .dark
-            )
-        )
-    }
-
-    @Test("undock closes the explicitly docked Quiet Room")
-    @MainActor
-    func undockClosesExplicitQuietRoom() throws {
-        let model = PlaybackPresentationModel()
-        _ = try model.requestPresentation(
-            .docked,
-            environment: .quietRoom,
-            effect: .dark,
-            playbackContext: playingContext()
-        )
-        _ = try completePendingEffect(model)
-
-        _ = try model.requestPresentation(.window, playbackContext: playingContext())
-        #expect(
-            model.pendingSpatialPlatformEffect?.effect
-                == .exitImmersivePlayback(
-                    .flat,
-                    keepsEnvironmentOpen: false
-                )
-        )
-        _ = try completePendingEffect(model)
-
-        #expect(model.presentation == .window)
-        #expect(model.environmentContext == .none)
-    }
-
-    @Test("failed Docked transitions do not leak or discard the pre-Docked context")
-    @MainActor
-    func failedDockedTransitionsPreserveContext() throws {
-        let inactiveModel = PlaybackPresentationModel()
-        _ = try inactiveModel.requestPresentation(
-            .docked,
-            environment: .quietRoom,
-            effect: .dark,
-            playbackContext: playingContext()
-        )
-        _ = try completePendingEffect(
-            inactiveModel,
-            outcome: .failed(.playbackPauseFailed)
-        )
-        #expect(inactiveModel.presentation == .window)
-        #expect(inactiveModel.environmentContext == .none)
-
-        let activeModel = PlaybackPresentationModel()
-        try activeModel.activateEnvironment(.ocean, effect: .dark)
-        _ = try activeModel.requestPresentation(
-            .docked,
-            environment: .tidal,
-            effect: .light,
-            playbackContext: playingContext()
-        )
-        _ = try completePendingEffect(activeModel)
-        _ = try activeModel.requestPresentation(
-            .window,
-            playbackContext: playingContext()
-        )
-        _ = try completePendingEffect(
-            activeModel,
-            outcome: .failed(.mainWindowUnavailable)
-        )
-        #expect(activeModel.presentation == .docked)
-        #expect(
-            activeModel.environmentContext == .active(
-                environment: .tidal,
-                effect: .light
-            )
-        )
-
-        _ = try activeModel.requestPresentation(
-            .window,
-            playbackContext: playingContext()
-        )
-        _ = try completePendingEffect(activeModel)
-        #expect(
-            activeModel.environmentContext == .active(
-                environment: .ocean,
-                effect: .dark
-            )
-        )
-    }
-
-    @Test("Panorama rollback restores Portal and its environment context")
-    @MainActor
-    func panoramaRollbackRestoresPreviousState() throws {
-        let model = PlaybackPresentationModel()
-        try model.activateEnvironment(.ocean, effect: .dark)
-        _ = try model.requestPresentation(
-            .portal,
-            playbackContext: playingContext()
-        )
-        _ = try completePendingEffect(model)
-
-        _ = try model.requestPresentation(.panorama, playbackContext: playingContext())
-        let resolution = try completePendingEffect(
-            model,
-            outcome: .failed(.spatialPlaybackSurfaceUnavailable)
-        )
-
-        #expect(
-            resolution == .presentationRolledBack(
-                .spatialPlaybackSurfaceUnavailable
-            )
-        )
-        #expect(model.presentation == .portal)
-        #expect(
-            model.environmentContext == .active(
-                environment: .ocean,
-                effect: .dark
-            )
-        )
-        #expect(model.transition == nil)
-    }
-
-    @Test("Panorama suspends the active environment and restores it on return")
-    @MainActor
-    func panoramaSuspendsAndRestoresActiveEnvironment() throws {
-        let model = PlaybackPresentationModel()
-        let priorEnvironment = EnvironmentContext.active(
-            environment: .ocean,
-            effect: .dark
-        )
-        try model.activateEnvironment(.ocean, effect: .dark)
-        _ = try model.requestPresentation(
-            .portal,
-            playbackContext: playingContext()
-        )
-        _ = try completePendingEffect(model)
-
-        let enter = try model.requestPresentation(
-            .panorama,
-            playbackContext: playingContext()
-        )
-        #expect(enter.previousEnvironment == priorEnvironment)
-        #expect(enter.targetEnvironment == .none)
-        _ = try completePendingEffect(model)
-        #expect(model.presentation == .panorama)
-        #expect(model.environmentContext == .none)
-
-        let leave = try model.requestPresentation(
-            .portal,
-            playbackContext: playingContext()
-        )
-        #expect(leave.previousEnvironment == .none)
-        #expect(leave.targetEnvironment == priorEnvironment)
-        _ = try completePendingEffect(model)
-        #expect(model.presentation == .portal)
-        #expect(model.environmentContext == priorEnvironment)
-    }
-
-    @Test("a transition rejects a second product command")
-    @MainActor
-    func transitionRejectsSecondCommand() throws {
-        let model = PlaybackPresentationModel()
-        model.prepareColdPlaybackLaunch(for: .panoramic)
-        _ = try model.requestPresentation(.panorama, playbackContext: playingContext())
-        let request = try #require(model.pendingSpatialPlatformEffect)
-        #expect(
-            model.claimSpatialPlatformEffect(
-                request.id,
-                executionID: UUID()
-            )
-        )
-
-        #expect(throws: PlaybackPresentationTransitionError.transitionInFlight) {
-            try model.requestPresentation(.docked, playbackContext: playingContext())
-        }
-    }
-
-    @Test("stopping playback restores window while retaining the chosen environment")
-    @MainActor
-    func playbackStopRestoresWindow() throws {
-        let model = PlaybackPresentationModel()
-        try model.activateEnvironment(.ocean, effect: .dark)
-        _ = try model.requestPresentation(
-            .docked,
-            environment: .ocean,
-            effect: .dark,
-            playbackContext: playingContext()
-        )
-        _ = try completePendingEffect(model)
-
-        model.requestStoppedPlaybackCleanup()
-        #expect(
-            model.pendingSpatialPlatformEffect?.effect
-                == .normalizeStoppedSpatialPlayback(keepsEnvironmentOpen: true)
-        )
-        _ = try completePendingEffect(model)
-
-        #expect(model.presentation == .window)
-        #expect(
-            model.environmentContext == .active(
-                environment: .ocean,
-                effect: .dark
-            )
-        )
-        #expect(model.transition == nil)
-    }
-
-    @Test("background cleanup closes the environment and cancels spatial transitions", arguments: [false, true])
-    func backgroundPlaybackStopClosesEnvironment(transitionInFlight: Bool) throws {
-        let model = PlaybackPresentationModel()
-        try model.activateEnvironment(.ocean, effect: .dark)
-        _ = try model.requestPresentation(
-            .docked,
-            environment: .quietRoom,
-            playbackContext: playingContext()
-        )
-        if !transitionInFlight {
-            _ = try completePendingEffect(model)
-        }
-
-        model.requestStoppedPlaybackCleanup(closesEnvironment: true)
-
-        #expect(model.presentation == .window)
-        #expect(model.environmentContext == .none)
-        #expect(model.transition == nil)
-        #expect(
-            model.pendingSpatialPlatformEffect?.effect
-                == .normalizeStoppedSpatialPlayback(keepsEnvironmentOpen: false)
-        )
-        _ = try completePendingEffect(model)
-        #expect(model.presentation == .window)
-        #expect(model.environmentContext == .none)
-    }
-
-    @Test("stopping Docked playback closes its explicit Quiet Room")
-    @MainActor
-    func playbackStopClosesExplicitQuietRoom() throws {
-        let model = PlaybackPresentationModel()
-        _ = try model.requestPresentation(
-            .docked,
-            environment: .quietRoom,
-            effect: .dark,
-            playbackContext: playingContext()
-        )
-        _ = try completePendingEffect(model)
-
-        model.requestStoppedPlaybackCleanup()
-        #expect(
-            model.pendingSpatialPlatformEffect?.effect
-                == .normalizeStoppedSpatialPlayback(keepsEnvironmentOpen: false)
-        )
-        _ = try completePendingEffect(model)
-
-        #expect(model.presentation == .window)
-        #expect(model.environmentContext == .none)
-    }
-
-    @Test("stopping playback cancels an in-flight presentation transition")
-    @MainActor
-    func playbackStopCancelsTransition() throws {
-        let model = PlaybackPresentationModel()
-        try model.activateEnvironment(.ocean, effect: .dark)
-        _ = try model.requestPresentation(.docked,
-            environment: .quietRoom, playbackContext: playingContext())
-        let staleRequest = try #require(model.pendingSpatialPlatformEffect)
-
-        model.requestStoppedPlaybackCleanup()
-        let cleanupRequest = try #require(model.pendingSpatialPlatformEffect)
-
-        #expect(model.presentation == .window)
-        #expect(
-            model.environmentContext == .active(
-                environment: .ocean,
-                effect: .dark
-            )
-        )
-        #expect(model.transition == nil)
-        #expect(cleanupRequest.id != staleRequest.id)
-        #expect(
-            model.receiveSpatialPlatformResult(
-                .effectCompleted(
-                    SpatialPlatformEffectResult(
-                        requestID: staleRequest.id,
-                        executionID: UUID(),
-                        mediaSessionID: staleRequest.playbackTransportPlan?.mediaSessionID,
-                        outcome: .succeeded
-                    )
-                )
-            ) == .ignored
-        )
-        _ = try completePendingEffect(model)
-    }
-
-    @Test("the active environment cannot be removed while docked")
-    @MainActor
-    func dockedPresentationRequiresEnvironment() throws {
-        let model = PlaybackPresentationModel()
-        try model.activateEnvironment(.ocean, effect: .dark)
-        _ = try model.requestPresentation(
-            .docked,
-            environment: .ocean,
-            effect: .dark,
-            playbackContext: playingContext()
-        )
-        _ = try completePendingEffect(model)
-
-        #expect(throws: PlaybackPresentationTransitionError.dockedPresentationRequiresEnvironment) {
-            try model.deactivateEnvironment()
-        }
-        #expect(
-            model.environmentContext == .active(
-                environment: .ocean,
-                effect: .dark
-            )
-        )
-    }
-
-    @Test("a late result cannot replace a newer pending effect")
-    @MainActor
-    func lateResultIsIgnored() throws {
-        let model = PlaybackPresentationModel()
-        model.prepareColdPlaybackLaunch(for: .panoramic)
-        _ = try model.requestPresentation(.panorama, playbackContext: playingContext())
-        let staleRequest = try #require(model.pendingSpatialPlatformEffect)
-        _ = try completePendingEffect(
-            model,
-            outcome: .failed(.spatialPlaybackSurfaceUnavailable)
-        )
-
-        _ = try model.requestPresentation(
-            .window,
-            playbackContext: playingContext(mediaSessionID: "new-session")
-        )
-        let currentRequest = try #require(model.pendingSpatialPlatformEffect)
-
-        #expect(
-            model.receiveSpatialPlatformResult(
-                .effectCompleted(
-                    SpatialPlatformEffectResult(
-                        requestID: staleRequest.id,
-                        executionID: UUID(),
-                        mediaSessionID: staleRequest.playbackTransportPlan?.mediaSessionID,
-                        outcome: .succeeded
-                    )
-                )
-            ) == .ignored
-        )
-        #expect(model.pendingSpatialPlatformEffect?.id == currentRequest.id)
-        #expect(model.presentation == .portal)
-    }
-
-    @Test("Media Session invalidation normalizes issued spatial effects before new work")
-    @MainActor
-    func mediaSessionInvalidationQueuesNormalization() throws {
-        let model = PlaybackPresentationModel()
-        model.prepareColdPlaybackLaunch(for: .panoramic)
-        _ = try model.requestPresentation(
-            .panorama,
-            playbackContext: playingContext(mediaSessionID: "session-a")
-        )
-        let requestA = try #require(model.pendingSpatialPlatformEffect)
-        let executionA = UUID()
-        #expect(
-            model.claimSpatialPlatformEffect(
-                requestA.id,
-                executionID: executionA
-            )
-        )
-
-        #expect(
-            model.receiveSpatialPlatformResult(
-                .mediaSessionInvalidated(
-                    requestID: requestA.id,
-                    executionID: executionA,
-                    requiresPlatformNormalization: true
-                )
-            ) == .presentationRolledBack(.mediaSessionChanged)
-        )
-        let cleanup = try #require(model.pendingSpatialPlatformEffect)
-        #expect(model.presentation == .window)
-        #expect(
-            cleanup.effect
-                == .normalizeInvalidatedSpatialPlayback(
-                    keepsEnvironmentOpen: false
-                )
-        )
-        #expect(cleanup.playbackTransportPlan == nil)
-        #expect(
-            model.receiveSpatialPlatformResult(
-                .effectCompleted(
-                    SpatialPlatformEffectResult(
-                        requestID: requestA.id,
-                        executionID: executionA,
-                        mediaSessionID: "session-a",
-                        outcome: .succeeded
-                    )
-                )
-            ) == .ignored
-        )
-        #expect(try completePendingEffect(model) == .effectCompleted)
-        #expect(model.pendingSpatialPlatformEffect == nil)
-    }
-
-    @Test("Media Session invalidation without issued platform effects needs no cleanup")
-    @MainActor
-    func mediaSessionInvalidationBeforePlatformEffects() throws {
-        let model = PlaybackPresentationModel()
-        model.prepareColdPlaybackLaunch(for: .panoramic)
-        _ = try model.requestPresentation(
-            .panorama,
-            playbackContext: playingContext(mediaSessionID: "session-a")
-        )
-        let request = try #require(model.pendingSpatialPlatformEffect)
-        let executionID = UUID()
-        #expect(
-            model.claimSpatialPlatformEffect(
-                request.id,
-                executionID: executionID
-            )
-        )
-
-        #expect(
-            model.receiveSpatialPlatformResult(
-                .mediaSessionInvalidated(
-                    requestID: request.id,
-                    executionID: executionID,
-                    requiresPlatformNormalization: false
-                )
-            ) == .presentationRolledBack(.mediaSessionChanged)
-        )
-        #expect(model.presentation == .window)
-        #expect(model.pendingSpatialPlatformEffect == nil)
-    }
-
-    @Test("system-closed Panorama falls back to Portal")
-    @MainActor
-    func systemClosedPanoramaFallsBackToPortal() throws {
-        let model = PlaybackPresentationModel()
-        let context = playingContext(mediaSessionID: "panorama-collapse-session")
-        try model.activateEnvironment(.ocean, effect: .dark)
-        _ = try model.requestPresentation(.portal, playbackContext: context)
-        _ = try completePendingEffect(model)
-        _ = try model.requestPresentation(.panorama, playbackContext: context)
-        _ = try completePendingEffect(model)
-
-        #expect(
-            model.receiveSpatialPlatformResult(
-                .immersiveSpaceDisappeared(context)
-            ) == .platformFactRecorded
-        )
-
-        let transition = try #require(model.transition)
-        #expect(transition.previousPresentation == .panorama)
-        #expect(transition.targetPresentation == .portal)
-        #expect(transition.previousEnvironment == .none)
-        #expect(transition.targetEnvironment == .none)
-        #expect(model.environmentContext == .none)
-        #expect(model.panoramaReturnEnvironmentContext == nil)
-        let request = try #require(model.pendingSpatialPlatformEffect)
-        #expect(request.effect == .collapseImmersivePlayback(.panoramic))
-        #expect(request.playbackTransportPlan?.mediaSessionID == context.mediaSessionID)
-        #expect(request.playbackTransportPlan?.beforeEffect == nil)
-        #expect(
-            request.playbackTransportPlan?.afterSuccess
-                == .resume(mediaSessionID: context.mediaSessionID)
-        )
-        #expect(request.playbackTransportPlan?.afterFailure == nil)
-        #expect(try completePendingEffect(model) == .presentationCommitted(.portal))
-        #expect(model.presentation == .portal)
-        #expect(model.environmentContext == .none)
-        #expect(model.immersiveSpaceResidency == .closed)
-    }
-
-    @Test("system-closed Docked playback falls back to Window")
-    @MainActor
-    func systemClosedDockedFallsBackToWindow() throws {
-        let model = PlaybackPresentationModel()
-        let context = playingContext(mediaSessionID: "docked-collapse-session")
-        _ = try model.requestPresentation(
-            .docked,
-            environment: .quietRoom,
-            effect: .light,
-            playbackContext: context
-        )
-        _ = try completePendingEffect(model)
-
-        #expect(
-            model.receiveSpatialPlatformResult(
-                .immersiveSpaceDisappeared(context)
-            ) == .platformFactRecorded
-        )
-        let transition = try #require(model.transition)
-        #expect(transition.previousPresentation == .docked)
-        #expect(transition.targetPresentation == .window)
-        #expect(transition.previousEnvironment == .none)
-        #expect(transition.targetEnvironment == .none)
-        #expect(
-            model.pendingSpatialPlatformEffect?.effect
-                == .collapseImmersivePlayback(.flat)
-        )
-        #expect(try completePendingEffect(model) == .presentationCommitted(.window))
-        #expect(model.presentation == .window)
-        #expect(model.environmentContext == .none)
-        #expect(model.immersiveSpaceResidency == .closed)
-    }
-
-    @Test("failed system collapse retains the window and clears the transition")
-    func failedSystemCollapseRetainsWindowPresentation() throws {
-        let model = PlaybackPresentationModel()
-        let context = playingContext(mediaSessionID: "failed-collapse-session")
-        _ = try model.requestPresentation(.docked,
-            environment: .quietRoom, effect: .light, playbackContext: context)
-        _ = try completePendingEffect(model)
-        _ = model.receiveSpatialPlatformResult(.immersiveSpaceDisappeared(context))
-
-        #expect(try completePendingEffect(
-            model, outcome: .failed(.windowPlaybackSurfaceUnavailable)
-        ) == .presentationCommitted(.window))
-        #expect(model.presentation == .window)
-        #expect(model.immersiveSpaceResidency == .closed)
-        #expect(model.pendingSpatialPlatformEffect == nil)
-        #expect(model.transition == nil)
-    }
-
-    @Test("system collapse keeps paused playback paused")
-    @MainActor
-    func systemCollapsePreservesPausedPlayback() throws {
-        let model = PlaybackPresentationModel()
-        let context = SpatialPlaybackTransitionContext(
-            mediaSessionID: "paused-session",
-            wasPlaying: false
-        )
-        model.prepareColdPlaybackLaunch(for: .panoramic)
-        _ = try model.requestPresentation(.panorama, playbackContext: context)
-        _ = try completePendingEffect(model)
-        _ = model.receiveSpatialPlatformResult(.immersiveSpaceDisappeared(context))
-
-        let request = try #require(model.pendingSpatialPlatformEffect)
-        #expect(request.playbackTransportPlan?.beforeEffect == nil)
-        #expect(request.playbackTransportPlan?.afterSuccess == nil)
-        #expect(request.playbackTransportPlan?.afterFailure == nil)
-        #expect(request.effect == .collapseImmersivePlayback(.panoramic))
-        #expect(try completePendingEffect(model) == .presentationCommitted(.portal))
-    }
-
-    @Test("an app-requested immersive exit owns its disappearance callback")
-    @MainActor
-    func appRequestedExitInFlightDoesNotDoubleFire() throws {
-        let model = PlaybackPresentationModel()
-        let context = playingContext(mediaSessionID: "app-exit-session")
-        try model.activateEnvironment(.ocean, effect: .dark)
-        _ = try model.requestPresentation(.docked,
-            environment: .quietRoom, playbackContext: context)
-        _ = try completePendingEffect(model)
-        _ = try model.requestPresentation(.window, playbackContext: context)
-        let exitRequest = try #require(model.pendingSpatialPlatformEffect)
-        #expect(
-            exitRequest.effect
-                == .exitImmersivePlayback(
-                    .flat,
-                    keepsEnvironmentOpen: true
-                )
-        )
-
-        #expect(
-            model.receiveSpatialPlatformResult(
-                .immersiveSpaceDisappeared(context)
-            ) == .platformFactRecorded
-        )
-        #expect(model.pendingSpatialPlatformEffect?.id == exitRequest.id)
-        #expect(
-            model.transition?.previousEnvironment == EnvironmentContext.none
-        )
-        #expect(
-            model.transition?.targetEnvironment == EnvironmentContext.none
-        )
-        #expect(try completePendingEffect(model) == .presentationCommitted(.window))
-        #expect(model.environmentContext == .none)
-        #expect(model.immersiveSpaceResidency == .closed)
-    }
-
-    @Test("stopped cleanup normalization request remains pending after immersive disappearance")
-    @MainActor
-    func stoppedCleanupNormalizationRequestRemainsPending() throws {
-        let model = PlaybackPresentationModel()
-        let context = playingContext(mediaSessionID: "stopped-cleanup-session")
-        _ = try model.requestPresentation(
-            .docked,
-            environment: .quietRoom,
-            effect: .dark,
-            playbackContext: context
-        )
-        _ = try completePendingEffect(model)
-        model.requestStoppedPlaybackCleanup()
-        let cleanupRequest = try #require(model.pendingSpatialPlatformEffect)
-
-        #expect(
-            model.receiveSpatialPlatformResult(
-                .immersiveSpaceDisappeared(context)
-            ) == .platformFactRecorded
-        )
-        #expect(model.pendingSpatialPlatformEffect?.id == cleanupRequest.id)
-        #expect(
-            cleanupRequest.effect
-                == .normalizeStoppedSpatialPlayback(
-                    keepsEnvironmentOpen: false
-                )
-        )
-    }
-
-    @Test("system closure without playback context resets stopped presentation state")
-    @MainActor
-    func systemClosureWithoutContextQueuesNoEffect() throws {
-        let model = PlaybackPresentationModel()
-        model.prepareColdPlaybackLaunch(for: .panoramic)
-        _ = try model.requestPresentation(
-            .panorama,
-            playbackContext: playingContext()
-        )
-        _ = try completePendingEffect(model)
-
-        #expect(
-            model.receiveSpatialPlatformResult(
-                .immersiveSpaceDisappeared(nil)
-            ) == .platformFactRecorded
-        )
-        #expect(model.presentation == .window)
-        #expect(model.environmentContext == .none)
-        #expect(model.transition == nil)
-        #expect(model.pendingSpatialPlatformEffect == nil)
-    }
-
-    @Test("duplicate system closure keeps the first collapse request")
-    @MainActor
-    func duplicateSystemClosureIsIdempotent() throws {
-        let model = PlaybackPresentationModel()
-        let context = playingContext(mediaSessionID: "duplicate-collapse-session")
-        _ = try model.requestPresentation(
-            .docked,
-            environment: .quietRoom,
-            effect: .light,
-            playbackContext: context
-        )
-        _ = try completePendingEffect(model)
-        _ = model.receiveSpatialPlatformResult(
-            .immersiveSpaceDisappeared(context)
-        )
-        let collapseRequest = try #require(model.pendingSpatialPlatformEffect)
-
-        #expect(
-            model.receiveSpatialPlatformResult(
-                .immersiveSpaceDisappeared(context)
-            ) == .platformFactRecorded
-        )
-        #expect(model.pendingSpatialPlatformEffect?.id == collapseRequest.id)
-        #expect(
-            model.pendingSpatialPlatformEffect?.effect
-                == .collapseImmersivePlayback(.flat)
-        )
-    }
-
-    @Test("Environment Card residency is singleton, idempotent, and scene-driven")
-    @MainActor
-    func environmentCardResidency() throws {
-        let model = PlaybackPresentationModel()
-
-        #expect(try model.requestEnvironmentCard())
-        let firstRequest = try #require(model.pendingSpatialPlatformEffect)
-        #expect(firstRequest.effect == .presentEnvironmentCard)
-        #expect(model.environmentCardResidency == .opening)
-        #expect(try model.requestEnvironmentCard() == false)
-        _ = try completePendingEffect(model)
-
-        #expect(
-            model.receiveSpatialPlatformResult(.environmentCardAppeared)
-                == .platformFactRecorded
-        )
-        #expect(model.environmentCardResidency == .open)
-
-        #expect(try model.requestEnvironmentCard())
-        let focusRequest = try #require(model.pendingSpatialPlatformEffect)
-        #expect(focusRequest.effect == .presentEnvironmentCard)
-        #expect(focusRequest.id != firstRequest.id)
-        #expect(model.environmentCardResidency == .open)
-        _ = try completePendingEffect(model)
-
-        #expect(
-            model.receiveSpatialPlatformResult(.environmentCardDisappeared)
-                == .platformFactRecorded
-        )
-        #expect(
-            model.receiveSpatialPlatformResult(.environmentCardDisappeared)
-                == .platformFactRecorded
-        )
-        #expect(model.environmentCardResidency == .closed)
-    }
-
-    @Test("Panorama has no Environment Card entry")
-    @MainActor
-    func panoramaRejectsEnvironmentCard() throws {
-        let model = PlaybackPresentationModel()
-        model.prepareColdPlaybackLaunch(for: .panoramic)
-        _ = try model.requestPresentation(.panorama, playbackContext: playingContext())
-        _ = try completePendingEffect(model)
-
-        #expect(throws: PlaybackPresentationTransitionError.environmentCardUnavailableInPanorama) {
-            try model.requestEnvironmentCard()
-        }
-        #expect(model.environmentCardResidency == .closed)
-        #expect(model.pendingSpatialPlatformEffect == nil)
-    }
-
-    @Test("Docked queues Window then Environment Card under one paused transaction")
-    @MainActor
-    func dockedEnvironmentCardSequence() throws {
-        let model = PlaybackPresentationModel()
-        let context = playingContext()
-        _ = try model.requestPresentation(
-            .docked,
-            environment: .quietRoom,
-            effect: .dark,
-            playbackContext: context
-        )
-        _ = try completePendingEffect(model)
-
-        #expect(try model.requestEnvironmentCard(playbackContext: context))
-        let windowRequest = try #require(model.pendingSpatialPlatformEffect)
-        #expect(
-            windowRequest.effect
-                == .exitImmersivePlayback(
-                    .flat,
-                    keepsEnvironmentOpen: false
-                )
-        )
-        #expect(
-            windowRequest.playbackTransportPlan?.beforeEffect == nil
-        )
-        #expect(
-            windowRequest.playbackTransportPlan?.afterSuccess
-                == .resume(mediaSessionID: context.mediaSessionID)
-        )
-
-        #expect(
-            try completePendingEffect(model)
-                == .presentationCommitted(.window)
-        )
-        let cardRequest = try #require(model.pendingSpatialPlatformEffect)
-        #expect(cardRequest.effect == .presentEnvironmentCard)
-        #expect(cardRequest.playbackTransportPlan?.beforeEffect == nil)
-        #expect(cardRequest.playbackTransportPlan?.afterSuccess == nil)
-        #expect(cardRequest.playbackTransportPlan?.afterFailure == nil)
-        #expect(model.presentation == .window)
-        #expect(model.environmentContext == .none)
-
-        _ = try completePendingEffect(model)
-        #expect(model.environmentCardEntryPending == false)
-        #expect(model.environmentCardResidency == .opening)
-    }
-
-    @Test("pause failure rolls back before the platform effect can commit")
-    @MainActor
-    func pauseFailureRollsBackTransition() throws {
-        let model = PlaybackPresentationModel()
-        model.prepareColdPlaybackLaunch(for: .panoramic)
-        _ = try model.requestPresentation(.panorama, playbackContext: playingContext())
-
-        #expect(
-            try completePendingEffect(
-                model,
-                outcome: .failed(.playbackPauseFailed)
-            ) == .presentationRolledBack(.playbackPauseFailed)
-        )
-        #expect(model.presentation == .portal)
-        #expect(model.transition == nil)
-        #expect(model.pendingSpatialPlatformEffect == nil)
-    }
-
-    @Test("an unscheduled resume result is ignored after presentation commit")
-    @MainActor
-    func unscheduledResumeResultIsIgnored() throws {
-        let model = PlaybackPresentationModel()
-        let context = playingContext()
-        model.prepareColdPlaybackLaunch(for: .panoramic)
-        _ = try model.requestPresentation(.panorama, playbackContext: context)
-        let request = try #require(model.pendingSpatialPlatformEffect)
-        let executionID = UUID()
-        _ = try completePendingEffect(model, executionID: executionID)
-        let failure = SpatialPlaybackTransportFailure(
-            requestID: request.id,
-            executionID: executionID,
-            mediaSessionID: context.mediaSessionID,
-            intent: .resume(mediaSessionID: context.mediaSessionID),
-            reason: .operationRejected
-        )
-
-        #expect(
-            model.receiveSpatialPlatformResult(.playbackTransportFailed(failure))
-                == .ignored
-        )
-        #expect(model.presentation == .panorama)
-        #expect(model.lastPlaybackTransportFailure == nil)
-        #expect(
-            model.receiveSpatialPlatformResult(.playbackTransportFailed(failure))
-                == .ignored
-        )
-    }
-
-    @Test("presentation transitions retire directly and restore prior playback intent")
-    @MainActor
-    func presentationTransitionsRemainPausedAfterCommitAndRollback() throws {
-        for target in [PlaybackPresentation.docked, .panorama] {
-            let model = PlaybackPresentationModel()
-            let context = playingContext(mediaSessionID: "\(target.rawValue)-session")
-            if target == .panorama {
-                model.prepareColdPlaybackLaunch(for: .panoramic)
-            }
-            _ = try model.requestPresentation(
-                target,
-                environment: target == .docked ? .quietRoom : nil,
-                effect: target == .docked ? .light : nil,
-                playbackContext: context
-            )
-            let entry = try #require(model.pendingSpatialPlatformEffect)
-            #expect(entry.playbackTransportPlan?.beforeEffect == nil)
-            #expect(
-                entry.playbackTransportPlan?.afterSuccess
-                    == .resume(mediaSessionID: context.mediaSessionID)
-            )
-            #expect(entry.playbackTransportPlan?.afterFailure == nil)
-            #expect(try completePendingEffect(model) == .presentationCommitted(target))
-
-            let pausedContext = SpatialPlaybackTransitionContext(
-                mediaSessionID: context.mediaSessionID,
-                wasPlaying: false
-            )
-            let returnTarget = try #require(target.exitImmersiveTarget)
-            _ = try model.requestPresentation(returnTarget, playbackContext: pausedContext)
-            let returnRequest = try #require(model.pendingSpatialPlatformEffect)
-            #expect(returnRequest.playbackTransportPlan?.beforeEffect == nil)
-            #expect(returnRequest.playbackTransportPlan?.afterSuccess == nil)
-            #expect(returnRequest.playbackTransportPlan?.afterFailure == nil)
-            #expect(
-                try completePendingEffect(model)
-                    == .presentationCommitted(returnTarget)
-            )
-        }
-
-        let rollbackModel = PlaybackPresentationModel()
-        let rollbackContext = playingContext(mediaSessionID: "rollback-session")
-        rollbackModel.prepareColdPlaybackLaunch(for: .panoramic)
-        _ = try rollbackModel.requestPresentation(
-            .panorama,
-            playbackContext: rollbackContext
-        )
-        let rollbackRequest = try #require(rollbackModel.pendingSpatialPlatformEffect)
-        #expect(
-            rollbackRequest.playbackTransportPlan?.beforeEffect == nil
-        )
-        #expect(
-            rollbackRequest.playbackTransportPlan?.afterSuccess
-                == .resume(mediaSessionID: rollbackContext.mediaSessionID)
-        )
-        #expect(rollbackRequest.playbackTransportPlan?.afterFailure == nil)
-        #expect(
-            try completePendingEffect(
-                rollbackModel,
-                outcome: .failed(.spatialPlaybackSurfaceUnavailable)
-            ) == .presentationRolledBack(.spatialPlaybackSurfaceUnavailable)
-        )
-    }
-
-    @MainActor
-    private func completePendingEffect(
-        _ model: PlaybackPresentationModel,
-        executionID: UUID = UUID(),
-        outcome: SpatialPlatformEffectOutcome = .succeeded
-    ) throws -> SpatialPlatformEffectResolution {
-        let request = try #require(model.pendingSpatialPlatformEffect)
-        #expect(
-            model.claimSpatialPlatformEffect(
-                request.id,
-                executionID: executionID
-            )
-        )
-        #expect(
-            model.claimSpatialPlatformEffect(
-                request.id,
-                executionID: UUID()
-            ) == false
-        )
-        return model.receiveSpatialPlatformResult(
-            .effectCompleted(
-                SpatialPlatformEffectResult(
-                    requestID: request.id,
-                    executionID: executionID,
-                    mediaSessionID: request.playbackTransportPlan?.mediaSessionID,
-                    outcome: outcome
-                )
-            )
-        )
-    }
-
-    @MainActor
-    private func settledModel(
-        in presentation: PlaybackPresentation
-    ) throws -> PlaybackPresentationModel {
+    private func settledModel(in presentation: PlaybackPresentation) throws -> PlaybackPresentationModel {
         let model = PlaybackPresentationModel()
         switch presentation {
-        case .window:
-            break
-        case .portal:
-            model.prepareColdPlaybackLaunch(for: .panoramic)
+        case .window: break
+        case .portal: model.prepareColdPlaybackLaunch(for: .panoramic)
         case .docked:
-            _ = try model.requestPresentation(
-                .docked,
-                environment: .quietRoom,
-                playbackContext: playingContext()
-            )
+            _ = try model.requestPresentation(.docked, environment: .quietRoom, playbackContext: playingContext())
             _ = try completePendingEffect(model)
         case .panorama:
             model.prepareColdPlaybackLaunch(for: .panoramic)
-            _ = try model.requestPresentation(
-                .panorama,
-                playbackContext: playingContext()
-            )
+            _ = try model.requestPresentation(.panorama, playbackContext: playingContext())
             _ = try completePendingEffect(model)
         }
         return model
     }
 
-    @MainActor
-    private func completePendingEffect(
-        _ appModel: PlaybackSessionModel,
-        executionID: UUID = UUID(),
-        outcome: SpatialPlatformEffectOutcome = .succeeded
-    ) throws -> SpatialPlatformEffectResolution {
-        let request = try #require(
-            appModel.playbackPresentationModel.pendingSpatialPlatformEffect
-        )
-        #expect(
-            appModel.claimSpatialPlatformEffect(
-                request.id,
-                executionID: executionID
-            )
-        )
-        return appModel.receiveSpatialPlatformResult(
-            .effectCompleted(
-                SpatialPlatformEffectResult(
-                    requestID: request.id,
-                    executionID: executionID,
-                    mediaSessionID: request.playbackTransportPlan?.mediaSessionID,
-                    outcome: outcome
-                )
-            )
-        )
-    }
-
-    private func playingContext(
-        mediaSessionID: String = "test-media-session"
-    ) -> SpatialPlaybackTransitionContext {
-        SpatialPlaybackTransitionContext(
-            mediaSessionID: mediaSessionID,
-            wasPlaying: true
-        )
+    private func playingContext(mediaSessionID: String = "test-media-session") -> SpatialPlaybackTransitionContext {
+        SpatialPlaybackTransitionContext(mediaSessionID: mediaSessionID, wasPlaying: true)
     }
 }

@@ -1616,7 +1616,11 @@ public struct ImmersiveSpaceView: View {
             on: subtitleParent(for: presentation),
             presentation: presentation,
             screenSize: entity.components[VideoPlayerComponent.self]?.playerScreenSize ?? .zero,
-            reservedBottomFraction: 0,
+            reservedBottomFraction: ImmersivePlaybackControlsAttachmentPolicy
+                .subtitleReservedBottomFraction(
+                    presentation: presentation,
+                    controlsVisible: immersiveControlsAreVisible
+                ),
             frame: playbackRuntime.activeSubtitleFrame,
             emitEnablementWrite: { appModel.recordSurfaceInputProbe($0) }
         )
@@ -1638,7 +1642,11 @@ public struct ImmersiveSpaceView: View {
             on: subtitleParent(for: presentation),
             presentation: presentation,
             screenSize: videoEntity.components[VideoPlayerComponent.self]?.playerScreenSize ?? .zero,
-            reservedBottomFraction: 0,
+            reservedBottomFraction: ImmersivePlaybackControlsAttachmentPolicy
+                .subtitleReservedBottomFraction(
+                    presentation: presentation,
+                    controlsVisible: immersiveControlsAreVisible
+                ),
             frame: playbackRuntime.activeSubtitleFrame,
             emitEnablementWrite: { appModel.recordSurfaceInputProbe($0) }
         )

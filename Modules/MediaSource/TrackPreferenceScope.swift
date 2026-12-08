@@ -1,18 +1,8 @@
-import CryptoKit
 import Foundation
 
 public nonisolated enum MediaSeriesName: Equatable, Sendable {
     case series(String)
     case episodeOnly
-
-    public static func parse(fileName: String) -> MediaSeriesName? {
-        let base = (fileName as NSString).deletingPathExtension
-        let value = base.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard value.isEmpty == false,
-              let marker = markerStart(in: value) else { return nil }
-        let stem = normalizedStem(String(value[value.startIndex..<marker]))
-        return stem.isEmpty ? .episodeOnly : .series(stem)
-    }
 
     private static let markerPatterns = [
         #"[sS]\d{1,2}[\s._-]?[eE]\d{1,3}"#,
@@ -24,20 +14,21 @@ public nonisolated enum MediaSeriesName: Equatable, Sendable {
         #"^\d{1,3}(?=[\s._-]|$)"#
     ]
 
+    public static func parse(fileName: String) -> MediaSeriesName? {
+        let value = (fileName as NSString).deletingPathExtension.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !value.isEmpty, let marker = markerStart(in: value) else { return nil }
+        let stem = normalizedStem(String(value[value.startIndex..<marker]))
+        return stem.isEmpty ? .episodeOnly : .series(stem)
+    }
+
     private static func markerStart(in value: String) -> String.Index? {
-        var earliest: String.Index?
         let range = NSRange(value.startIndex..<value.endIndex, in: value)
-        for pattern in markerPatterns {
+        return markerPatterns.compactMap { pattern in
             guard let regex = try? NSRegularExpression(pattern: pattern),
                   let match = regex.firstMatch(in: value, range: range),
-                  let matched = Range(match.range, in: value) else { continue }
-            if let current = earliest {
-                if matched.lowerBound < current { earliest = matched.lowerBound }
-            } else {
-                earliest = matched.lowerBound
-            }
-        }
-        return earliest
+                  let matched = Range(match.range, in: value) else { return nil }
+            return matched.lowerBound
+        }.min()
     }
 
     private static func normalizedStem(_ raw: String) -> String {
@@ -49,62 +40,34 @@ public nonisolated enum MediaSeriesName: Equatable, Sendable {
             if rest.isEmpty { break }
             value = rest
         }
-        return value.lowercased()
-            .split(whereSeparator: {
-                $0.isWhitespace || $0 == "." || $0 == "_" || $0 == "-"
-            })
-            .joined(separator: " ")
+        return value.lowercased().split(whereSeparator: { $0.isWhitespace || $0 == "." || $0 == "_" || $0 == "-" }).joined(separator: " ")
     }
 }
 
 public nonisolated struct TrackPreferenceScope: Codable, Hashable, Sendable {
     public let storageKey: String
 
-    private init(storageKey: String) {
-        self.storageKey = storageKey
+    private init(storageKey: String) { self.storageKey = storageKey }
+
+    public static func mediaServer(provider: String, serverID: String, seriesID: String) -> Self {
+        Self(storageKey: sha256Key(["series", provider, serverID, seriesID]))
     }
 
-    public static func mediaServer(
-        provider: String,
-        serverID: String,
-        seriesID: String
-    ) -> Self {
-        make(scope: "series", components: [provider, serverID, seriesID])
-    }
-
-    public static func file(
-        sourceKey: String,
-        directoryPath: String,
-        fileName: String,
-        itemIdentity: MediaIdentity?
-    ) -> Self? {
-        let directory = normalizedDirectory(directoryPath)
+    public static func file(sourceKey: String, directoryPath: String, fileName: String, itemIdentity: MediaIdentity?) -> Self? {
+        var dir = directoryPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        while dir.count > 1, dir.hasSuffix("/") { dir.removeLast() }
+        let directory = dir == "/" ? "" : dir
         switch MediaSeriesName.parse(fileName: fileName) {
-        case .some(.series(let stem)) where directory.isEmpty == false:
-            return make(
-                scope: "directory-series",
-                components: [sourceKey, directory, stem]
-            )
-        case .some(.episodeOnly) where directory.isEmpty == false:
-            return make(scope: "directory", components: [sourceKey, directory])
+        case .some(.series(let stem)) where !directory.isEmpty:
+            return Self(storageKey: sha256Key(["directory-series", sourceKey, directory, stem]))
+        case .some(.episodeOnly) where !directory.isEmpty:
+            return Self(storageKey: sha256Key(["directory", sourceKey, directory]))
         default:
             return itemIdentity.map { item($0) }
         }
     }
 
     public static func item(_ identity: MediaIdentity) -> Self {
-        make(scope: "item", components: [identity.storageKey])
-    }
-
-    private static func normalizedDirectory(_ path: String) -> String {
-        var value = path.trimmingCharacters(in: .whitespacesAndNewlines)
-        while value.count > 1, value.hasSuffix("/") { value.removeLast() }
-        return value == "/" ? "" : value
-    }
-
-    private static func make(scope: String, components: [String]) -> Self {
-        let canonical = ([scope] + components).joined(separator: "\u{1f}")
-        let digest = SHA256.hash(data: Data(canonical.utf8))
-        return Self(storageKey: digest.map { String(format: "%02x", $0) }.joined())
+        Self(storageKey: sha256Key(["item", identity.storageKey]))
     }
 }

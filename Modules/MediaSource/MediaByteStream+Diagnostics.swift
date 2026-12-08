@@ -21,14 +21,7 @@ public struct ContainerIndexDebugEntry: Codable, Sendable, Equatable {
     public let ranges: [ContainerIndexDebugRange]
     public let invalidFileCount: Int
 
-    public init(
-        contentRevision: String,
-        digest: String,
-        bytes: Int64,
-        contentLength: Int64?,
-        ranges: [ContainerIndexDebugRange],
-        invalidFileCount: Int
-    ) {
+    public init(contentRevision: String, digest: String, bytes: Int64, contentLength: Int64?, ranges: [ContainerIndexDebugRange], invalidFileCount: Int) {
         self.contentRevision = contentRevision
         self.digest = digest
         self.bytes = bytes
@@ -48,11 +41,7 @@ public struct ContainerIndexDebugSnapshot: Codable, Sendable, Equatable {
     public let entries: [ContainerIndexDebugEntry]
     public let totalBytes: Int64
 
-    public init(
-        cacheIdentity: String,
-        digest: String,
-        entries: [ContainerIndexDebugEntry]
-    ) {
+    public init(cacheIdentity: String, digest: String, entries: [ContainerIndexDebugEntry]) {
         self.schema = Self.schemaValue
         self.cacheIdentity = cacheIdentity
         self.digest = digest
@@ -63,8 +52,7 @@ public struct ContainerIndexDebugSnapshot: Codable, Sendable, Equatable {
 }
 
 public struct MediaByteStreamContainerIndexDebugSnapshot: Codable, Sendable, Equatable {
-    public static let schemaValue =
-        "enchron.regression.media-byte-stream-container-index-open@1"
+    public static let schemaValue = "enchron.regression.media-byte-stream-container-index-open@1"
 
     public let schema: String
     public let scope: String
@@ -91,13 +79,8 @@ public struct MediaByteStreamContainerIndexDebugSnapshot: Codable, Sendable, Equ
         self.recordedRanges = Self.sorted(recordedRanges)
     }
 
-    private static func sorted(
-        _ ranges: [ContainerIndexDebugRange]
-    ) -> [ContainerIndexDebugRange] {
-        ranges.sorted {
-            ($0.lowerBound, $0.upperBoundExclusive, $0.bytes)
-                < ($1.lowerBound, $1.upperBoundExclusive, $1.bytes)
-        }
+    private static func sorted(_ ranges: [ContainerIndexDebugRange]) -> [ContainerIndexDebugRange] {
+        ranges.sorted { ($0.lowerBound, $0.upperBoundExclusive, $0.bytes) < ($1.lowerBound, $1.upperBoundExclusive, $1.bytes) }
     }
 }
 
@@ -117,49 +100,24 @@ struct MediaByteStreamContainerIndexDebugState: Sendable {
         recordedRanges.removeAll(keepingCapacity: true)
     }
 
-    mutating func recordCacheHit(offset: Int64, byteCount: Int) {
-        if let range = Self.range(offset: offset, byteCount: byteCount) {
-            cacheHitRanges.append(range)
-        }
-    }
-
-    mutating func recordSourceRead(offset: Int64, byteCount: Int) {
-        if let range = Self.range(offset: offset, byteCount: byteCount) {
-            sourceReadRanges.append(range)
-        }
-    }
-
-    mutating func recordIndexWrite(offset: Int64, byteCount: Int) {
-        if let range = Self.range(offset: offset, byteCount: byteCount) {
-            recordedRanges.append(range)
-        }
-    }
+    mutating func recordCacheHit(offset: Int64, byteCount: Int) { appendRange(offset: offset, byteCount: byteCount, to: &cacheHitRanges) }
+    mutating func recordSourceRead(offset: Int64, byteCount: Int) { appendRange(offset: offset, byteCount: byteCount, to: &sourceReadRanges) }
+    mutating func recordIndexWrite(offset: Int64, byteCount: Int) { appendRange(offset: offset, byteCount: byteCount, to: &recordedRanges) }
 
     func snapshot() -> MediaByteStreamContainerIndexDebugSnapshot? {
         guard let contentRevision else { return nil }
         return MediaByteStreamContainerIndexDebugSnapshot(
-            scope: scope,
-            contentRevision: contentRevision,
-            containerIndexFinished: containerIndexFinished,
-            cacheHitRanges: cacheHitRanges,
-            sourceReadRanges: sourceReadRanges,
-            recordedRanges: recordedRanges
+            scope: scope, contentRevision: contentRevision, containerIndexFinished: containerIndexFinished,
+            cacheHitRanges: cacheHitRanges, sourceReadRanges: sourceReadRanges, recordedRanges: recordedRanges
         )
     }
 
-    private static func range(
-        offset: Int64,
-        byteCount: Int
-    ) -> ContainerIndexDebugRange? {
-        guard offset >= 0, byteCount > 0 else { return nil }
+    private func appendRange(offset: Int64, byteCount: Int, to list: inout [ContainerIndexDebugRange]) {
+        guard offset >= 0, byteCount > 0 else { return }
         let bytes = Int64(byteCount)
-        let upperBound = offset.addingReportingOverflow(bytes)
-        guard upperBound.overflow == false else { return nil }
-        return ContainerIndexDebugRange(
-            lowerBound: offset,
-            upperBoundExclusive: upperBound.partialValue,
-            bytes: bytes
-        )
+        let upper = offset.addingReportingOverflow(bytes)
+        guard !upper.overflow else { return }
+        list.append(ContainerIndexDebugRange(lowerBound: offset, upperBoundExclusive: upper.partialValue, bytes: bytes))
     }
 }
 #endif

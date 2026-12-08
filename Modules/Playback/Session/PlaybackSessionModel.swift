@@ -5,99 +5,40 @@ import CoreGraphics
 
 public struct SpatialPlaybackSurfaceObservation: Equatable {
     public static let absent = SpatialPlaybackSurfaceObservation(
-        presentation: "none",
-        parentName: "none",
-        anchorMatched: false,
-        localPosition: .zero,
-        worldPosition: .zero,
-        localScale: .zero,
-        worldScale: .zero,
-        worldDistance: 0,
-        worldElevationDegrees: 0,
-        forwardToUserDot: 0,
-        playerScreenSize: .zero,
-        renderedSize: .zero,
-        renderingReady: false,
-        surfaceOpacity: 0,
-        contentType: "none",
-        desiredImmersiveViewingMode: "none",
-        actualImmersiveViewingMode: "none",
-        desiredViewingMode: "none",
-        actualViewingMode: "none",
-        desiredSpatialVideoMode: "none",
-        actualSpatialVideoMode: "none",
-        settled: false
+        presentation: "none", parentName: "none", anchorMatched: false, localPosition: .zero,
+        worldPosition: .zero, localScale: .zero, worldScale: .zero, worldDistance: 0,
+        worldElevationDegrees: 0, forwardToUserDot: 0, playerScreenSize: .zero, renderedSize: .zero,
+        renderingReady: false, surfaceOpacity: 0, contentType: "none", desiredImmersiveViewingMode: "none",
+        actualImmersiveViewingMode: "none", desiredViewingMode: "none", actualViewingMode: "none",
+        desiredSpatialVideoMode: "none", actualSpatialVideoMode: "none", settled: false
     )
-
-    public let presentation: String
-    public let parentName: String
-    public let anchorMatched: Bool
-    public let localPosition: SIMD3<Float>
-    public let worldPosition: SIMD3<Float>
-    public let localScale: SIMD3<Float>
-    public let worldScale: SIMD3<Float>
-    public let worldDistance: Float
-    public let worldElevationDegrees: Float
-    public let forwardToUserDot: Float
-    public let playerScreenSize: SIMD2<Float>
-    public let renderedSize: SIMD2<Float>
-    public let renderingReady: Bool
-    public let surfaceOpacity: Float
-    public let contentType: String
-    public let desiredImmersiveViewingMode: String
-    public let actualImmersiveViewingMode: String
-    public let desiredViewingMode: String
-    public let actualViewingMode: String
-    public let desiredSpatialVideoMode: String
-    public let actualSpatialVideoMode: String
-    public let settled: Bool
+    public let presentation, parentName, contentType, desiredViewingMode, actualViewingMode: String
+    public let desiredImmersiveViewingMode, actualImmersiveViewingMode: String
+    public let desiredSpatialVideoMode, actualSpatialVideoMode: String
+    public let anchorMatched, renderingReady, settled: Bool
+    public let localPosition, worldPosition, localScale, worldScale: SIMD3<Float>
+    public let worldDistance, worldElevationDegrees, forwardToUserDot, surfaceOpacity: Float
+    public let playerScreenSize, renderedSize: SIMD2<Float>
 
     public init(
-        presentation: String,
-        parentName: String,
-        anchorMatched: Bool,
-        localPosition: SIMD3<Float>,
-        worldPosition: SIMD3<Float>,
-        localScale: SIMD3<Float>,
-        worldScale: SIMD3<Float>,
-        worldDistance: Float,
-        worldElevationDegrees: Float,
-        forwardToUserDot: Float,
-        playerScreenSize: SIMD2<Float>,
-        renderedSize: SIMD2<Float>,
-        renderingReady: Bool,
-        surfaceOpacity: Float,
-        contentType: String,
-        desiredImmersiveViewingMode: String,
-        actualImmersiveViewingMode: String,
-        desiredViewingMode: String,
-        actualViewingMode: String,
-        desiredSpatialVideoMode: String,
-        actualSpatialVideoMode: String,
-        settled: Bool
+        presentation: String, parentName: String, anchorMatched: Bool, localPosition: SIMD3<Float>,
+        worldPosition: SIMD3<Float>, localScale: SIMD3<Float>, worldScale: SIMD3<Float>, worldDistance: Float,
+        worldElevationDegrees: Float, forwardToUserDot: Float, playerScreenSize: SIMD2<Float>,
+        renderedSize: SIMD2<Float>, renderingReady: Bool, surfaceOpacity: Float, contentType: String,
+        desiredImmersiveViewingMode: String, actualImmersiveViewingMode: String, desiredViewingMode: String,
+        actualViewingMode: String, desiredSpatialVideoMode: String, actualSpatialVideoMode: String, settled: Bool
     ) {
-        self.presentation = presentation
-        self.parentName = parentName
-        self.anchorMatched = anchorMatched
-        self.localPosition = localPosition
-        self.worldPosition = worldPosition
-        self.localScale = localScale
-        self.worldScale = worldScale
-        self.worldDistance = worldDistance
-        self.worldElevationDegrees = worldElevationDegrees
-        self.forwardToUserDot = forwardToUserDot
-        self.playerScreenSize = playerScreenSize
-        self.renderedSize = renderedSize
-        self.renderingReady = renderingReady
-        self.surfaceOpacity = surfaceOpacity
-        self.contentType = contentType
+        self.presentation = presentation; self.parentName = parentName; self.anchorMatched = anchorMatched
+        self.localPosition = localPosition; self.worldPosition = worldPosition; self.localScale = localScale
+        self.worldScale = worldScale; self.worldDistance = worldDistance
+        self.worldElevationDegrees = worldElevationDegrees; self.forwardToUserDot = forwardToUserDot
+        self.playerScreenSize = playerScreenSize; self.renderedSize = renderedSize
+        self.renderingReady = renderingReady; self.surfaceOpacity = surfaceOpacity; self.contentType = contentType
         self.desiredImmersiveViewingMode = desiredImmersiveViewingMode
         self.actualImmersiveViewingMode = actualImmersiveViewingMode
-        self.desiredViewingMode = desiredViewingMode
-        self.actualViewingMode = actualViewingMode
+        self.desiredViewingMode = desiredViewingMode; self.actualViewingMode = actualViewingMode
         self.desiredSpatialVideoMode = desiredSpatialVideoMode
-        self.actualSpatialVideoMode = actualSpatialVideoMode
-        self.settled = settled
+        self.actualSpatialVideoMode = actualSpatialVideoMode; self.settled = settled
     }
 
     public var accessibilityFields: [String] {
@@ -137,85 +78,42 @@ public struct SpatialPlaybackSurfaceObservation: Equatable {
         ]
     }
 
-    private func formatted(_ value: Float) -> String {
-        String(format: "%.4f", value)
-    }
-
-    private func sanitized(_ value: String) -> String {
-        value.replacingOccurrences(of: ";", with: ",")
-    }
+    private func formatted(_ value: Float) -> String { String(format: "%.4f", value) }
+    private func sanitized(_ value: String) -> String { value.replacingOccurrences(of: ";", with: ",") }
 }
 
 @MainActor
 @Observable
 public final class PlaybackSessionModel {
     public var cardEnvironment: SpatialSceneDomain.CinemaEnvironment?
-
-    public var centeredCardEnvironment: SpatialSceneDomain.CinemaEnvironment {
-        cardEnvironment ?? defaultCardEnvironment
-    }
-
+    public var centeredCardEnvironment: SpatialSceneDomain.CinemaEnvironment { cardEnvironment ?? defaultCardEnvironment }
     public let immersiveSpaceID = "ImmersiveSpace"
-
-    public var pendingSpatialPlatformEffect: SpatialPlatformEffectRequest? {
-        playbackPresentationModel.pendingSpatialPlatformEffect
-    }
-
-    public var immersiveSpaceResidency: SpatialPlatformImmersiveSpaceResidency {
-        playbackPresentationModel.immersiveSpaceResidency
-    }
-
-    public var environmentCardResidency: EnvironmentCardResidency {
-        playbackPresentationModel.environmentCardResidency
-    }
-
+    public var pendingSpatialPlatformEffect: SpatialPlatformEffectRequest? { playbackPresentationModel.pendingSpatialPlatformEffect }
+    public var immersiveSpaceResidency: SpatialPlatformImmersiveSpaceResidency { playbackPresentationModel.immersiveSpaceResidency }
+    public var environmentCardResidency: EnvironmentCardResidency { playbackPresentationModel.environmentCardResidency }
     public private(set) var lastObservedImmersionAmount: Double?
     public private(set) var immersiveSpaceOpeningInitialAmount: Double?
     public private(set) var immersiveSpaceStyleRevision = 0
     public private(set) var immersiveSpaceLifecycleRevision: UInt64 = 0
     private var immersionAmountBeforePanorama: Double?
-
     public let playbackPresentationModel: PlaybackPresentationModel
-
-    public var playbackPresentation: PlaybackPresentation {
-        playbackPresentationModel.presentation
-    }
-
-    public var presentationTransition: PlaybackPresentationTransition? {
-        playbackPresentationModel.transition
-    }
-
-    public var environmentContext: EnvironmentContext {
-        playbackPresentationModel.environmentContext
-    }
-
-    public var panoramaReturnEnvironmentContext: EnvironmentContext? {
-        playbackPresentationModel.panoramaReturnEnvironmentContext
-    }
-
-    public var isTransitioningPlaybackPresentation: Bool {
-        playbackPresentationModel.isTransitionExecutionOccupied
-    }
-
+    public var playbackPresentation: PlaybackPresentation { playbackPresentationModel.presentation }
+    public var presentationTransition: PlaybackPresentationTransition? { playbackPresentationModel.transition }
+    public var environmentContext: EnvironmentContext { playbackPresentationModel.environmentContext }
+    public var panoramaReturnEnvironmentContext: EnvironmentContext? { playbackPresentationModel.panoramaReturnEnvironmentContext }
+    public var isTransitioningPlaybackPresentation: Bool { playbackPresentationModel.isTransitionExecutionOccupied }
     public private(set) var presentationSourceRendererMayRelease = false
     public private(set) var presentationTargetRendererMayBind = false
     public private(set) var presentationVisualCutoverMayBegin = false
     public private(set) var lastPresentationConversionDiagnostic: String?
     private var presentationTransitionStartedAt: Date?
-
     public var showControls: Bool = false {
         didSet {
             guard showControls != oldValue else { return }
-            if showControls {
-                scheduleControlsAutoHide()
-            } else {
-                cancelControlsAutoHide()
-            }
+            if showControls { scheduleControlsAutoHide() } else { cancelControlsAutoHide() }
         }
     }
-    @ObservationIgnored public var controlsAutoHideContext: @MainActor () -> (canHide: Bool, lifecycle: String) = {
-        (true, "unknown")
-    }
+    @ObservationIgnored public var controlsAutoHideContext: @MainActor () -> (canHide: Bool, lifecycle: String) = { (true, "unknown") }
     @ObservationIgnored public var controlsTransitionAnimation: Animation = .default
     @ObservationIgnored private var controlsAutoHideTask: Task<Void, Never>?
     public private(set) var windowTopChromeFraction: Float = 0
@@ -231,68 +129,34 @@ public final class PlaybackSessionModel {
     public var holdPlaybackSpeed: Double = 2.0
     public var isControlsFocused: Bool = false
     public var lastControlsInteractionAt: Date = .distantPast
-
-    public var screenDepthOffset: Double {
-        playbackPresentationModel.dockedPlacement.distanceMeters
-    }
-
-    public var viewerHeight: Double {
-        playbackPresentationModel.dockedPlacement.viewerHeightMeters
-    }
-
-    public var screenViewAngle: Double {
-        playbackPresentationModel.dockedPlacement.elevationDegrees
-    }
-
-    public var screenScale: Double {
-        playbackPresentationModel.dockedPlacement.screenScale
-    }
-
-    public private(set) var spatialPlaybackSurfaceObservation =
-        SpatialPlaybackSurfaceObservation.absent
+    public var screenDepthOffset: Double { playbackPresentationModel.dockedPlacement.distanceMeters }
+    public var viewerHeight: Double { playbackPresentationModel.dockedPlacement.viewerHeightMeters }
+    public var screenViewAngle: Double { playbackPresentationModel.dockedPlacement.elevationDegrees }
+    public var screenScale: Double { playbackPresentationModel.dockedPlacement.screenScale }
+    public private(set) var spatialPlaybackSurfaceObservation = SpatialPlaybackSurfaceObservation.absent
     public private(set) var spatialPlaybackSurfacePreparationStage = "inactive"
     public private(set) var environmentSkyboxOpacity: Float?
     public private(set) var environmentSkyboxIsActive = false
     public private(set) var loadedEnvironment: SpatialSceneDomain.CinemaEnvironment?
-
-    public var currentCinemaEnvironment: SpatialSceneDomain.CinemaEnvironment {
-        playbackPresentationModel.currentEnvironment
-    }
-
-    public var defaultCardEnvironment: SpatialSceneDomain.CinemaEnvironment {
-        playbackPresentationModel.defaultCardEnvironment
-    }
-
-    public func setDefaultCardEnvironment(_ environment: SpatialSceneDomain.CinemaEnvironment) {
-        playbackPresentationModel.setDefaultCardEnvironment(environment)
-    }
-
-    public var dockedPlacementLimits: PlaybackDockedPlacementLimits {
-        playbackPresentationModel.dockedPlacement.limits
-    }
-
-    public var currentEnvironmentEffect: SpatialSceneDomain.EnvironmentEffect {
-        playbackPresentationModel.currentEnvironmentEffect
-    }
-
-    @ObservationIgnored
-    private var spatialPlatformEffectReplacementHandler: (() -> Void)?
+    public var currentCinemaEnvironment: SpatialSceneDomain.CinemaEnvironment { playbackPresentationModel.currentEnvironment }
+    public var defaultCardEnvironment: SpatialSceneDomain.CinemaEnvironment { playbackPresentationModel.defaultCardEnvironment }
+    public var dockedPlacementLimits: PlaybackDockedPlacementLimits { playbackPresentationModel.dockedPlacement.limits }
+    public var currentEnvironmentEffect: SpatialSceneDomain.EnvironmentEffect { playbackPresentationModel.currentEnvironmentEffect }
+    @ObservationIgnored private var spatialPlatformEffectReplacementHandler: (() -> Void)?
     #if DEBUG
-        @ObservationIgnored
-        public var playbackSwitchPresentationRequestHandler: ((
-            PlaybackPresentation,
-            PlaybackPresentation
-        ) -> Void)?
-        @ObservationIgnored
-        public var playbackSwitchPresentationSettlementHandler: ((PlaybackPresentation) -> Void)?
+        @ObservationIgnored public var playbackSwitchPresentationRequestHandler: ((PlaybackPresentation, PlaybackPresentation) -> Void)?
+        @ObservationIgnored public var playbackSwitchPresentationSettlementHandler: ((PlaybackPresentation) -> Void)?
     #endif
-
     private let logger = Logger(subsystem: "app.enchron", category: "Presentation")
 
     public init(
         playbackPresentationModel: PlaybackPresentationModel = PlaybackPresentationModel()
     ) {
         self.playbackPresentationModel = playbackPresentationModel
+    }
+
+    public func setDefaultCardEnvironment(_ environment: SpatialSceneDomain.CinemaEnvironment) {
+        playbackPresentationModel.setDefaultCardEnvironment(environment)
     }
 
     @discardableResult
@@ -303,43 +167,30 @@ public final class PlaybackSessionModel {
         mediaSessionID: String?,
         wasPlaying: Bool
     ) throws -> PlaybackPresentationTransition {
-        guard let mediaSessionID, mediaSessionID.isEmpty == false else {
-            throw PlaybackPresentationTransitionError.mediaSessionRequired
-        }
+        guard let mediaSessionID, mediaSessionID.isEmpty == false else { throw PlaybackPresentationTransitionError.mediaSessionRequired }
         let transition = try playbackPresentationModel.requestPresentation(
             presentation,
             environment: environment,
             effect: effect,
-            playbackContext: SpatialPlaybackTransitionContext(
-                mediaSessionID: mediaSessionID,
-                wasPlaying: wasPlaying
-            )
+            playbackContext: SpatialPlaybackTransitionContext(mediaSessionID: mediaSessionID, wasPlaying: wasPlaying)
         )
         #if DEBUG
-            playbackSwitchPresentationRequestHandler?(
-                transition.previousPresentation,
-                transition.targetPresentation
-            )
+            playbackSwitchPresentationRequestHandler?(transition.previousPresentation, transition.targetPresentation)
         #endif
         preparePresentationTransitionAppearance(transition)
         return transition
     }
 
-    private func preparePresentationTransitionAppearance(
-        _ transition: PlaybackPresentationTransition
-    ) {
+    private func preparePresentationTransitionAppearance(_ transition: PlaybackPresentationTransition) {
         presentationSourceRendererMayRelease = false
         presentationTargetRendererMayBind = false
         presentationVisualCutoverMayBegin = false
         presentationTransitionStartedAt = Date()
-        withAnimation(controlsTransitionAnimation) {
-            showControls = false
-        }
+        withAnimation(controlsTransitionAnimation) { showControls = false }
         if transition.targetPresentation == .panorama,
            transition.previousEnvironment.environment != nil,
            transition.targetEnvironment == .none {
-            immersionAmountBeforePanorama =
-                SpatialImmersiveSpacePolicy.normalized(lastObservedImmersionAmount)
+            immersionAmountBeforePanorama = SpatialImmersiveSpacePolicy.normalized(lastObservedImmersionAmount)
         }
         let previousPresentation = String(describing: transition.previousPresentation)
         let targetPresentation = String(describing: transition.targetPresentation)
@@ -356,31 +207,20 @@ public final class PlaybackSessionModel {
         _ environment: SpatialSceneDomain.CinemaEnvironment,
         effect: SpatialSceneDomain.EnvironmentEffect?
     ) throws {
-        try playbackPresentationModel.activateEnvironment(
-            environment,
-            effect: effect
-        )
+        try playbackPresentationModel.activateEnvironment(environment, effect: effect)
     }
 
-    public func deactivateEnvironment() throws {
-        try playbackPresentationModel.deactivateEnvironment()
-    }
+    public func deactivateEnvironment() throws { try playbackPresentationModel.deactivateEnvironment() }
 
     public func requestEnvironmentPreview(
         environment: SpatialSceneDomain.CinemaEnvironment,
         effect: SpatialSceneDomain.EnvironmentEffect?
     ) throws {
-        try playbackPresentationModel.requestEnvironmentPreview(
-            environment: environment,
-            effect: effect
-        )
+        try playbackPresentationModel.requestEnvironmentPreview(environment: environment, effect: effect)
     }
 
     public func toggleEnvironmentPreview() throws {
-        if environmentContext.environment != nil {
-            try requestEnvironmentPreviewDismissal()
-            return
-        }
+        if environmentContext.environment != nil { try requestEnvironmentPreviewDismissal(); return }
         let environment = centeredCardEnvironment
         EnvironmentSceneMapping.prefetch([environment], owner: .session)
         try requestEnvironmentPreview(
@@ -389,28 +229,16 @@ public final class PlaybackSessionModel {
         )
     }
 
-    public func requestEnvironmentPreviewDismissal() throws {
-        try playbackPresentationModel.requestEnvironmentPreviewDismissal()
-    }
+    public func requestEnvironmentPreviewDismissal() throws { try playbackPresentationModel.requestEnvironmentPreviewDismissal() }
 
     @discardableResult
-    public func requestEnvironmentCard(
-        mediaSessionID: String? = nil,
-        wasPlaying: Bool = false
-    ) throws -> Bool {
+    public func requestEnvironmentCard(mediaSessionID: String? = nil, wasPlaying: Bool = false) throws -> Bool {
         let playbackContext = mediaSessionID.map {
-            SpatialPlaybackTransitionContext(
-                mediaSessionID: $0,
-                wasPlaying: wasPlaying
-            )
+            SpatialPlaybackTransitionContext(mediaSessionID: $0, wasPlaying: wasPlaying)
         }
         let previousTransitionID = presentationTransition?.id
-        let requested = try playbackPresentationModel.requestEnvironmentCard(
-            playbackContext: playbackContext
-        )
-        if requested,
-           let transition = presentationTransition,
-           transition.id != previousTransitionID {
+        let requested = try playbackPresentationModel.requestEnvironmentCard(playbackContext: playbackContext)
+        if requested, let transition = presentationTransition, transition.id != previousTransitionID {
             preparePresentationTransitionAppearance(transition)
         }
         return requested
@@ -423,16 +251,12 @@ public final class PlaybackSessionModel {
     ) {
         SurfaceInputProbes.record("stoppedPlaybackCleanup origin=\(origin):\(line)")
         resetPresentationTransitionAppearance()
-        playbackPresentationModel.requestStoppedPlaybackCleanup(
-            closesEnvironment: closesEnvironment
-        )
+        playbackPresentationModel.requestStoppedPlaybackCleanup(closesEnvironment: closesEnvironment)
         spatialPlatformEffectReplacementHandler?()
         logger.notice("playback stopped; spatial platform cleanup requested")
     }
 
-    public func prepareColdPlaybackLaunch(
-        for family: PresentationContentFamily
-    ) {
+    public func prepareColdPlaybackLaunch(for family: PresentationContentFamily) {
         if let standing = presentationTransition {
             SurfaceInputProbes.record(
                 "coldLaunchDuringTransition transition=\(standing.id)"
@@ -456,41 +280,23 @@ public final class PlaybackSessionModel {
     }
 
     @discardableResult
-    public func claimSpatialPlatformEffect(
-        _ requestID: UUID,
-        executionID: UUID
-    ) -> Bool {
-        playbackPresentationModel.claimSpatialPlatformEffect(
-            requestID,
-            executionID: executionID
-        )
+    public func claimSpatialPlatformEffect(_ requestID: UUID, executionID: UUID) -> Bool {
+        playbackPresentationModel.claimSpatialPlatformEffect(requestID, executionID: executionID)
     }
 
-    public func isSpatialPlatformEffectCurrent(
-        _ requestID: UUID,
-        executionID: UUID
-    ) -> Bool {
-        playbackPresentationModel.isSpatialPlatformEffectCurrent(
-            requestID,
-            executionID: executionID
-        )
+    public func isSpatialPlatformEffectCurrent(_ requestID: UUID, executionID: UUID) -> Bool {
+        playbackPresentationModel.isSpatialPlatformEffectCurrent(requestID, executionID: executionID)
     }
 
-    func setSpatialPlatformEffectReplacementHandler(
-        _ handler: @escaping () -> Void
-    ) {
+    func setSpatialPlatformEffectReplacementHandler(_ handler: @escaping () -> Void) {
         spatialPlatformEffectReplacementHandler = handler
     }
 
     @discardableResult
-    public func receiveSpatialPlatformResult(
-        _ event: SpatialPlatformResultEvent
-    ) -> SpatialPlatformEffectResolution {
+    public func receiveSpatialPlatformResult(_ event: SpatialPlatformResultEvent) -> SpatialPlatformEffectResolution {
         switch event {
-        case .immersiveSpaceAppeared, .immersiveSpaceDisappeared:
-            immersiveSpaceLifecycleRevision &+= 1
-        default:
-            break
+        case .immersiveSpaceAppeared, .immersiveSpaceDisappeared: immersiveSpaceLifecycleRevision &+= 1
+        default: break
         }
         let resolution = playbackPresentationModel.receiveSpatialPlatformResult(event)
         switch resolution {
@@ -499,15 +305,13 @@ public final class PlaybackSessionModel {
                 playbackSwitchPresentationSettlementHandler?(presentation)
             #endif
             resetPresentationTransitionAppearance()
-            if presentation.usesMainWindow,
-               environmentContext.environment != nil {
+            if presentation.usesMainWindow, environmentContext.environment != nil {
                 restoreImmersionAmountAfterPanoramaIfNeeded()
             }
             logger.info("platform result committed presentation=\(presentation.rawValue, privacy: .public)")
         case .presentationRolledBack(let failure):
             resetPresentationTransitionAppearance()
-            if playbackPresentation.usesMainWindow,
-               environmentContext.environment != nil {
+            if playbackPresentation.usesMainWindow, environmentContext.environment != nil {
                 restoreImmersionAmountAfterPanoramaIfNeeded()
             }
             logger.error("platform result rolled back transition failure=\(String(describing: failure), privacy: .public)")
@@ -530,20 +334,14 @@ public final class PlaybackSessionModel {
 
     @discardableResult
     func allowPresentationTargetRendererBinding() -> Bool {
-        guard presentationTransition != nil,
-              presentationSourceRendererMayRelease else {
-            return false
-        }
+        guard presentationTransition != nil, presentationSourceRendererMayRelease else { return false }
         presentationTargetRendererMayBind = true
         return true
     }
 
     @discardableResult
     func beginPresentationVisualCutover() -> Bool {
-        guard presentationTransition != nil,
-              presentationTargetRendererMayBind else {
-            return false
-        }
+        guard presentationTransition != nil, presentationTargetRendererMayBind else { return false }
         presentationVisualCutoverMayBegin = true
         return true
     }
@@ -553,15 +351,9 @@ public final class PlaybackSessionModel {
         showControls = false
     }
 
-    func presentationTransitionRemainingTime(
-        until elapsedTime: TimeInterval,
-        now: Date = Date()
-    ) -> TimeInterval? {
+    func presentationTransitionRemainingTime(until elapsedTime: TimeInterval, now: Date = Date()) -> TimeInterval? {
         guard let presentationTransitionStartedAt else { return nil }
-        return max(
-            0,
-            elapsedTime - now.timeIntervalSince(presentationTransitionStartedAt)
-        )
+        return max(0, elapsedTime - now.timeIntervalSince(presentationTransitionStartedAt))
     }
 
     private func resetPresentationTransitionAppearance() {
@@ -572,15 +364,12 @@ public final class PlaybackSessionModel {
     }
 
     public func recordImmersionAmount(_ amount: Double?) {
-        guard let normalized = SpatialImmersiveSpacePolicy.normalized(amount) else {
-            return
-        }
+        guard let normalized = SpatialImmersiveSpacePolicy.normalized(amount) else { return }
         lastObservedImmersionAmount = normalized
     }
 
     public func prepareImmersiveSpaceOpening(initialAmount: Double?) {
-        immersiveSpaceOpeningInitialAmount =
-            SpatialImmersiveSpacePolicy.normalized(initialAmount)
+        immersiveSpaceOpeningInitialAmount = SpatialImmersiveSpacePolicy.normalized(initialAmount)
         immersiveSpaceStyleRevision &+= 1
     }
 
@@ -590,17 +379,13 @@ public final class PlaybackSessionModel {
         prepareImmersiveSpaceOpening(initialAmount: immersionAmountBeforePanorama)
     }
 
-    public func setActiveEnvironmentEffect(
-        _ effect: SpatialSceneDomain.EnvironmentEffect
-    ) {
+    public func setActiveEnvironmentEffect(_ effect: SpatialSceneDomain.EnvironmentEffect) {
         playbackPresentationModel.setActiveEnvironmentEffect(effect)
     }
 
     public func registerControlsInteraction(at date: Date = Date()) {
         lastControlsInteractionAt = date
-        if showControls {
-            scheduleControlsAutoHide()
-        }
+        if showControls { scheduleControlsAutoHide() }
     }
 
     private func scheduleControlsAutoHide() {
@@ -621,9 +406,7 @@ public final class PlaybackSessionModel {
             guard let self, Task.isCancelled == false, canAutoHideControls else { return }
             let context = controlsAutoHideContext()
             guard context.canHide else { return }
-            withAnimation(controlsTransitionAnimation) {
-                showControls = false
-            }
+            withAnimation(controlsTransitionAnimation) { showControls = false }
             SurfaceInputProbes.record(
                 "controlsVisibility event=auto-hide state=hidden "
                     + "scheduledAtMillis=\(scheduledAtMillis) "
@@ -675,12 +458,11 @@ public final class PlaybackSessionModel {
         debugSurfaceTapTrace = "toggled:\(showControls ? "shown" : "hidden")"
 #endif
         SurfaceInputProbes.record(
-            "controlsVisibility event=surface-toggle state=\(showControls ? "shown" : "hidden") interactionMillis=\(Int(date.timeIntervalSince1970 * 1000)) autoHideSeconds=\(controlsAutoHideSeconds)",
+            "controlsVisibility event=surface-toggle state=\(showControls ? "shown" : "hidden") "
+                + "interactionMillis=\(Int(date.timeIntervalSince1970 * 1000)) autoHideSeconds=\(controlsAutoHideSeconds)",
             retention: .evidence
         )
-        if showControls {
-            registerControlsInteraction(at: date)
-        }
+        if showControls { registerControlsInteraction(at: date) }
     }
 
     public func setControlsFocused(_ focused: Bool, at date: Date = Date()) {
@@ -723,10 +505,7 @@ public final class PlaybackSessionModel {
         if !presented { registerControlsInteraction() }
     }
 
-    public func systemMenuPresentationChanged(
-        _ event: PlaybackMenuPresentationEvent,
-        at date: Date = Date()
-    ) {
+    public func systemMenuPresentationChanged(_ event: PlaybackMenuPresentationEvent, at date: Date = Date()) {
         switch event {
         case .opened:
             guard windowSecondaryMenuIsPresented == false else { return }
@@ -744,49 +523,24 @@ public final class PlaybackSessionModel {
     }
 
     public var canAutoHideControls: Bool {
-        controlsAutoHideSeconds > 0 && showControls && isControlsFocused == false
-            && windowSecondaryMenuIsPresented == false
+        controlsAutoHideSeconds > 0 && showControls && isControlsFocused == false && windowSecondaryMenuIsPresented == false
     }
 
-    public func loadScreenPosition() async {
-        await playbackPresentationModel.loadDockedPlacement()
-    }
-
-    public func saveScreenPosition() {
-        playbackPresentationModel.saveDockedPlacement()
-    }
-
-    public func setScreenScale(_ scale: Double) {
-        playbackPresentationModel.setScreenScale(scale)
-    }
+    public func loadScreenPosition() async { await playbackPresentationModel.loadDockedPlacement() }
+    public func saveScreenPosition() { playbackPresentationModel.saveDockedPlacement() }
+    public func setScreenScale(_ scale: Double) { playbackPresentationModel.setScreenScale(scale) }
+    public func setScreenDistance(_ distance: Double) { playbackPresentationModel.setScreenDistance(distance) }
+    public func setScreenElevation(_ degrees: Double) { playbackPresentationModel.setScreenElevation(degrees) }
+    public func setViewerHeight(_ height: Double) { playbackPresentationModel.setViewerHeight(height) }
+    public func resetDockedPlacement() { playbackPresentationModel.resetDockedPlacement() }
 
     public func resetScreenScale() {
         playbackPresentationModel.setScreenScale(
-            EnvironmentSceneMapping.defaultScreenHeightMeters(
-                forEnvironmentID: currentCinemaEnvironment.rawValue
-            )
+            EnvironmentSceneMapping.defaultScreenHeightMeters(forEnvironmentID: currentCinemaEnvironment.rawValue)
         )
     }
 
-    public func setScreenDistance(_ distance: Double) {
-        playbackPresentationModel.setScreenDistance(distance)
-    }
-
-    public func setScreenElevation(_ degrees: Double) {
-        playbackPresentationModel.setScreenElevation(degrees)
-    }
-
-    public func setViewerHeight(_ height: Double) {
-        playbackPresentationModel.setViewerHeight(height)
-    }
-
-    public func resetDockedPlacement() {
-        playbackPresentationModel.resetDockedPlacement()
-    }
-
-    func recordSpatialPlaybackSurfaceObservation(
-        _ observation: SpatialPlaybackSurfaceObservation
-    ) {
+    func recordSpatialPlaybackSurfaceObservation(_ observation: SpatialPlaybackSurfaceObservation) {
         guard spatialPlaybackSurfaceObservation != observation else { return }
         spatialPlaybackSurfaceObservation = observation
     }
@@ -817,49 +571,33 @@ public final class PlaybackSessionModel {
     }
 
     func clearEnvironmentSceneEffectObservation() {
-        guard environmentSkyboxOpacity != nil
-            || environmentSkyboxIsActive
-            || loadedEnvironment != nil else { return }
+        guard environmentSkyboxOpacity != nil || environmentSkyboxIsActive || loadedEnvironment != nil else { return }
         environmentSkyboxOpacity = nil
         environmentSkyboxIsActive = false
         loadedEnvironment = nil
     }
-
 }
 
 public struct EnvironmentPreviewAutoCollapseGate: Equatable, Sendable {
     public private(set) var pendingEnvironment: SpatialSceneDomain.CinemaEnvironment?
-
     public init() {}
-
-    public mutating func arm(for environment: SpatialSceneDomain.CinemaEnvironment) {
-        pendingEnvironment = environment
-    }
-
-    public mutating func cancel() {
-        pendingEnvironment = nil
-    }
+    public mutating func arm(for environment: SpatialSceneDomain.CinemaEnvironment) { pendingEnvironment = environment }
+    public mutating func cancel() { pendingEnvironment = nil }
 
     public mutating func consumeIfReady(
         loadedEnvironment: SpatialSceneDomain.CinemaEnvironment?,
         activeEnvironment: SpatialSceneDomain.CinemaEnvironment?,
         isCompact: Bool
     ) -> Bool {
-        if isCompact {
-            pendingEnvironment = nil
-            return false
-        }
+        if isCompact { pendingEnvironment = nil; return false }
         guard let pendingEnvironment,
               activeEnvironment == pendingEnvironment,
-              loadedEnvironment == pendingEnvironment else {
-            return false
-        }
+              loadedEnvironment == pendingEnvironment else { return false }
         self.pendingEnvironment = nil
         return true
     }
 }
 
 public enum PlaybackMenuPresentationEvent: Equatable, Sendable {
-    case opened
-    case closedAfterSelection
+    case opened, closedAfterSelection
 }

@@ -2,14 +2,7 @@ import Foundation
 import Network
 
 public enum RemoteAddressScope: Sendable, Equatable {
-    case loopback
-    case privateNetwork
-    case linkLocal
-    case carrierGradeNAT
-    case multicastDNSName
-    case unqualifiedName
-    case publicAddress
-    case qualifiedName
+    case loopback, privateNetwork, linkLocal, carrierGradeNAT, multicastDNSName, unqualifiedName, publicAddress, qualifiedName
 
     public init(host: String) {
         let literal = host.trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
@@ -19,38 +12,26 @@ public enum RemoteAddressScope: Sendable, Equatable {
             self = address.asIPv4.map(Self.scope(ofIPv4:)) ?? Self.scope(ofIPv6: address)
         } else if literal.lowercased().hasSuffix(".local") {
             self = .multicastDNSName
-        } else if literal.contains(".") {
-            self = .qualifiedName
         } else {
-            self = .unqualifiedName
+            self = literal.contains(".") ? .qualifiedName : .unqualifiedName
         }
     }
 
     public var keepsCleartextOffThePublicInternet: Bool {
         switch self {
-        case .loopback, .privateNetwork, .linkLocal, .carrierGradeNAT,
-             .multicastDNSName, .unqualifiedName:
-            true
-        case .publicAddress, .qualifiedName:
-            false
+        case .loopback, .privateNetwork, .linkLocal, .carrierGradeNAT, .multicastDNSName, .unqualifiedName: true
+        case .publicAddress, .qualifiedName: false
         }
     }
 
     private static func scope(ofIPv4 address: IPv4Address) -> Self {
         let octets = [UInt8](address.rawValue)
         switch (octets[0], octets[1]) {
-        case (127, _):
-            return .loopback
-        case (10, _), (192, 168):
-            return .privateNetwork
-        case (172, 16...31):
-            return .privateNetwork
-        case (169, 254):
-            return .linkLocal
-        case (100, 64...127):
-            return .carrierGradeNAT
-        default:
-            return .publicAddress
+        case (127, _): return .loopback
+        case (10, _), (192, 168), (172, 16...31): return .privateNetwork
+        case (169, 254): return .linkLocal
+        case (100, 64...127): return .carrierGradeNAT
+        default: return .publicAddress
         }
     }
 
@@ -70,7 +51,6 @@ public enum CleartextExposureDecision: Sendable, Equatable {
 
 public final class CleartextExposurePolicy: @unchecked Sendable {
     public typealias ApprovalHandler = @MainActor @Sendable (String) async -> Bool
-
     public static let shared = CleartextExposurePolicy()
 
     private let lock = NSLock()
@@ -82,16 +62,13 @@ public final class CleartextExposurePolicy: @unchecked Sendable {
         set { lock.withLock { storedApprovalHandler = newValue } }
     }
 
-    public init(defaults: UserDefaults = .standard) {
-        self.defaults = defaults
-    }
+    public init(defaults: UserDefaults = .standard) { self.defaults = defaults }
 
     public func decision(for url: URL) -> CleartextExposureDecision {
         guard url.scheme?.lowercased() == "http",
-              let host = url.host, host.isEmpty == false,
-              RemoteAddressScope(host: host).keepsCleartextOffThePublicInternet == false,
-              defaults.bool(forKey: Self.acknowledgementKey(host: host)) == false
-        else { return .proceed }
+              let host = url.host, !host.isEmpty,
+              !RemoteAddressScope(host: host).keepsCleartextOffThePublicInternet,
+              !defaults.bool(forKey: Self.acknowledgementKey(host: host)) else { return .proceed }
         return .askBeforeSending(host: host)
     }
 
@@ -103,11 +80,7 @@ public final class CleartextExposurePolicy: @unchecked Sendable {
         return true
     }
 
-    public func acknowledge(host: String) {
-        defaults.set(true, forKey: Self.acknowledgementKey(host: host))
-    }
+    public func acknowledge(host: String) { defaults.set(true, forKey: Self.acknowledgementKey(host: host)) }
 
-    private static func acknowledgementKey(host: String) -> String {
-        "cleartext-exposure-acknowledged.\(host.lowercased())"
-    }
+    private static func acknowledgementKey(host: String) -> String { "cleartext-exposure-acknowledged.\(host.lowercased())" }
 }

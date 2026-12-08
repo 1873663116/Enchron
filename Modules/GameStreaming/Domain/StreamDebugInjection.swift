@@ -17,7 +17,6 @@ public enum StreamDebugInjection {
         default: .unknown
         }
     }
-
     /// Accepts the capability names the protocol knows, a comma separated list
     /// of them, or the raw bit field as `0x…`.
     public static func capabilities(_ raw: String) -> StreamControllerCapabilities {
@@ -47,7 +46,6 @@ public enum StreamDebugInjection {
         }
         return result
     }
-
     /// Accepts up to eleven button names or the raw bit field as `0x…`.
     public static func buttons(_ raw: String) -> Int32 {
         let trimmed = raw.trimmingCharacters(in: .whitespaces)
@@ -57,21 +55,12 @@ public enum StreamDebugInjection {
         }
         var mask: Int32 = 0
         for token in trimmed.split(separator: ",") {
-            guard let button = StreamGamepadButton(
-                rawValue: token.trimmingCharacters(in: .whitespaces)
-            ) else { continue }
+            guard let button = StreamGamepadButton(rawValue: token.trimmingCharacters(in: .whitespaces)) else { continue }
             mask |= StreamGamepadMapping.buttonFlags([button], swapABXYButtons: false)
         }
         return mask
     }
-
-    public static func arrival(
-        controllerNumber: UInt8 = 0,
-        activeGamepadMask: UInt16 = 1,
-        kind: String,
-        capabilities: String,
-        buttons: String
-    ) -> StreamControllerArrival {
+    public static func arrival(controllerNumber: UInt8 = 0, activeGamepadMask: UInt16 = 1, kind: String, capabilities: String, buttons: String) -> StreamControllerArrival {
         StreamControllerArrival(
             controllerNumber: controllerNumber,
             activeGamepadMask: activeGamepadMask,
@@ -80,7 +69,6 @@ public enum StreamDebugInjection {
             capabilities: Self.capabilities(capabilities)
         )
     }
-
     /// One feedback case per call. A missing argument yields `nil` rather than a
     /// zero, because a zero amplitude or an off channel would read as a real host
     /// request in the probes.
@@ -91,37 +79,18 @@ public enum StreamDebugInjection {
         switch type.trimmingCharacters(in: .whitespaces).lowercased() {
         case "rumble":
             guard let low = number("low"), let high = number("high") else { return nil }
-            return .rumble(
-                controllerNumber: 0,
-                lowFrequency: UInt16(clamping: low),
-                highFrequency: UInt16(clamping: high)
-            )
+            return .rumble(controllerNumber: 0, lowFrequency: UInt16(clamping: low), highFrequency: UInt16(clamping: high))
         case "trigger", "triggerrumble":
             guard let left = number("left"), let right = number("right") else { return nil }
-            return .triggerRumble(
-                controllerNumber: 0,
-                leftTrigger: UInt16(clamping: left),
-                rightTrigger: UInt16(clamping: right)
-            )
+            return .triggerRumble(controllerNumber: 0, leftTrigger: UInt16(clamping: left), rightTrigger: UInt16(clamping: right))
         case "motion", "motionrequest":
             guard let motionType = number("motionType") ?? number("type"),
                   let rate = number("rate")
             else { return nil }
-            return .motionRequest(
-                controllerNumber: 0,
-                motionType: UInt8(clamping: motionType),
-                reportRateHz: UInt16(clamping: rate)
-            )
+            return .motionRequest(controllerNumber: 0, motionType: UInt8(clamping: motionType), reportRateHz: UInt16(clamping: rate))
         case "light", "indicatorlight":
-            guard let red = number("r"), let green = number("g"), let blue = number("b") else {
-                return nil
-            }
-            return .indicatorLight(
-                controllerNumber: 0,
-                red: UInt8(clamping: red),
-                green: UInt8(clamping: green),
-                blue: UInt8(clamping: blue)
-            )
+            guard let red = number("r"), let green = number("g"), let blue = number("b") else { return nil }
+            return .indicatorLight(controllerNumber: 0, red: UInt8(clamping: red), green: UInt8(clamping: green), blue: UInt8(clamping: blue))
         default:
             return nil
         }

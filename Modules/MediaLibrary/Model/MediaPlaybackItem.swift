@@ -1,11 +1,9 @@
-import Foundation
 import BluRayDisc
+import Foundation
 import MediaSource
 
 public enum MediaCollectionOrigin: String, Sendable, Equatable {
-    case standalone
-    case mediaLibrary
-    case sourceDirectory
+    case standalone, mediaLibrary, sourceDirectory
 }
 
 public enum MediaPlaybackSelection: Sendable, Equatable {
@@ -62,17 +60,10 @@ public struct MediaPlaybackItem: @unchecked Sendable, Equatable, Identifiable {
     }
 
     public static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.id == rhs.id
-            && lhs.url == rhs.url
-            && lhs.displayName == rhs.displayName
-            && lhs.stableIdentifier == rhs.stableIdentifier
-            && lhs.sizeInBytes == rhs.sizeInBytes
-            && lhs.collectionOrigin == rhs.collectionOrigin
-            && lhs.versionedIdentity == rhs.versionedIdentity
-            && lhs.trackPreferenceScope == rhs.trackPreferenceScope
-            && lhs.externalSubtitleSources == rhs.externalSubtitleSources
-            && lhs.externalSubtitleDiscovery == rhs.externalSubtitleDiscovery
-            && lhs.selection == rhs.selection
+        lhs.id == rhs.id && lhs.url == rhs.url && lhs.displayName == rhs.displayName && lhs.stableIdentifier == rhs.stableIdentifier
+            && lhs.sizeInBytes == rhs.sizeInBytes && lhs.collectionOrigin == rhs.collectionOrigin && lhs.versionedIdentity == rhs.versionedIdentity
+            && lhs.trackPreferenceScope == rhs.trackPreferenceScope && lhs.externalSubtitleSources == rhs.externalSubtitleSources
+            && lhs.externalSubtitleDiscovery == rhs.externalSubtitleDiscovery && lhs.selection == rhs.selection
     }
 }
 
@@ -90,12 +81,9 @@ public struct MediaCollectionEntry: Sendable, Equatable, Identifiable {
 
 public struct MediaCollectionSnapshot: Sendable, Equatable {
     public let entries: [MediaCollectionEntry]
-
-    public init(entries: [MediaCollectionEntry]) {
-        self.entries = entries
-    }
-
     public static let empty = MediaCollectionSnapshot(entries: [])
+
+    public init(entries: [MediaCollectionEntry]) { self.entries = entries }
 }
 
 public struct VideoCardViewingState: Equatable, Sendable {
@@ -109,10 +97,7 @@ public struct VideoCardViewingState: Equatable, Sendable {
         self.isCompleted = isCompleted
     }
 
-    public var progress: Double {
-        guard durationSeconds > 0 else { return 0 }
-        return min(max(positionSeconds / durationSeconds, 0), 1)
-    }
+    public var progress: Double { durationSeconds > 0 ? min(max(positionSeconds / durationSeconds, 0), 1) : 0 }
 }
 
 public typealias MediaViewingStateProvider = @Sendable (MediaIdentity) async -> VideoCardViewingState?

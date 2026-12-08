@@ -9,8 +9,6 @@ let package = Package(
     ],
     products: [
         .library(name: "MoonlightClient", targets: ["MoonlightClient"]),
-        .executable(name: "MoonlightControlProbe", targets: ["MoonlightControlProbe"]),
-        .executable(name: "MoonlightSessionProbe", targets: ["MoonlightSessionProbe"]),
     ],
     dependencies: [
         .package(path: "../PlaybackCore"),
@@ -91,16 +89,6 @@ let package = Package(
             name: "MoonlightClient",
             dependencies: ["MoonlightBridge"],
             path: "Sources/MoonlightClient"
-        ),
-        .executableTarget(
-            name: "MoonlightControlProbe",
-            dependencies: ["MoonlightBridge", "CMoonlightCore"],
-            path: "Sources/MoonlightControlProbe"
-        ),
-        .executableTarget(
-            name: "MoonlightSessionProbe",
-            dependencies: ["MoonlightBridge", "CMoonlightCore"],
-            path: "Sources/MoonlightSessionProbe"
         ),
     ]
 )

@@ -2,7 +2,6 @@ import Foundation
 import SwiftUI
 
 public enum DesignTokens {
-
     public enum Spacing {
         public static let xxs: CGFloat = 4
         public static let xs: CGFloat = 8
@@ -20,10 +19,7 @@ public enum DesignTokens {
         public static let element: CGFloat = 24
         public static let small: CGFloat = 12
         public static let full: CGFloat = .greatestFiniteMagnitude
-
-        public static func concentric(outer: CGFloat, padding: CGFloat) -> CGFloat {
-            max(outer - padding, 0)
-        }
+        public static func concentric(outer: CGFloat, padding: CGFloat) -> CGFloat { max(outer - padding, 0) }
     }
 
     public enum ShapeToken {
@@ -31,23 +27,15 @@ public enum DesignTokens {
         public static let card = RoundedRectangle(cornerRadius: Radius.card, style: .continuous)
         public static let element = RoundedRectangle(cornerRadius: Radius.element, style: .continuous)
         public static let small = RoundedRectangle(cornerRadius: Radius.small, style: .continuous)
-        public static let sourceSidebarRow = RoundedRectangle(
-            cornerRadius: SourceSidebar.rowCornerRadius, style: .continuous
-        )
+        public static let sourceSidebarRow = RoundedRectangle(cornerRadius: SourceSidebar.rowCornerRadius, style: .continuous)
         public static func playbackTrack(scale: CGFloat) -> RoundedRectangle {
-            RoundedRectangle(cornerSize: CGSize(width: ProgressBar.trackHeight * scale / 2,
-                                               height: ProgressBar.trackHeight / 2),
-                             style: .continuous)
+            RoundedRectangle(cornerSize: CGSize(width: ProgressBar.trackHeight * scale / 2, height: ProgressBar.trackHeight / 2), style: .continuous)
         }
         public static let menuRow = Capsule()
         public static let menuNumber = RoundedRectangle(cornerRadius: Radius.small, style: .continuous)
-        public static let menuNumberTarget = RoundedRectangle(
-            cornerRadius: Radius.small + Spacing.xs, style: .continuous
-        )
+        public static let menuNumberTarget = RoundedRectangle(cornerRadius: Radius.small + Spacing.xs, style: .continuous)
         public static func menu(containerRadii: RectangleCornerRadii? = nil) -> AnchoredMenuContainerShape {
-            let radius = containerRadii.map {
-                max($0.topLeading, $0.topTrailing, $0.bottomLeading, $0.bottomTrailing)
-            } ?? 0
+            let radius = containerRadii.map { max($0.topLeading, $0.topTrailing, $0.bottomLeading, $0.bottomTrailing) } ?? 0
             return AnchoredMenuContainerShape(radius: max(Menu.cornerRadius, radius))
         }
     }
@@ -66,8 +54,6 @@ public enum DesignTokens {
         public static let toggleTrackHeight: CGFloat = 30
         public static let toggleKnobSize: CGFloat = 26
         public static let toggleKnobInset: CGFloat = 2
-        public static let detentEmphasis: CGFloat = 3
-        public static let selectionIndicatorSize: CGFloat = 22
         public static let statusDotSize: CGFloat = 8
         public static let menuRowVisualHeight: CGFloat = regular
     }
@@ -77,21 +63,15 @@ public enum DesignTokens {
         public static let controlsTransition: Animation = .easeInOut(duration: 0.4)
         public static let panelSpring: Animation = .spring(duration: 0.7, bounce: 0.15)
         public static let environmentPlateMorphDuration: Double = 1.0
-        public static var environmentPlateMorph: Animation {
-            .spring(duration: environmentPlateMorphDuration, bounce: 0.08)
-        }
+        public static var environmentPlateMorph: Animation { .spring(duration: environmentPlateMorphDuration, bounce: 0.08) }
         public static let environmentContentFadeDuration: Double = 0.15
-        public static var environmentContentExit: Animation {
-            .easeOut(duration: environmentContentFadeDuration)
-        }
+        public static var environmentContentExit: Animation { .easeOut(duration: environmentContentFadeDuration) }
         public static var environmentContentEntrance: Animation {
             .easeIn(duration: environmentContentFadeDuration)
                 .delay(environmentPlateMorphDuration - environmentContentFadeDuration)
         }
         public static let environmentControlsFadeDuration: Double = 0.45
-        public static var environmentControlsExit: Animation {
-            .easeOut(duration: environmentControlsFadeDuration)
-        }
+        public static var environmentControlsExit: Animation { .easeOut(duration: environmentControlsFadeDuration) }
         public static var environmentControlsEntrance: Animation {
             .easeIn(duration: environmentControlsFadeDuration)
                 .delay(environmentPlateMorphDuration - environmentControlsFadeDuration)
@@ -110,30 +90,20 @@ public enum DesignTokens {
         public static let levelExitDuration: Double = 0.12
         public static let levelEnterDuration: Double = 0.25
         public static let levelPlaceholderThreshold: Double = 0.4
-        public static var levelEnter: Animation {
-            .easeOut(duration: levelEnterDuration)
-        }
-        public static var levelExit: Animation {
-            .easeIn(duration: levelExitDuration)
-        }
+        public static var levelEnter: Animation { .easeOut(duration: levelEnterDuration) }
+        public static var levelExit: Animation { .easeIn(duration: levelExitDuration) }
         public static let informationReveal: Animation = .easeOut(duration: 0.2)
         public static let skeleton: Animation = .easeInOut(duration: 1.0).repeatForever(autoreverses: true)
-
         public static let symbolRotateSpeed: Double = 2.0
-        public static var symbolRotateSpin: Animation {
-            .spring(response: 1.0 / symbolRotateSpeed, dampingFraction: 0.86)
-        }
+        public static var symbolRotateSpin: Animation { .spring(response: 1.0 / symbolRotateSpeed, dampingFraction: 0.86) }
     }
 
     public struct ScrimKeyframe: Sendable {
-        public let location: Double
-        public let opacity: Double
+        public let location, opacity: Double
         public let curve: UnitCurve
 
         public init(location: Double, opacity: Double, curve: UnitCurve) {
-            self.location = location
-            self.opacity = opacity
-            self.curve = curve
+            self.location = location; self.opacity = opacity; self.curve = curve
         }
 
         public static func stops(_ keyframes: [ScrimKeyframe], sampleCount: Int) -> [Gradient.Stop] {
@@ -168,7 +138,6 @@ public enum DesignTokens {
     public enum LoadingSpinner {
         public static let glowOpacity: Double = 0.15
         public static let foregroundOpacity: Double = 0.9
-        public static let cycleDuration: Duration = .milliseconds(5400)
         public static let cycleDurationMilliseconds: Double = 5400
         public static let expandCollapseDurationMilliseconds: Double = 667
         public static let constantRotationDegrees: Double = 1520
@@ -182,7 +151,6 @@ public enum DesignTokens {
     public enum Theme {
         public static let accent: Color = Color(red: 0.957, green: 0.878, blue: 0.910)
         public static let surfaceContainerHighest: Color = .white.opacity(0.12)
-        public static let onSurfaceVariant: Color = .white.opacity(0.68)
         public static let tertiary: Color = accent
     }
 
@@ -194,87 +162,38 @@ public enum DesignTokens {
     }
 
     public struct PressFeedbackSpec: @unchecked Sendable {
-        public let pressedScale: CGFloat
-        public let maximumVisualInset: CGFloat
-        public let pressAnimation: Animation
-        public let releaseAnimation: Animation
+        public let pressedScale, maximumVisualInset: CGFloat
+        public let pressAnimation, releaseAnimation: Animation
         public let holdDuration: Duration
-        public let pressAnimationLabel: String
-        public let releaseAnimationLabel: String
-        public let holdDurationLabel: String
 
-        public init(
-            pressedScale: CGFloat,
-            maximumVisualInset: CGFloat,
-            pressAnimation: Animation,
-            releaseAnimation: Animation,
-            holdDuration: Duration,
-            pressAnimationLabel: String,
-            releaseAnimationLabel: String,
-            holdDurationLabel: String
-        ) {
-            self.pressedScale = pressedScale
-            self.maximumVisualInset = maximumVisualInset
-            self.pressAnimation = pressAnimation
-            self.releaseAnimation = releaseAnimation
-            self.holdDuration = holdDuration
-            self.pressAnimationLabel = pressAnimationLabel
-            self.releaseAnimationLabel = releaseAnimationLabel
-            self.holdDurationLabel = holdDurationLabel
+        public init(pressedScale: CGFloat, maximumVisualInset: CGFloat, pressAnimation: Animation, releaseAnimation: Animation, holdDuration: Duration) {
+            self.pressedScale = pressedScale; self.maximumVisualInset = maximumVisualInset
+            self.pressAnimation = pressAnimation; self.releaseAnimation = releaseAnimation; self.holdDuration = holdDuration
         }
 
         public func effectivePressedScale(for size: CGSize) -> CGFloat {
             let shortestSide = min(size.width, size.height)
             guard shortestSide > 0 else { return pressedScale }
-
-            let insetLimitedScale = 1 - (maximumVisualInset * 2 / shortestSide)
-            return max(pressedScale, insetLimitedScale)
+            return max(pressedScale, 1 - (maximumVisualInset * 2 / shortestSide))
         }
     }
 
     public enum PressFeedback {
         public static let card = PressFeedbackSpec(
-            pressedScale: 0.97,
-            maximumVisualInset: 4,
-            pressAnimation: .easeOut(duration: 0.08),
-            releaseAnimation: .spring(response: 0.3, dampingFraction: 0.6),
-            holdDuration: .milliseconds(150),
-            pressAnimationLabel: "easeOut 0.08s",
-            releaseAnimationLabel: "spring r0.3 d0.6",
-            holdDurationLabel: "150ms"
+            pressedScale: 0.97, maximumVisualInset: 4, pressAnimation: .easeOut(duration: 0.08),
+            releaseAnimation: .spring(response: 0.3, dampingFraction: 0.6), holdDuration: .milliseconds(150)
         )
-
         public static let row = PressFeedbackSpec(
-            pressedScale: 0.985,
-            maximumVisualInset: 2,
-            pressAnimation: .easeOut(duration: 0.06),
-            releaseAnimation: .spring(response: 0.24, dampingFraction: 0.72),
-            holdDuration: .milliseconds(110),
-            pressAnimationLabel: "easeOut 0.06s",
-            releaseAnimationLabel: "spring r0.24 d0.72",
-            holdDurationLabel: "110ms"
+            pressedScale: 0.985, maximumVisualInset: 2, pressAnimation: .easeOut(duration: 0.06),
+            releaseAnimation: .spring(response: 0.24, dampingFraction: 0.72), holdDuration: .milliseconds(110)
         )
-
         public static let control = PressFeedbackSpec(
-            pressedScale: 0.96,
-            maximumVisualInset: 3,
-            pressAnimation: .easeOut(duration: 0.08),
-            releaseAnimation: .spring(response: 0.28, dampingFraction: 0.65),
-            holdDuration: .milliseconds(140),
-            pressAnimationLabel: "easeOut 0.08s",
-            releaseAnimationLabel: "spring r0.28 d0.65",
-            holdDurationLabel: "140ms"
+            pressedScale: 0.96, maximumVisualInset: 3, pressAnimation: .easeOut(duration: 0.08),
+            releaseAnimation: .spring(response: 0.28, dampingFraction: 0.65), holdDuration: .milliseconds(140)
         )
-
         public static let icon = PressFeedbackSpec(
-            pressedScale: 0.90,
-            maximumVisualInset: 3.5,
-            pressAnimation: .easeOut(duration: 0.08),
-            releaseAnimation: .spring(response: 0.26, dampingFraction: 0.48),
-            holdDuration: .milliseconds(150),
-            pressAnimationLabel: "easeOut 0.08s",
-            releaseAnimationLabel: "spring r0.26 d0.48",
-            holdDurationLabel: "150ms"
+            pressedScale: 0.90, maximumVisualInset: 3.5, pressAnimation: .easeOut(duration: 0.08),
+            releaseAnimation: .spring(response: 0.26, dampingFraction: 0.48), holdDuration: .milliseconds(150)
         )
     }
 
@@ -289,7 +208,6 @@ public enum DesignTokens {
         public static let elevated: Color = .primary.opacity(0.04)
         public static let overlay: Color = .primary.opacity(0.06)
         public static let selected: Color = .primary.opacity(0.08)
-        public static let border: Color = .primary.opacity(0.05)
         public static let divider: Color = .primary.opacity(0.14)
         public static let supportingText: Color = .primary.opacity(0.72)
         public static let textScrimCoverageFraction: CGFloat = 0.8
@@ -305,10 +223,7 @@ public enum DesignTokens {
             ]
         }
         public static func textScrimStops(leadFraction: Double) -> [Gradient.Stop] {
-            ScrimKeyframe.stops(
-                textScrimKeyframes(leadFraction: leadFraction),
-                sampleCount: textScrimSampleCount
-            )
+            ScrimKeyframe.stops(textScrimKeyframes(leadFraction: leadFraction), sampleCount: textScrimSampleCount)
         }
         public static let accessoryText: Color = .primary.opacity(0.88)
         public static let selectionHeaderText: Color = .primary
@@ -325,14 +240,10 @@ public enum DesignTokens {
 
     public enum Layout {
         public static let settingsValueColumnWidth: CGFloat = 160
-        public static let settingsSelectionPreviewHeight: CGFloat = 86
         public static let playerControlsContentWidth: CGFloat = 680
         public static let expandedPlayerControlsContentWidth: CGFloat = 880
         public static let playbackMediaInfoHeight: CGFloat = 72
-        public static let ornamentGap: CGFloat = 20
-        public static let windowEdgeFadeHeight: CGFloat = 64
-        public static let expandedMediaInformationMinimumHeight: CGFloat =
-            playbackMediaInfoHeight + Spacing.sm + Interactive.large + Spacing.xxl
+        public static let expandedMediaInformationMinimumHeight: CGFloat = playbackMediaInfoHeight + Spacing.sm + Interactive.large + Spacing.xxl
         public static let expandedMediaInformationMaximumHeight: CGFloat = 420
         public static let videoFormatEditorWidth: CGFloat = 520
         public static let environmentMenuWidth: CGFloat = 360
@@ -357,28 +268,16 @@ public enum DesignTokens {
     }
 
     public enum SymbolSize {
-        public static let compact: Font = .system(
-            size: ButtonIcon.compactArtwork,
-            weight: .semibold
-        )
-        public static let control: Font = .system(
-            size: ButtonIcon.standardArtwork,
-            weight: .semibold
-        )
-        public static let label: Font = .system(
-            size: ButtonIcon.labelArtwork,
-            weight: .semibold
-        )
+        public static let compact: Font = .system(size: ButtonIcon.compactArtwork, weight: .semibold)
+        public static let control: Font = .system(size: ButtonIcon.standardArtwork, weight: .semibold)
+        public static let label: Font = .system(size: ButtonIcon.labelArtwork, weight: .semibold)
         public static let selectionHeaderIcon: Font = .system(size: 22, weight: .regular)
         public static let menuDisclosure: Font = .system(size: ButtonIcon.labelArtwork, weight: .regular)
-        public static let selectionIndicator: Font = .system(size: 11, weight: .bold)
         public static let card: Font = .system(size: 36)
-        public static let action: Font = .system(
-            size: ButtonIcon.primaryArtwork,
-            weight: .medium
-        )
+        public static let action: Font = .system(size: ButtonIcon.primaryArtwork, weight: .medium)
         public static let feature: Font = .system(size: 44)
         public static let hero: Font = .system(size: 48)
+        public static let display: Font = .system(size: 54)
         public static let giant: Font = .system(size: 60)
     }
 
@@ -416,28 +315,17 @@ public enum DesignTokens {
         public static let scrimTintOpacity: Double = 0.42
 
         public struct Metrics {
-            public let width: CGFloat
-            public let height: CGFloat
-            public let informationHeight: CGFloat
-            public let chromePadding: CGFloat
-            public let informationPaddingH: CGFloat
-            public let informationPaddingBottom: CGFloat
-            public let topScrimHeight: CGFloat
-            public let atmosphericBlurRadius: CGFloat
-            public let scrimBlurRadius: CGFloat
+            public let width, height, informationHeight, chromePadding: CGFloat
+            public let informationPaddingH, informationPaddingBottom, topScrimHeight: CGFloat
+            public let atmosphericBlurRadius, scrimBlurRadius: CGFloat
         }
 
         public static func metrics(scale: CGFloat) -> Metrics {
             Metrics(
-                width: width * scale,
-                height: height * scale,
-                informationHeight: informationHeight * scale,
-                chromePadding: chromePadding * scale,
-                informationPaddingH: informationPaddingH * scale,
-                informationPaddingBottom: informationPaddingBottom * scale,
-                topScrimHeight: topScrimHeight * scale,
-                atmosphericBlurRadius: atmosphericBlurRadius * scale,
-                scrimBlurRadius: scrimBlurRadius * scale
+                width: width * scale, height: height * scale, informationHeight: informationHeight * scale,
+                chromePadding: chromePadding * scale, informationPaddingH: informationPaddingH * scale,
+                informationPaddingBottom: informationPaddingBottom * scale, topScrimHeight: topScrimHeight * scale,
+                atmosphericBlurRadius: atmosphericBlurRadius * scale, scrimBlurRadius: scrimBlurRadius * scale
             )
         }
     }
@@ -448,10 +336,7 @@ public enum DesignTokens {
         public static let controlsPadding: CGFloat = 8
         public static let controlsSpacing: CGFloat = 8
         public static let buttonSize: CGFloat = 60
-        public static let compactSize = CGSize(
-            width: buttonSize * 3 + controlsSpacing * 2 + controlsPadding * 2,
-            height: buttonSize + controlsPadding * 2
-        )
+        public static let compactSize = CGSize(width: buttonSize * 3 + controlsSpacing * 2 + controlsPadding * 2, height: buttonSize + controlsPadding * 2)
         public static let disabledOpacity: Double = 0.32
         public static let hoverDismissDelay: Double = 0.2
         public static let minimizeCapsuleWidth: CGFloat = 76
@@ -511,29 +396,16 @@ public enum DesignTokens {
         public static let zIndexDistanceStep: Double = 10
 
         public struct Metrics {
-            public let stageWidth: CGFloat
-            public let stageHeight: CGFloat
-            public let dragDistance: CGFloat
-            public let centerCardGap: CGFloat
-            public let outerCardGap: CGFloat
-            public let centerDepthOffset: CGFloat
-            public let sideDepthOffset: CGFloat
-            public let edgeSlideOutDistance: CGFloat
-            public let edgeDepthRetreat: CGFloat
-            public let windowFrontClearance: CGFloat
+            public let stageWidth, stageHeight, dragDistance, centerCardGap, outerCardGap: CGFloat
+            public let centerDepthOffset, sideDepthOffset, edgeSlideOutDistance, edgeDepthRetreat, windowFrontClearance: CGFloat
         }
 
         public static func metrics(scale: CGFloat) -> Metrics {
             Metrics(
-                stageWidth: stageWidth * scale,
-                stageHeight: stageHeight * scale,
-                dragDistance: dragDistance * scale,
-                centerCardGap: centerCardGap * scale,
-                outerCardGap: outerCardGap * scale,
-                centerDepthOffset: centerDepthOffset * scale,
-                sideDepthOffset: sideDepthOffset * scale,
-                edgeSlideOutDistance: edgeSlideOutDistance * scale,
-                edgeDepthRetreat: edgeDepthRetreat * scale,
+                stageWidth: stageWidth * scale, stageHeight: stageHeight * scale, dragDistance: dragDistance * scale,
+                centerCardGap: centerCardGap * scale, outerCardGap: outerCardGap * scale,
+                centerDepthOffset: centerDepthOffset * scale, sideDepthOffset: sideDepthOffset * scale,
+                edgeSlideOutDistance: edgeSlideOutDistance * scale, edgeDepthRetreat: edgeDepthRetreat * scale,
                 windowFrontClearance: windowFrontClearance
             )
         }
@@ -592,10 +464,7 @@ public enum DesignTokens {
         public static let rowHeight: CGFloat = Interactive.rowHeight
         public static let rowSpacing: CGFloat = .zero
         public static let rowPaddingH: CGFloat = Spacing.xs
-        public static let rowCornerRadius = Radius.concentric(
-            outer: Radius.panel,
-            padding: listPaddingH
-        )
+        public static let rowCornerRadius = Radius.concentric(outer: Radius.panel, padding: listPaddingH)
         public static let sectionTitleFont: Font = Typography.headline.weight(.bold)
         public static let selectionIndicator: Color = .white.opacity(0.34)
         public static let swipeActionWidth: CGFloat = 56
@@ -609,6 +478,7 @@ public enum DesignTokens {
         public static let reorderSwitchThreshold: CGFloat = 0.5
         public static let reorderReturnThreshold: CGFloat = 0.65
         public static let reorderLiftScale: CGFloat = 1.02
+        public static let storageMeterFillFraction: CGFloat = 0.3
         public static let shape = ShapeToken.panel
     }
 
@@ -638,9 +508,6 @@ public enum DesignTokens {
         public static let buttonSpacing: CGFloat = Spacing.xl
         public static let paddingH: CGFloat = Spacing.xxl
         public static let paddingV: CGFloat = Spacing.sm
-        public static let outerWidth: CGFloat = contentWidth + paddingH * 2
-        public static let primaryFill: Color = .white.opacity(0.72)
-        public static let primarySymbol: Color = .black.opacity(0.78)
     }
 
     public enum ProgressBar {
@@ -652,11 +519,9 @@ public enum DesignTokens {
         public static let tapDragThreshold: CGFloat = 6
         public static let watchedEdgeHeight: CGFloat = 3
         public static let hitHeight: CGFloat = Interactive.regular
-        public static let previewWidth: CGFloat = ControlBar.contentWidth
         public static let timeBubbleOffset: CGFloat = Spacing.xl
         public static let timeBubblePaddingH: CGFloat = Spacing.xs
         public static let timeBubblePaddingV: CGFloat = Spacing.xxs
-        public static let timeBubbleRadius: CGFloat = Radius.small
         public static let thumbStroke: Color = .black.opacity(0.18)
         public static let thumbStrokeWidth: CGFloat = Stroke.regular
         public static let playedColor: Color = .white.opacity(0.72)
@@ -665,8 +530,6 @@ public enum DesignTokens {
 
     public enum PrecisionTimeline {
         public static let expandedWidth: CGFloat = 1152
-        public static let expansionGap: CGFloat = Spacing.lg
-        public static let dismissMargin: CGFloat = Spacing.xxxl
         public static let headerHeight: CGFloat = 64
         public static let rulerHeight: CGFloat = 44
         public static let filmStripHeight: CGFloat = 72
@@ -676,10 +539,6 @@ public enum DesignTokens {
         public static let filmImageInset: CGFloat = Spacing.sm
         public static let zoomRailHeight: CGFloat = 22.5
         public static let zoomRailThumbSize: CGFloat = 19.5
-        public static let zoomButtonSize: CGFloat = Interactive.compact
-        public static let frameButtonSize: CGFloat = Interactive.regular
-        public static let frameButtonHitSize: CGFloat = Interactive.large
-        public static let frameButtonCenterGap: CGFloat = Spacing.xxl
         public static let playheadWidth: CGFloat = 2
         public static let majorTickHeight: CGFloat = Spacing.lg
         public static let minorTickHeight: CGFloat = Spacing.xs
@@ -691,10 +550,8 @@ public enum DesignTokens {
         public static let minPixelsPerSecond: CGFloat = 0.04
         public static let maxPixelsPerSecond: CGFloat = 288
         public static let initialPixelsPerSecond: CGFloat = 2.4
-        public static let zoomStepRatio: CGFloat = 1.28
         public static let previewDuration: Double = 8_894
         public static let previewFrameRate: Double = 24
-        public static let collapsedScale: CGFloat = 0.72
         public static let timecodeColor: Color = .white.opacity(0.92)
         public static let secondaryTextColor: Color = .white.opacity(0.46)
         public static let minorTickColor: Color = .white.opacity(0.22)
@@ -708,15 +565,10 @@ public enum DesignTokens {
         public static let filmStripBand: Color = .black.opacity(0.472)
         public static let sprocketFill: Color = .black.opacity(0.648)
         public static let filmStripSeparator: Color = .black.opacity(0.348)
-        public static let zoomRailFill: Color = .white.opacity(0.12)
-        public static let zoomRailActiveFill: Color = Theme.accent.opacity(0.72)
         public static let thumbnailPalette: [Color] = [
-            Color(red: 0.104, green: 0.244, blue: 0.324),
-            Color(red: 0.228, green: 0.176, blue: 0.324),
-            Color(red: 0.316, green: 0.208, blue: 0.128),
-            Color(red: 0.148, green: 0.288, blue: 0.204),
-            Color(red: 0.340, green: 0.274, blue: 0.128),
-            Color(red: 0.192, green: 0.158, blue: 0.348)
+            Color(red: 0.104, green: 0.244, blue: 0.324), Color(red: 0.228, green: 0.176, blue: 0.324),
+            Color(red: 0.316, green: 0.208, blue: 0.128), Color(red: 0.148, green: 0.288, blue: 0.204),
+            Color(red: 0.340, green: 0.274, blue: 0.128), Color(red: 0.192, green: 0.158, blue: 0.348)
         ]
     }
 }

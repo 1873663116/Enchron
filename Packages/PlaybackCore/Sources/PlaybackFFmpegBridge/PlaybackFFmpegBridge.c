@@ -158,11 +158,7 @@ static int read_stream_information(
     PBFFmpegSourceReadContext *sourceReadContext,
     PBStreamInformationRead *readOut
 );
-static int open_media_source(
-    AVFormatContext **context,
-    const char *path,
-    PBFFmpegSourceReadContext *sourceReadContext
-);
+static int open_media_source(AVFormatContext **context, const char *path, PBFFmpegSourceReadContext *sourceReadContext);
 
 typedef struct {
     PBFFmpegMediaStreamInfo info;
@@ -299,11 +295,7 @@ static void publish_source_bytes(PBFFmpegSourceReadContext *context) {
         : (uint64_t)bytesRead;
     context->accountedBytesRead = bytesRead;
     if (delta > 0) {
-        atomic_fetch_add_explicit(
-            &context->monitor->totalBytesRead,
-            delta,
-            memory_order_relaxed
-        );
+        atomic_fetch_add_explicit(&context->monitor->totalBytesRead, delta, memory_order_relaxed);
     }
 }
 
@@ -322,10 +314,7 @@ static bool cancellation_requested(const atomic_bool *cancelled) {
     return cancelled && atomic_load_explicit(cancelled, memory_order_relaxed);
 }
 
-static AVFormatContext *allocate_format_context(
-    atomic_bool *cancelled,
-    PBFFmpegSourceReadContext *sourceReadContext
-) {
+static AVFormatContext *allocate_format_context(atomic_bool *cancelled, PBFFmpegSourceReadContext *sourceReadContext) {
     AVFormatContext *context = avformat_alloc_context();
     if (context && sourceReadContext) {
         sourceReadContext->cancelled = cancelled;
@@ -345,10 +334,7 @@ static void finish_source_read_context(PBFFmpegSourceReadContext *context) {
     context->accountedBytesRead = 0;
 }
 
-static void close_media_source(
-    AVFormatContext **formatContext,
-    PBFFmpegSourceReadContext *sourceReadContext
-) {
+static void close_media_source(AVFormatContext **formatContext, PBFFmpegSourceReadContext *sourceReadContext) {
     finish_source_read_context(sourceReadContext);
     avformat_close_input(formatContext);
     if (sourceReadContext && sourceReadContext->discIO) {
@@ -387,15 +373,9 @@ PBFFmpegSourceReadMonitor *PBFFmpegSourceReadMonitorCreate(void) {
     return monitor;
 }
 
-static void source_read_monitor_note_read_begin(
-    PBFFmpegSourceReadMonitor *monitor
-) {
+static void source_read_monitor_note_read_begin(PBFFmpegSourceReadMonitor *monitor) {
     if (!monitor) return;
-    int previous = atomic_fetch_add_explicit(
-        &monitor->pendingReadCount,
-        1,
-        memory_order_relaxed
-    );
+    int previous = atomic_fetch_add_explicit(&monitor->pendingReadCount, 1, memory_order_relaxed);
     if (previous == 0) {
         struct timespec now;
         clock_gettime(CLOCK_MONOTONIC, &now);
@@ -407,28 +387,18 @@ static void source_read_monitor_note_read_begin(
     }
 }
 
-static void source_read_monitor_note_read_end(
-    PBFFmpegSourceReadMonitor *monitor
-) {
+static void source_read_monitor_note_read_end(PBFFmpegSourceReadMonitor *monitor) {
     if (!monitor) return;
     if (atomic_fetch_sub_explicit(
             &monitor->pendingReadCount,
             1,
             memory_order_relaxed
         ) <= 1) {
-        atomic_store_explicit(
-            &monitor->pendingReadBeganUptimeMillis,
-            0,
-            memory_order_relaxed
-        );
+        atomic_store_explicit(&monitor->pendingReadBeganUptimeMillis, 0, memory_order_relaxed);
     }
 }
 
-static int monitored_av_read_frame(
-    PBFFmpegSourceReadMonitor *monitor,
-    AVFormatContext *context,
-    AVPacket *packet
-) {
+static int monitored_av_read_frame(PBFFmpegSourceReadMonitor *monitor, AVFormatContext *context, AVPacket *packet) {
     while (true) {
         source_read_monitor_note_read_begin(monitor);
         int result = av_read_frame(context, packet);
@@ -544,30 +514,21 @@ void PBFFmpegSourceReadMonitorDestroy(PBFFmpegSourceReadMonitor *monitor) {
     free(monitor);
 }
 
-uint64_t PBFFmpegSourceReadMonitorGetTotalBytesRead(
-    const PBFFmpegSourceReadMonitor *monitor
-) {
+uint64_t PBFFmpegSourceReadMonitorGetTotalBytesRead(const PBFFmpegSourceReadMonitor *monitor) {
     return monitor
         ? atomic_load_explicit(&monitor->totalBytesRead, memory_order_relaxed)
         : 0;
 }
 
-int PBFFmpegSourceReadMonitorGetPendingReadCount(
-    const PBFFmpegSourceReadMonitor *monitor
-) {
+int PBFFmpegSourceReadMonitorGetPendingReadCount(const PBFFmpegSourceReadMonitor *monitor) {
     return monitor
         ? atomic_load_explicit(&monitor->pendingReadCount, memory_order_relaxed)
         : 0;
 }
 
-uint64_t PBFFmpegSourceReadMonitorGetPendingReadUptimeMilliseconds(
-    const PBFFmpegSourceReadMonitor *monitor
-) {
+uint64_t PBFFmpegSourceReadMonitorGetPendingReadUptimeMilliseconds(const PBFFmpegSourceReadMonitor *monitor) {
     if (!monitor) return 0;
-    uint64_t began = atomic_load_explicit(
-        &monitor->pendingReadBeganUptimeMillis,
-        memory_order_relaxed
-    );
+    uint64_t began = atomic_load_explicit(&monitor->pendingReadBeganUptimeMillis, memory_order_relaxed);
     if (began == 0) return 0;
     struct timespec now;
     clock_gettime(CLOCK_MONOTONIC, &now);
@@ -596,10 +557,7 @@ static PBFFmpegPacketNode *take_packet_node(PBFFmpegDemuxSource *source) {
     return node;
 }
 
-static void return_packet_node(
-    PBFFmpegDemuxSource *source,
-    PBFFmpegPacketNode *node
-) {
+static void return_packet_node(PBFFmpegDemuxSource *source, PBFFmpegPacketNode *node) {
     if (!source || !node) return;
     av_packet_unref(&node->packet);
     node->byteCount = 0;
@@ -607,21 +565,14 @@ static void return_packet_node(
     source->freePacketNodes = node;
 }
 
-static int64_t *packet_queue_byte_pool(
-    PBFFmpegDemuxSource *source,
-    const PBFFmpegPacketQueue *queue
-) {
+static int64_t *packet_queue_byte_pool(PBFFmpegDemuxSource *source, const PBFFmpegPacketQueue *queue) {
     if (queue->subscribers == 0) return &source->retainedByteCount;
     return queue->isAuxiliary
         ? &source->auxiliaryBufferedByteCount
         : &source->forwardBufferedByteCount;
 }
 
-static void release_packet_queue_bytes(
-    PBFFmpegDemuxSource *source,
-    PBFFmpegPacketQueue *queue,
-    int64_t byteCount
-) {
+static void release_packet_queue_bytes(PBFFmpegDemuxSource *source, PBFFmpegPacketQueue *queue, int64_t byteCount) {
     int64_t *pool = packet_queue_byte_pool(source, queue);
     *pool -= byteCount;
     if (*pool < 0) *pool = 0;
@@ -659,10 +610,7 @@ static void trim_packet_queue_before_timestamp(
     update_packet_queue_buffered_duration(queue);
 }
 
-static void clear_packet_queue(
-    PBFFmpegDemuxSource *source,
-    PBFFmpegPacketQueue *queue
-) {
+static void clear_packet_queue(PBFFmpegDemuxSource *source, PBFFmpegPacketQueue *queue) {
     if (!queue) return;
     PBFFmpegPacketNode *node = queue->head;
     while (node) {
@@ -691,10 +639,7 @@ static void update_packet_queue_buffered_duration(PBFFmpegPacketQueue *queue) {
             queue->head->timestampMicroseconds +
             queue->tail->durationMicroseconds;
     }
-    queue->bufferedDurationMicroseconds = FFMAX(
-        queue->summedDurationMicroseconds,
-        timestampSpan
-    );
+    queue->bufferedDurationMicroseconds = FFMAX(queue->summedDurationMicroseconds, timestampSpan);
 }
 
 static const int64_t PB_DEMUX_AUXILIARY_BYTE_LIMIT = 16LL * 1024 * 1024;
@@ -702,10 +647,7 @@ static const int64_t PB_DEMUX_AUXILIARY_BYTE_LIMIT = 16LL * 1024 * 1024;
 static const int64_t PB_DEMUX_HISTORY_BYTE_LIMIT = 24LL * 1024 * 1024;
 static const int64_t PB_DEMUX_HISTORY_WINDOW_MICROSECONDS = 300LL * AV_TIME_BASE;
 
-static void clear_stream_history_locked(
-    PBFFmpegDemuxSource *source,
-    unsigned int streamIndex
-) {
+static void clear_stream_history_locked(PBFFmpegDemuxSource *source, unsigned int streamIndex) {
     if (!source->historyHeads) return;
     PBFFmpegPacketNode *node = source->historyHeads[streamIndex];
     while (node) {
@@ -840,10 +782,7 @@ static bool demux_source_needs_more_data(const PBFFmpegDemuxSource *source) {
 static const int64_t PB_DEMUX_RETAINED_WINDOW_MICROSECONDS =
     300LL * AV_TIME_BASE;
 
-static void trim_retained_packet_queue(
-    PBFFmpegDemuxSource *source,
-    PBFFmpegPacketQueue *queue
-) {
+static void trim_retained_packet_queue(PBFFmpegDemuxSource *source, PBFFmpegPacketQueue *queue) {
     if (!queue || queue->subscribers > 0) return;
     while (queue->head && queue->head != queue->tail) {
         bool agedOut = queue->head->timestampMicroseconds != AV_NOPTS_VALUE &&
@@ -865,10 +804,7 @@ static void trim_retained_packet_queue(
     update_packet_queue_buffered_duration(queue);
 }
 
-static void trim_auxiliary_packet_queue(
-    PBFFmpegDemuxSource *source,
-    PBFFmpegPacketQueue *queue
-) {
+static void trim_auxiliary_packet_queue(PBFFmpegDemuxSource *source, PBFFmpegPacketQueue *queue) {
     if (!queue || queue->subscribers == 0 || !queue->isAuxiliary) return;
     while (queue->head && queue->head != queue->tail &&
            source->auxiliaryBufferedByteCount > PB_DEMUX_AUXILIARY_BYTE_LIMIT) {
@@ -885,27 +821,17 @@ static void trim_auxiliary_packet_queue(
     update_packet_queue_buffered_duration(queue);
 }
 
-static int64_t packet_timestamp_microseconds(
-    const PBFFmpegDemuxSource *source,
-    const AVPacket *packet
-) {
+static int64_t packet_timestamp_microseconds(const PBFFmpegDemuxSource *source, const AVPacket *packet) {
     if (!source || !source->formatContext || !packet || packet->stream_index < 0 ||
         (unsigned int)packet->stream_index >= source->formatContext->nb_streams) {
         return AV_NOPTS_VALUE;
     }
     int64_t timestamp = packet->dts != AV_NOPTS_VALUE ? packet->dts : packet->pts;
     if (timestamp == AV_NOPTS_VALUE) return AV_NOPTS_VALUE;
-    return av_rescale_q(
-        timestamp,
-        source->formatContext->streams[packet->stream_index]->time_base,
-        AV_TIME_BASE_Q
-    );
+    return av_rescale_q(timestamp, source->formatContext->streams[packet->stream_index]->time_base, AV_TIME_BASE_Q);
 }
 
-static int64_t packet_duration_microseconds(
-    const PBFFmpegDemuxSource *source,
-    const AVPacket *packet
-) {
+static int64_t packet_duration_microseconds(const PBFFmpegDemuxSource *source, const AVPacket *packet) {
     if (!source || !source->formatContext || !packet || packet->duration <= 0 ||
         packet->stream_index < 0 ||
         (unsigned int)packet->stream_index >= source->formatContext->nb_streams) return 0;
@@ -924,10 +850,7 @@ static bool demux_source_reached_known_end(const PBFFmpegDemuxSource *source) {
     return byteContext->pos >= source->knownByteLength;
 }
 
-static bool wait_for_reconnect_backoff(
-    PBFFmpegDemuxSource *source,
-    long milliseconds
-) {
+static bool wait_for_reconnect_backoff(PBFFmpegDemuxSource *source, long milliseconds) {
     struct timespec deadline;
     clock_gettime(CLOCK_REALTIME, &deadline);
     deadline.tv_sec += milliseconds / 1000;
@@ -946,9 +869,7 @@ static bool wait_for_reconnect_backoff(
     return continues;
 }
 
-static int64_t demux_source_resume_timestamp(
-    const PBFFmpegDemuxSource *source
-) {
+static int64_t demux_source_resume_timestamp(const PBFFmpegDemuxSource *source) {
     int64_t resume = AV_NOPTS_VALUE;
     for (unsigned int index = 0; index < source->queueCount; index++) {
         int64_t timestamp = source->lastQueuedTimestamps[index];
@@ -981,22 +902,11 @@ static int reopen_demux_source(PBFFmpegDemuxSource *source) {
             : &source->readContexts[0];
     memset(replacementReadContext, 0, sizeof(*replacementReadContext));
     replacementReadContext->monitor = source->sourceReadContext->monitor;
-    AVFormatContext *replacement = allocate_format_context(
-        &source->interrupted,
-        replacementReadContext
-    );
+    AVFormatContext *replacement = allocate_format_context(&source->interrupted, replacementReadContext);
     if (!replacement) return AVERROR(ENOMEM);
-    int result = open_media_source(
-        &replacement,
-        source->path,
-        replacementReadContext
-    );
+    int result = open_media_source(&replacement, source->path, replacementReadContext);
     if (result >= 0) {
-        result = read_stream_information(
-            replacement,
-            replacementReadContext,
-            NULL
-        );
+        result = read_stream_information(replacement, replacementReadContext, NULL);
     }
     if (result >= 0 && replacement->nb_streams != source->queueCount) {
         result = AVERROR_INVALIDDATA;
@@ -1010,14 +920,7 @@ static int reopen_demux_source(PBFFmpegDemuxSource *source) {
     }
     if (result >= 0 && resumeTimestamp != AV_NOPTS_VALUE) {
         int64_t seekTarget = resumeTimestamp;
-        result = avformat_seek_file(
-            replacement,
-            -1,
-            INT64_MIN,
-            seekTarget,
-            INT64_MAX,
-            AVSEEK_FLAG_BACKWARD
-        );
+        result = avformat_seek_file(replacement, -1, INT64_MIN, seekTarget, INT64_MAX, AVSEEK_FLAG_BACKWARD);
         publish_source_bytes(replacementReadContext);
     }
     if (result < 0) {
@@ -1066,11 +969,7 @@ static void *demux_source_read_loop(void *opaque) {
         PBFFmpegSourceReadMonitor *readMonitor = source->sourceReadContext
             ? source->sourceReadContext->monitor
             : NULL;
-        int result = monitored_av_read_frame(
-            readMonitor,
-            source->formatContext,
-            packet
-        );
+        int result = monitored_av_read_frame(readMonitor, source->formatContext, packet);
         publish_source_bytes(source->sourceReadContext);
 
         pthread_mutex_lock(&source->lock);
@@ -1247,11 +1146,7 @@ static bool subscribe_to_demux_stream(
         if (source->retainedByteCount < 0) source->retainedByteCount = 0;
         queue->subscribers = 1;
         *packet_queue_byte_pool(source, queue) += queue->bufferedByteCount;
-        trim_packet_queue_before_timestamp(
-            source,
-            queue,
-            minimumTimestampMicroseconds
-        );
+        trim_packet_queue_before_timestamp(source, queue, minimumTimestampMicroseconds);
     }
     pthread_mutex_unlock(&source->lock);
     return subscribed;
@@ -1266,10 +1161,7 @@ static bool begin_demux_source_prefetch(PBFFmpegDemuxSource *source) {
     return started;
 }
 
-static void release_stream_locked(
-    PBFFmpegDemuxSource *source,
-    PBFFmpegPacketQueue *queue
-) {
+static void release_stream_locked(PBFFmpegDemuxSource *source, PBFFmpegPacketQueue *queue) {
     if (queue->bufferedByteCount > 0) {
         source->retainedByteCount += queue->bufferedByteCount;
         trim_retained_packet_queue(source, queue);
@@ -1278,10 +1170,7 @@ static void release_stream_locked(
     queue->ownerToken = 0;
 }
 
-static void unsubscribe_from_demux_stream(
-    PBFFmpegDemuxSource *source,
-    int streamIndex
-) {
+static void unsubscribe_from_demux_stream(PBFFmpegDemuxSource *source, int streamIndex) {
     if (!source || streamIndex < 0 ||
         (unsigned int)streamIndex >= source->queueCount) return;
     pthread_mutex_lock(&source->lock);
@@ -1306,21 +1195,13 @@ uint64_t PBFFmpegDemuxSourceTakeOverStream(
     uint64_t token = source->nextSubscriptionToken;
     queue->ownerToken = token;
     queue->subscribers = 1;
-    trim_packet_queue_before_timestamp(
-        source,
-        queue,
-        minimumTimestampMicroseconds
-    );
+    trim_packet_queue_before_timestamp(source, queue, minimumTimestampMicroseconds);
     pthread_cond_broadcast(&source->changed);
     pthread_mutex_unlock(&source->lock);
     return token;
 }
 
-void PBFFmpegDemuxSourceReleaseStream(
-    PBFFmpegDemuxSource *source,
-    int streamIndex,
-    uint64_t token
-) {
+void PBFFmpegDemuxSourceReleaseStream(PBFFmpegDemuxSource *source, int streamIndex, uint64_t token) {
     if (!source || token == 0 || streamIndex < 0 ||
         (unsigned int)streamIndex >= source->queueCount) return;
     pthread_mutex_lock(&source->lock);
@@ -1351,31 +1232,19 @@ void PBFFmpegDemuxSourceGetQueueState(
     pthread_mutex_unlock(&source->lock);
 }
 
-bool PBFFmpegDemuxSourceReplayHistoryFrom(
-    PBFFmpegDemuxSource *source,
-    int streamIndex,
-    double seconds
-) {
+bool PBFFmpegDemuxSourceReplayHistoryFrom(PBFFmpegDemuxSource *source, int streamIndex, double seconds) {
     if (!source || streamIndex < 0 ||
         (unsigned int)streamIndex >= source->queueCount ||
         !isfinite(seconds) || seconds < 0) return false;
     int64_t threshold = (int64_t)llround(seconds * (double)AV_TIME_BASE);
     pthread_mutex_lock(&source->lock);
-    bool replayed = replay_stream_history_locked(
-        source,
-        (unsigned int)streamIndex,
-        threshold
-    );
+    bool replayed = replay_stream_history_locked(source, (unsigned int)streamIndex, threshold);
     pthread_cond_broadcast(&source->changed);
     pthread_mutex_unlock(&source->lock);
     return replayed;
 }
 
-static void dequeue_demux_packet_locked(
-    PBFFmpegDemuxSource *source,
-    PBFFmpegPacketQueue *queue,
-    AVPacket *packet
-) {
+static void dequeue_demux_packet_locked(PBFFmpegDemuxSource *source, PBFFmpegPacketQueue *queue, AVPacket *packet) {
     PBFFmpegPacketNode *node = queue->head;
     queue->head = node->next;
     if (!queue->head) queue->tail = NULL;
@@ -1426,11 +1295,7 @@ static int copy_next_demux_packet(
     return 0;
 }
 
-static int copy_next_demux_packet_if_available(
-    PBFFmpegDemuxSource *source,
-    int streamIndex,
-    AVPacket *packet
-) {
+static int copy_next_demux_packet_if_available(PBFFmpegDemuxSource *source, int streamIndex, AVPacket *packet) {
     if (!source || !packet || streamIndex < 0 ||
         (unsigned int)streamIndex >= source->queueCount) return AVERROR(EINVAL);
     pthread_mutex_lock(&source->lock);
@@ -1454,10 +1319,7 @@ static int copy_next_demux_packet_if_available(
     return 0;
 }
 
-static void return_packet_node_list(
-    PBFFmpegDemuxSource *source,
-    PBFFmpegPacketNode **nodes
-) {
+static void return_packet_node_list(PBFFmpegDemuxSource *source, PBFFmpegPacketNode **nodes) {
     if (!source || !nodes || !*nodes) return;
     pthread_mutex_lock(&source->lock);
     PBFFmpegPacketNode *node = *nodes;
@@ -1556,39 +1418,23 @@ static int copy_next_demux_packet_batch(
     return 0;
 }
 
-AVFormatContext *PBFFmpegDemuxSourceGetFormatContext(
-    PBFFmpegDemuxSource *source
-) {
+AVFormatContext *PBFFmpegDemuxSourceGetFormatContext(PBFFmpegDemuxSource *source) {
     return source ? source->formatContext : NULL;
 }
 
-int PBFFmpegDemuxSourceCopyNextPacket(
-    PBFFmpegDemuxSource *source,
-    int streamIndex,
-    AVPacket *packet
-) {
+int PBFFmpegDemuxSourceCopyNextPacket(PBFFmpegDemuxSource *source, int streamIndex, AVPacket *packet) {
     return copy_next_demux_packet(source, streamIndex, NULL, packet);
 }
 
-int PBFFmpegDemuxSourceCopyNextPacketIfAvailable(
-    PBFFmpegDemuxSource *source,
-    int streamIndex,
-    AVPacket *packet
-) {
+int PBFFmpegDemuxSourceCopyNextPacketIfAvailable(PBFFmpegDemuxSource *source, int streamIndex, AVPacket *packet) {
     return copy_next_demux_packet_if_available(source, streamIndex, packet);
 }
 
-bool PBFFmpegDemuxSourceSubscribe(
-    PBFFmpegDemuxSource *source,
-    int streamIndex
-) {
+bool PBFFmpegDemuxSourceSubscribe(PBFFmpegDemuxSource *source, int streamIndex) {
     return subscribe_to_demux_stream(source, streamIndex, AV_NOPTS_VALUE);
 }
 
-void PBFFmpegDemuxSourceUnsubscribe(
-    PBFFmpegDemuxSource *source,
-    int streamIndex
-) {
+void PBFFmpegDemuxSourceUnsubscribe(PBFFmpegDemuxSource *source, int streamIndex) {
     unsubscribe_from_demux_stream(source, streamIndex);
 }
 
@@ -1628,9 +1474,7 @@ typedef enum {
     PBCompressedAudioCodecAppleAPAC,
 } PBCompressedAudioCodec;
 
-static PBCompressedAudioCodec compressed_audio_codec(
-    const AVCodecParameters *parameters
-) {
+static PBCompressedAudioCodec compressed_audio_codec(const AVCodecParameters *parameters) {
     if (!parameters) return PBCompressedAudioCodecNone;
     switch (parameters->codec_id) {
         case AV_CODEC_ID_AC3: return PBCompressedAudioCodecAC3;
@@ -1643,9 +1487,7 @@ static PBCompressedAudioCodec compressed_audio_codec(
     }
 }
 
-static AudioFormatID compressed_audio_format_id(
-    PBCompressedAudioCodec codec
-) {
+static AudioFormatID compressed_audio_format_id(PBCompressedAudioCodec codec) {
     switch (codec) {
         case PBCompressedAudioCodecAC3: return kAudioFormatAC3;
         case PBCompressedAudioCodecEAC3: return kAudioFormatEnhancedAC3;
@@ -1654,9 +1496,7 @@ static AudioFormatID compressed_audio_format_id(
     }
 }
 
-static bool audio_codec_uses_compressed_passthrough(
-    const AVCodecParameters *parameters
-) {
+static bool audio_codec_uses_compressed_passthrough(const AVCodecParameters *parameters) {
     return compressed_audio_codec(parameters) != PBCompressedAudioCodecNone;
 }
 
@@ -1710,15 +1550,26 @@ static bool fill_aac_parameters_from_adts(AVStream *stream, const AVPacket *pack
         av_channel_layout_default(&stream->codecpar->ch_layout, channelCount);
         stream->codecpar->profile = (header[2] >> 6) & 0x03;
         stream->codecpar->frame_size = 1024;
+        /** The AAC parser used by TS/PS demuxers hands the decoder raw frames rather
+            than ADTS-framed ones, so the matching AudioSpecificConfig is required. */
+        int objectType = ((header[2] >> 6) & 0x03) + 1;
+        uint8_t audioSpecificConfig[2] = {
+            (uint8_t)((objectType << 3) | (sampleRateIndex >> 1)),
+            (uint8_t)(((sampleRateIndex & 0x01) << 7) | ((channelCount & 0x0f) << 3)),
+        };
+        uint8_t *extradata = av_mallocz(sizeof(audioSpecificConfig) + AV_INPUT_BUFFER_PADDING_SIZE);
+        if (extradata) {
+            memcpy(extradata, audioSpecificConfig, sizeof(audioSpecificConfig));
+            av_freep(&stream->codecpar->extradata);
+            stream->codecpar->extradata = extradata;
+            stream->codecpar->extradata_size = (int)sizeof(audioSpecificConfig);
+        }
         return true;
     }
     return false;
 }
 
-static void probe_delayed_audio_parameters(
-    AVFormatContext *context,
-    PBFFmpegSourceReadMonitor *monitor
-) {
+static void probe_delayed_audio_parameters(AVFormatContext *context, PBFFmpegSourceReadMonitor *monitor) {
     int unresolved = 0;
     for (unsigned int index = 0; index < context->nb_streams; index++) {
         if (audio_stream_needs_more_probe(context->streams[index])) unresolved++;
@@ -1756,11 +1607,7 @@ static void probe_delayed_audio_parameters(
     }
 }
 
-static void set_audio_stream_selection_error(
-    AVFormatContext *context,
-    char *errorBuffer,
-    size_t errorBufferSize
-) {
+static void set_audio_stream_selection_error(AVFormatContext *context, char *errorBuffer, size_t errorBufferSize) {
     bool hasAudioStream = false;
     bool hasSupportedCodec = false;
     enum AVCodecID unsupportedCodec = AV_CODEC_ID_NONE;
@@ -1786,11 +1633,7 @@ static void set_audio_stream_selection_error(
         );
         set_error(errorBuffer, errorBufferSize, message);
     } else {
-        set_error(
-            errorBuffer,
-            errorBufferSize,
-            "Audio stream parameters are unavailable after extended probe"
-        );
+        set_error(errorBuffer, errorBufferSize, "Audio stream parameters are unavailable after extended probe");
     }
 }
 
@@ -1870,11 +1713,7 @@ static int finalize_stream_information(
     bool probesStreamInformation
 ) {
     int result = probesStreamInformation
-        ? monitored_avformat_find_stream_info(
-            sourceReadContext ? sourceReadContext->monitor : NULL,
-            context,
-            NULL
-        )
+        ? monitored_avformat_find_stream_info(sourceReadContext ? sourceReadContext->monitor : NULL, context, NULL)
         : 0;
     if (probesStreamInformation) publish_source_bytes(sourceReadContext);
     normalize_mov_codec_ids(context);
@@ -2039,10 +1878,7 @@ static bool probe_extended_audio_parameters(
     if (result >= 0 && !cancellation_requested(cancelled)) {
         probe_delayed_audio_parameters(context, readContext.monitor);
         if (stream->index >= 0 && stream->index < (int)context->nb_streams) {
-            resolved = adopt_probed_audio_parameters(
-                stream,
-                context->streams[stream->index]
-            );
+            resolved = adopt_probed_audio_parameters(stream, context->streams[stream->index]);
         }
     }
     close_media_source(&context, &readContext);
@@ -2066,11 +1902,7 @@ static int open_media_source_for_audio(
         return result;
     }
     PBStreamInformationRead informationRead = {0};
-    result = read_stream_information(
-        context,
-        sourceReadContext,
-        &informationRead
-    );
+    result = read_stream_information(context, sourceReadContext, &informationRead);
     if (result < 0) {
         set_av_error(errorBuffer, errorBufferSize, "Read audio stream information", result);
         close_media_source(&context, sourceReadContext);
@@ -2090,18 +1922,9 @@ static int open_media_source_for_audio(
 
     if (informationRead.movFamily) {
         if (informationRead.skippedProbe) {
-            result = finalize_stream_information(
-                context,
-                sourceReadContext,
-                true
-            );
+            result = finalize_stream_information(context, sourceReadContext, true);
             if (result < 0) {
-                set_av_error(
-                    errorBuffer,
-                    errorBufferSize,
-                    "Read audio stream information",
-                    result
-                );
+                set_av_error(errorBuffer, errorBufferSize, "Read audio stream information", result);
                 close_media_source(&context, sourceReadContext);
                 return result;
             }
@@ -2116,25 +1939,8 @@ static int open_media_source_for_audio(
         return 0;
     }
 
-    close_media_source(&context, sourceReadContext);
-    context = allocate_format_context(cancelled, sourceReadContext);
-    if (context == NULL) {
-        set_error(errorBuffer, errorBufferSize, "Unable to allocate extended audio probe context");
-        return AVERROR(ENOMEM);
-    }
-    apply_extended_audio_probe_limits(context);
-    result = open_media_source(&context, path, sourceReadContext);
-    if (result < 0) {
-        set_av_error(errorBuffer, errorBufferSize, "Reopen audio media source", result);
-        close_media_source(&context, sourceReadContext);
-        return result;
-    }
-    result = read_stream_information(context, sourceReadContext, NULL);
-    if (result < 0) {
-        set_av_error(errorBuffer, errorBufferSize, "Read extended audio stream information", result);
-        close_media_source(&context, sourceReadContext);
-        return result;
-    }
+    /** The stream table is already open and analysed: scan the packets of this
+        context instead of reopening the source with 100 MB / 30 s probe limits. */
     probe_delayed_audio_parameters(context, sourceReadContext->monitor);
     publish_source_bytes(sourceReadContext);
     if (cancellation_requested(cancelled)) {
@@ -2191,9 +1997,7 @@ typedef enum {
     PBDOVIDeclarationUnknown,
 } PBDOVIDeclarationShape;
 
-static PBDOVIDeclarationShape dovi_declaration_shape(
-    const AVCodecParameters *parameters
-) {
+static PBDOVIDeclarationShape dovi_declaration_shape(const AVCodecParameters *parameters) {
     const AVPacketSideData *sideData = av_packet_side_data_get(
         parameters->coded_side_data,
         parameters->nb_coded_side_data,
@@ -2227,11 +2031,7 @@ static PBDOVIDeclarationShape dovi_declaration_shape(
     return PBDOVIDeclarationUnknown;
 }
 
-static void describe_dovi_declaration(
-    const AVCodecParameters *parameters,
-    char *buffer,
-    size_t bufferSize
-) {
+static void describe_dovi_declaration(const AVCodecParameters *parameters, char *buffer, size_t bufferSize) {
     const AVPacketSideData *sideData = av_packet_side_data_get(
         parameters->coded_side_data,
         parameters->nb_coded_side_data,
@@ -2270,9 +2070,7 @@ static bool has_usable_dovi_configuration(const AVCodecParameters *parameters) {
         shape == PBDOVIDeclarationAV1;
 }
 
-static bool requires_dolby_vision_base_layer_split(
-    const AVCodecParameters *parameters
-) {
+static bool requires_dolby_vision_base_layer_split(const AVCodecParameters *parameters) {
     return dovi_declaration_shape(parameters) == PBDOVIDeclarationHEVCDualLayer;
 }
 
@@ -2294,10 +2092,7 @@ static bool compressed_codec_is_renderable(OSType type) {
     return type != 0;
 }
 
-static bool add_dovi_configuration_atom(
-    const AVCodecParameters *parameters,
-    CFMutableDictionaryRef atoms
-) {
+static bool add_dovi_configuration_atom(const AVCodecParameters *parameters, CFMutableDictionaryRef atoms) {
     const AVPacketSideData *sideData = av_packet_side_data_get(
         parameters->coded_side_data,
         parameters->nb_coded_side_data,
@@ -2323,11 +2118,7 @@ static bool add_dovi_configuration_atom(
     CFDataRef data = CFDataCreate(kCFAllocatorDefault, bytes, sizeof(bytes));
     if (!data) return false;
     PBDOVIDeclarationShape shape = dovi_declaration_shape(parameters);
-    CFDictionarySetValue(
-        atoms,
-        shape == PBDOVIDeclarationHEVCNative ? CFSTR("dvcC") : CFSTR("dvvC"),
-        data
-    );
+    CFDictionarySetValue(atoms, shape == PBDOVIDeclarationHEVCNative ? CFSTR("dvcC") : CFSTR("dvvC"), data);
     CFRelease(data);
     return true;
 }
@@ -2345,11 +2136,7 @@ static CFDataRef create_av1_configuration(const AVCodecParameters *parameters) {
     if (parameters->extradata == NULL || parameters->extradata_size <= 0) return NULL;
     if ((parameters->extradata[0] & 0x80) != 0 &&
         (parameters->extradata[0] & 0x7f) == 1) {
-        return CFDataCreate(
-            kCFAllocatorDefault,
-            parameters->extradata,
-            parameters->extradata_size
-        );
+        return CFDataCreate(kCFAllocatorDefault, parameters->extradata, parameters->extradata_size);
     }
 
     uint8_t profile = parameters->profile >= 0 && parameters->profile <= 7
@@ -2425,10 +2212,7 @@ static CFStringRef color_primaries(enum AVColorPrimaries value) {
     }
 }
 
-static const AVPacketSideData *codec_side_data(
-    const AVCodecParameters *parameters,
-    enum AVPacketSideDataType type
-);
+static const AVPacketSideData *codec_side_data(const AVCodecParameters *parameters, enum AVPacketSideDataType type);
 
 typedef struct {
     int dolbyVisionProfile;
@@ -2437,10 +2221,7 @@ typedef struct {
     bool hasStereoVideoEnhancementLayer;
 } PBVideoSourceFacts;
 
-static PBVideoSourceFacts video_source_facts(
-    const AVFormatContext *context,
-    int decodedStreamIndex
-) {
+static PBVideoSourceFacts video_source_facts(const AVFormatContext *context, int decodedStreamIndex) {
     PBVideoSourceFacts facts = {0};
     if (!context || decodedStreamIndex < 0 ||
         decodedStreamIndex >= (int)context->nb_streams) {
@@ -2448,10 +2229,7 @@ static PBVideoSourceFacts video_source_facts(
     }
     const AVCodecParameters *decodedParameters =
         context->streams[decodedStreamIndex]->codecpar;
-    const AVPacketSideData *stereoData = codec_side_data(
-        decodedParameters,
-        AV_PKT_DATA_STEREO3D
-    );
+    const AVPacketSideData *stereoData = codec_side_data(decodedParameters, AV_PKT_DATA_STEREO3D);
     if (stereoData && stereoData->size >= sizeof(AVStereo3D)) {
         const AVStereo3D *stereo = (const AVStereo3D *)stereoData->data;
         facts.hasStereoVideoEnhancementLayer =
@@ -2485,10 +2263,7 @@ static PBVideoSourceFacts video_source_facts(
 }
 
 static void detect_dolby_vision(PBFFmpegReader *reader) {
-    PBVideoSourceFacts facts = video_source_facts(
-        reader->formatContext,
-        reader->videoStreamIndex
-    );
+    PBVideoSourceFacts facts = video_source_facts(reader->formatContext, reader->videoStreamIndex);
     reader->dolbyVisionProfile = facts.dolbyVisionProfile;
     reader->dolbyVisionCrossCompatibilityID =
         facts.dolbyVisionCrossCompatibilityID;
@@ -2537,12 +2312,7 @@ static int configure_dolby_vision_base_layer_split(
     }
     if (result < 0) {
         av_bsf_free(&context);
-        set_av_error(
-            errorBuffer,
-            errorBufferSize,
-            "Initialize Dolby Vision Profile 7 base-layer split",
-            result
-        );
+        set_av_error(errorBuffer, errorBufferSize, "Initialize Dolby Vision Profile 7 base-layer split", result);
         return result;
     }
     reader->dolbyVisionSplitFilter = context;
@@ -2572,16 +2342,10 @@ static CFStringRef ycbcr_matrix(enum AVColorSpace value) {
     }
 }
 
-static void add_color_extensions(
-    const AVCodecParameters *parameters,
-    CFMutableDictionaryRef extensions
-) {
+static void add_color_extensions(const AVCodecParameters *parameters, CFMutableDictionaryRef extensions) {
     const AVDOVIDecoderConfigurationRecord *dovi =
         has_usable_dovi_configuration(parameters)
-            ? (const AVDOVIDecoderConfigurationRecord *)codec_side_data(
-                parameters,
-                AV_PKT_DATA_DOVI_CONF
-            )->data
+            ? (const AVDOVIDecoderConfigurationRecord *)codec_side_data(parameters, AV_PKT_DATA_DOVI_CONF)->data
             : NULL;
     bool usesProfileFiveColorConstants = dovi && dovi->dv_profile == 5;
     CFStringRef primaries = usesProfileFiveColorConstants
@@ -2617,65 +2381,33 @@ static void add_color_extensions(
         }
     }
     if (primaries) {
-        CFDictionarySetValue(
-            extensions,
-            kCMFormatDescriptionExtension_ColorPrimaries,
-            primaries
-        );
+        CFDictionarySetValue(extensions, kCMFormatDescriptionExtension_ColorPrimaries, primaries);
     }
     if (transfer) {
-        CFDictionarySetValue(
-            extensions,
-            kCMFormatDescriptionExtension_TransferFunction,
-            transfer
-        );
+        CFDictionarySetValue(extensions, kCMFormatDescriptionExtension_TransferFunction, transfer);
     }
     if (matrix) {
-        CFDictionarySetValue(
-            extensions,
-            kCMFormatDescriptionExtension_YCbCrMatrix,
-            matrix
-        );
+        CFDictionarySetValue(extensions, kCMFormatDescriptionExtension_YCbCrMatrix, matrix);
     }
     if (usesProfileFiveColorConstants ||
         parameters->color_range == AVCOL_RANGE_JPEG ||
         (dovi &&
          parameters->color_range == AVCOL_RANGE_UNSPECIFIED &&
          dovi->dv_bl_signal_compatibility_id == 0)) {
-        CFDictionarySetValue(
-            extensions,
-            kCMFormatDescriptionExtension_FullRangeVideo,
-            kCFBooleanTrue
-        );
+        CFDictionarySetValue(extensions, kCMFormatDescriptionExtension_FullRangeVideo, kCFBooleanTrue);
     } else if (parameters->color_range == AVCOL_RANGE_MPEG ||
                (dovi &&
                 (dovi->dv_bl_signal_compatibility_id == 1 ||
                  dovi->dv_bl_signal_compatibility_id == 4))) {
-        CFDictionarySetValue(
-            extensions,
-            kCMFormatDescriptionExtension_FullRangeVideo,
-            kCFBooleanFalse
-        );
+        CFDictionarySetValue(extensions, kCMFormatDescriptionExtension_FullRangeVideo, kCFBooleanFalse);
     }
 }
 
-static const AVPacketSideData *codec_side_data(
-    const AVCodecParameters *parameters,
-    enum AVPacketSideDataType type
-) {
-    return av_packet_side_data_get(
-        parameters->coded_side_data,
-        parameters->nb_coded_side_data,
-        type
-    );
+static const AVPacketSideData *codec_side_data(const AVCodecParameters *parameters, enum AVPacketSideDataType type) {
+    return av_packet_side_data_get(parameters->coded_side_data, parameters->nb_coded_side_data, type);
 }
 
-static bool scaled_rational_u32(
-    AVRational value,
-    double scale,
-    uint32_t maximum,
-    uint32_t *resultOut
-) {
+static bool scaled_rational_u32(AVRational value, double scale, uint32_t maximum, uint32_t *resultOut) {
     if (!resultOut || value.den == 0) return false;
     double scaled = av_q2d(value) * scale;
     if (!isfinite(scaled) || scaled < 0 || scaled > maximum) return false;
@@ -2689,14 +2421,8 @@ enum {
     PB_FFMPEG_DISPLAY_PRIMARY_BLUE = 2,
 };
 
-static void add_static_hdr_extensions(
-    const AVCodecParameters *parameters,
-    CFMutableDictionaryRef extensions
-) {
-    const AVPacketSideData *masteringSideData = codec_side_data(
-        parameters,
-        AV_PKT_DATA_MASTERING_DISPLAY_METADATA
-    );
+static void add_static_hdr_extensions(const AVCodecParameters *parameters, CFMutableDictionaryRef extensions) {
+    const AVPacketSideData *masteringSideData = codec_side_data(parameters, AV_PKT_DATA_MASTERING_DISPLAY_METADATA);
     if (masteringSideData &&
         masteringSideData->size >= sizeof(AVMasteringDisplayMetadata)) {
         const AVMasteringDisplayMetadata *metadata =
@@ -2723,18 +2449,10 @@ static void add_static_hdr_extensions(
                     &chromaticity[outputPrimary * 2 + 1]
                 );
         }
-        usable = usable && scaled_rational_u32(
-            metadata->white_point[0], 50000.0, UINT16_MAX, &chromaticity[6]
-        );
-        usable = usable && scaled_rational_u32(
-            metadata->white_point[1], 50000.0, UINT16_MAX, &chromaticity[7]
-        );
-        usable = usable && scaled_rational_u32(
-            metadata->max_luminance, 10000.0, UINT32_MAX, &luminance[0]
-        );
-        usable = usable && scaled_rational_u32(
-            metadata->min_luminance, 10000.0, UINT32_MAX, &luminance[1]
-        );
+        usable = usable && scaled_rational_u32(metadata->white_point[0], 50000.0, UINT16_MAX, &chromaticity[6]);
+        usable = usable && scaled_rational_u32(metadata->white_point[1], 50000.0, UINT16_MAX, &chromaticity[7]);
+        usable = usable && scaled_rational_u32(metadata->max_luminance, 10000.0, UINT32_MAX, &luminance[0]);
+        usable = usable && scaled_rational_u32(metadata->min_luminance, 10000.0, UINT32_MAX, &luminance[1]);
         if (usable) {
             uint8_t payload[24];
             for (int index = 0; index < 8; index++) {
@@ -2744,20 +2462,13 @@ static void add_static_hdr_extensions(
             write_be32(payload + 20, luminance[1]);
             CFDataRef data = CFDataCreate(kCFAllocatorDefault, payload, sizeof(payload));
             if (data) {
-                CFDictionarySetValue(
-                    extensions,
-                    kCMFormatDescriptionExtension_MasteringDisplayColorVolume,
-                    data
-                );
+                CFDictionarySetValue(extensions, kCMFormatDescriptionExtension_MasteringDisplayColorVolume, data);
                 CFRelease(data);
             }
         }
     }
 
-    const AVPacketSideData *contentLightSideData = codec_side_data(
-        parameters,
-        AV_PKT_DATA_CONTENT_LIGHT_LEVEL
-    );
+    const AVPacketSideData *contentLightSideData = codec_side_data(parameters, AV_PKT_DATA_CONTENT_LIGHT_LEVEL);
     if (contentLightSideData &&
         contentLightSideData->size >= sizeof(AVContentLightMetadata)) {
         const AVContentLightMetadata *metadata =
@@ -2768,25 +2479,15 @@ static void add_static_hdr_extensions(
             write_be16(payload + 2, (uint16_t)metadata->MaxFALL);
             CFDataRef data = CFDataCreate(kCFAllocatorDefault, payload, sizeof(payload));
             if (data) {
-                CFDictionarySetValue(
-                    extensions,
-                    kCMFormatDescriptionExtension_ContentLightLevelInfo,
-                    data
-                );
+                CFDictionarySetValue(extensions, kCMFormatDescriptionExtension_ContentLightLevelInfo, data);
                 CFRelease(data);
             }
         }
     }
 }
 
-static void add_projected_media_extensions(
-    const AVCodecParameters *parameters,
-    CFMutableDictionaryRef extensions
-) {
-    const AVPacketSideData *sphericalData = codec_side_data(
-        parameters,
-        AV_PKT_DATA_SPHERICAL
-    );
+static void add_projected_media_extensions(const AVCodecParameters *parameters, CFMutableDictionaryRef extensions) {
+    const AVPacketSideData *sphericalData = codec_side_data(parameters, AV_PKT_DATA_SPHERICAL);
     if (sphericalData && sphericalData->size >= sizeof(AVSphericalMapping)) {
         const AVSphericalMapping *mapping = (const AVSphericalMapping *)sphericalData->data;
         CFStringRef projection = NULL;
@@ -2810,33 +2511,18 @@ static void add_projected_media_extensions(
                 break;
         }
         if (projection) {
-            CFDictionarySetValue(
-                extensions,
-                kCMFormatDescriptionExtension_ProjectionKind,
-                projection
-            );
+            CFDictionarySetValue(extensions, kCMFormatDescriptionExtension_ProjectionKind, projection);
         }
         if (knownHorizontalFieldOfView > 0) {
-            CFNumberRef value = CFNumberCreate(
-                kCFAllocatorDefault,
-                kCFNumberSInt32Type,
-                &knownHorizontalFieldOfView
-            );
+            CFNumberRef value = CFNumberCreate(kCFAllocatorDefault, kCFNumberSInt32Type, &knownHorizontalFieldOfView);
             if (value) {
-                CFDictionarySetValue(
-                    extensions,
-                    kCMFormatDescriptionExtension_HorizontalFieldOfView,
-                    value
-                );
+                CFDictionarySetValue(extensions, kCMFormatDescriptionExtension_HorizontalFieldOfView, value);
                 CFRelease(value);
             }
         }
     }
 
-    const AVPacketSideData *stereoData = codec_side_data(
-        parameters,
-        AV_PKT_DATA_STEREO3D
-    );
+    const AVPacketSideData *stereoData = codec_side_data(parameters, AV_PKT_DATA_STEREO3D);
     if (!stereoData || stereoData->size < sizeof(AVStereo3D)) return;
     const AVStereo3D *stereo = (const AVStereo3D *)stereoData->data;
     CFStringRef packing = NULL;
@@ -2846,67 +2532,36 @@ static void add_projected_media_extensions(
         packing = kCMFormatDescriptionViewPackingKind_OverUnder;
     }
     if (packing) {
-        CFDictionarySetValue(
-            extensions,
-            kCMFormatDescriptionExtension_ViewPackingKind,
-            packing
-        );
+        CFDictionarySetValue(extensions, kCMFormatDescriptionExtension_ViewPackingKind, packing);
     }
     if (stereo->baseline > 0) {
         uint32_t baseline = stereo->baseline;
-        CFNumberRef value = CFNumberCreate(
-            kCFAllocatorDefault,
-            kCFNumberSInt32Type,
-            &baseline
-        );
+        CFNumberRef value = CFNumberCreate(kCFAllocatorDefault, kCFNumberSInt32Type, &baseline);
         if (value) {
-            CFDictionarySetValue(
-                extensions,
-                kCMFormatDescriptionExtension_StereoCameraBaseline,
-                value
-            );
+            CFDictionarySetValue(extensions, kCMFormatDescriptionExtension_StereoCameraBaseline, value);
             CFRelease(value);
         }
     }
     double fieldOfView = av_q2d(stereo->horizontal_field_of_view);
     if (isfinite(fieldOfView) && fieldOfView > 0 && fieldOfView <= UINT32_MAX / 1000.0) {
         uint32_t millidegrees = (uint32_t)llround(fieldOfView * 1000.0);
-        CFNumberRef value = CFNumberCreate(
-            kCFAllocatorDefault,
-            kCFNumberSInt32Type,
-            &millidegrees
-        );
+        CFNumberRef value = CFNumberCreate(kCFAllocatorDefault, kCFNumberSInt32Type, &millidegrees);
         if (value) {
-            CFDictionarySetValue(
-                extensions,
-                kCMFormatDescriptionExtension_HorizontalFieldOfView,
-                value
-            );
+            CFDictionarySetValue(extensions, kCMFormatDescriptionExtension_HorizontalFieldOfView, value);
             CFRelease(value);
         }
     }
 }
 
-static void add_pixel_aspect_ratio_extension(
-    AVRational sampleAspectRatio,
-    CFMutableDictionaryRef extensions
-) {
+static void add_pixel_aspect_ratio_extension(AVRational sampleAspectRatio, CFMutableDictionaryRef extensions) {
     if (sampleAspectRatio.num <= 0 || sampleAspectRatio.den <= 0 ||
         sampleAspectRatio.num == sampleAspectRatio.den) {
         return;
     }
     int32_t horizontalSpacing = sampleAspectRatio.num;
     int32_t verticalSpacing = sampleAspectRatio.den;
-    CFNumberRef horizontal = CFNumberCreate(
-        kCFAllocatorDefault,
-        kCFNumberSInt32Type,
-        &horizontalSpacing
-    );
-    CFNumberRef vertical = CFNumberCreate(
-        kCFAllocatorDefault,
-        kCFNumberSInt32Type,
-        &verticalSpacing
-    );
+    CFNumberRef horizontal = CFNumberCreate(kCFAllocatorDefault, kCFNumberSInt32Type, &horizontalSpacing);
+    CFNumberRef vertical = CFNumberCreate(kCFAllocatorDefault, kCFNumberSInt32Type, &verticalSpacing);
     CFMutableDictionaryRef pixelAspectRatio = CFDictionaryCreateMutable(
         kCFAllocatorDefault,
         0,
@@ -2914,32 +2569,16 @@ static void add_pixel_aspect_ratio_extension(
         &kCFTypeDictionaryValueCallBacks
     );
     if (horizontal && vertical && pixelAspectRatio) {
-        CFDictionarySetValue(
-            pixelAspectRatio,
-            kCMFormatDescriptionKey_PixelAspectRatioHorizontalSpacing,
-            horizontal
-        );
-        CFDictionarySetValue(
-            pixelAspectRatio,
-            kCMFormatDescriptionKey_PixelAspectRatioVerticalSpacing,
-            vertical
-        );
-        CFDictionarySetValue(
-            extensions,
-            kCMFormatDescriptionExtension_PixelAspectRatio,
-            pixelAspectRatio
-        );
+        CFDictionarySetValue(pixelAspectRatio, kCMFormatDescriptionKey_PixelAspectRatioHorizontalSpacing, horizontal);
+        CFDictionarySetValue(pixelAspectRatio, kCMFormatDescriptionKey_PixelAspectRatioVerticalSpacing, vertical);
+        CFDictionarySetValue(extensions, kCMFormatDescriptionExtension_PixelAspectRatio, pixelAspectRatio);
     }
     if (pixelAspectRatio) CFRelease(pixelAspectRatio);
     if (vertical) CFRelease(vertical);
     if (horizontal) CFRelease(horizontal);
 }
 
-static void merge_format_extension(
-    const void *key,
-    const void *value,
-    void *context
-) {
+static void merge_format_extension(const void *key, const void *value, void *context) {
     CFDictionarySetValue((CFMutableDictionaryRef)context, key, value);
 }
 
@@ -2963,11 +2602,7 @@ static OSStatus create_format_by_adding_extensions(
             &kCFTypeDictionaryValueCallBacks
         );
     if (!merged) return kCMFormatDescriptionError_AllocationFailed;
-    CFDictionaryApplyFunction(
-        additions,
-        merge_format_extension,
-        merged
-    );
+    CFDictionaryApplyFunction(additions, merge_format_extension, merged);
     CMVideoDimensions dimensions = CMVideoFormatDescriptionGetDimensions(source);
     OSStatus status = CMVideoFormatDescriptionCreate(
         kCFAllocatorDefault,
@@ -2981,9 +2616,7 @@ static OSStatus create_format_by_adding_extensions(
     return status;
 }
 
-static CFDictionaryRef decoder_configuration_atoms(
-    CMVideoFormatDescriptionRef format
-) {
+static CFDictionaryRef decoder_configuration_atoms(CMVideoFormatDescriptionRef format) {
     if (!format) return NULL;
     CFTypeRef atoms = CMFormatDescriptionGetExtension(
         format,
@@ -3021,17 +2654,9 @@ static OSStatus create_format_from_source(
 
     CFDictionaryRef sourceExtensions = CMFormatDescriptionGetExtensions(sourceFormat);
     CFMutableDictionaryRef extensions = replacementExtensions && !bridgeFormat
-        ? CFDictionaryCreateMutableCopy(
-            kCFAllocatorDefault,
-            0,
-            replacementExtensions
-        )
+        ? CFDictionaryCreateMutableCopy(kCFAllocatorDefault, 0, replacementExtensions)
         : (sourceExtensions
-            ? CFDictionaryCreateMutableCopy(
-                kCFAllocatorDefault,
-                0,
-                sourceExtensions
-            )
+            ? CFDictionaryCreateMutableCopy(kCFAllocatorDefault, 0, sourceExtensions)
             : CFDictionaryCreateMutable(
                 kCFAllocatorDefault,
                 0,
@@ -3114,10 +2739,7 @@ static int buffer_bootstrap_packet(PBFFmpegReader *reader, const AVPacket *packe
     }
     AVPacket *copy = av_packet_clone(packet);
     if (!copy) return AVERROR(ENOMEM);
-    AVPacket **packets = realloc(
-        reader->bootstrapPackets,
-        (reader->bootstrapPacketCount + 1) * sizeof(*packets)
-    );
+    AVPacket **packets = realloc(reader->bootstrapPackets, (reader->bootstrapPacketCount + 1) * sizeof(*packets));
     if (!packets) {
         av_packet_free(&copy);
         return AVERROR(ENOMEM);
@@ -3143,18 +2765,10 @@ static void discard_bootstrap_packets(PBFFmpegReader *reader) {
 static bool packet_starts_with_annexb(const AVPacket *packet) {
     if (!packet || packet->size < 4) return false;
     size_t startLength = 0;
-    return find_start_code(
-        packet->data,
-        packet->data + packet->size,
-        &startLength
-    ) == packet->data;
+    return find_start_code(packet->data, packet->data + packet->size, &startLength) == packet->data;
 }
 
-static int install_bootstrap_extradata(
-    AVCodecParameters *parameters,
-    const uint8_t *bytes,
-    size_t size
-) {
+static int install_bootstrap_extradata(AVCodecParameters *parameters, const uint8_t *bytes, size_t size) {
     if (!bytes || size == 0 || size > INT_MAX) return AVERROR_INVALIDDATA;
     uint8_t *copy = av_mallocz(size + AV_INPUT_BUFFER_PADDING_SIZE);
     if (!copy) return AVERROR(ENOMEM);
@@ -3316,12 +2930,7 @@ static int video_parameter_set_slot(enum AVCodecID codecID, const uint8_t *nal, 
     return -1;
 }
 
-static int store_video_parameter_set(
-    enum AVCodecID codecID,
-    const uint8_t *nal,
-    size_t size,
-    PBParameterSet sets[3]
-) {
+static int store_video_parameter_set(enum AVCodecID codecID, const uint8_t *nal, size_t size, PBParameterSet sets[3]) {
     int slot = video_parameter_set_slot(codecID, nal, size);
     if (slot < 0 || sets[slot].bytes) return 0;
     sets[slot].bytes = av_memdup(nal, size);
@@ -3330,11 +2939,7 @@ static int store_video_parameter_set(
     return 0;
 }
 
-static int collect_annexb_parameter_sets(
-    enum AVCodecID codecID,
-    const AVPacket *packet,
-    PBParameterSet sets[3]
-) {
+static int collect_annexb_parameter_sets(enum AVCodecID codecID, const AVPacket *packet, PBParameterSet sets[3]) {
     const uint8_t *cursor = packet->data;
     const uint8_t *end = cursor + packet->size;
     while (cursor < end) {
@@ -3346,9 +2951,7 @@ static int collect_annexb_parameter_sets(
         const uint8_t *next = find_start_code(nal, end, &nextLength);
         const uint8_t *nalEnd = next ?: end;
         while (nalEnd > nal && nalEnd[-1] == 0) nalEnd--;
-        int result = store_video_parameter_set(
-            codecID, nal, (size_t)(nalEnd - nal), sets
-        );
+        int result = store_video_parameter_set(codecID, nal, (size_t)(nalEnd - nal), sets);
         if (result < 0) return result;
         cursor = next ?: end;
     }
@@ -3384,9 +2987,7 @@ static bool collect_length_prefixed_parameter_sets(
         }
         offset += lengthSize;
         if (nalSize == 0 || nalSize > (size_t)packet->size - offset) return false;
-        int result = store_video_parameter_set(
-            codecID, packet->data + offset, nalSize, sets
-        );
+        int result = store_video_parameter_set(codecID, packet->data + offset, nalSize, sets);
         if (result < 0) {
             *errorOut = result;
             return false;
@@ -3419,10 +3020,7 @@ static int collect_video_parameter_sets(
     return 0;
 }
 
-static bool video_parameter_sets_complete(
-    enum AVCodecID codecID,
-    const PBParameterSet sets[3]
-) {
+static bool video_parameter_sets_complete(enum AVCodecID codecID, const PBParameterSet sets[3]) {
     size_t required = codecID == AV_CODEC_ID_HEVC ? 3 : 2;
     for (size_t index = 0; index < required; index++) {
         if (!sets[index].bytes || sets[index].size == 0) return false;
@@ -3558,17 +3156,8 @@ static int bootstrap_video_extradata(
             break;
         }
         result = reader->demuxSource
-            ? copy_next_demux_packet(
-                reader->demuxSource,
-                reader->videoStreamIndex,
-                &reader->cancelled,
-                input
-            )
-            : monitored_av_read_frame(
-                reader->sourceReadContext.monitor,
-                reader->formatContext,
-                input
-            );
+            ? copy_next_demux_packet(reader->demuxSource, reader->videoStreamIndex, &reader->cancelled, input)
+            : monitored_av_read_frame(reader->sourceReadContext.monitor, reader->formatContext, input);
         if (!reader->demuxSource) publish_source_bytes(&reader->sourceReadContext);
         if (result < 0) break;
         if (input->stream_index != reader->videoStreamIndex) {
@@ -3585,12 +3174,7 @@ static int bootstrap_video_extradata(
         }
 
         if (codecID == AV_CODEC_ID_H264 || codecID == AV_CODEC_ID_HEVC) {
-            result = collect_video_parameter_sets(
-                codecID,
-                input,
-                parameterSets,
-                &parameterSetNALUnitHeaderLength
-            );
+            result = collect_video_parameter_sets(codecID, input, parameterSets, &parameterSetNALUnitHeaderLength);
             if (result >= 0 && video_parameter_sets_complete(codecID, parameterSets)) {
                 result = install_parameter_set_configuration(
                     stream->codecpar,
@@ -3619,17 +3203,9 @@ static int bootstrap_video_extradata(
 
         while ((result = av_bsf_receive_packet(context, output)) >= 0) {
             size_t sideDataSize = 0;
-            const uint8_t *sideData = av_packet_get_side_data(
-                output,
-                AV_PKT_DATA_NEW_EXTRADATA,
-                &sideDataSize
-            );
+            const uint8_t *sideData = av_packet_get_side_data(output, AV_PKT_DATA_NEW_EXTRADATA, &sideDataSize);
             if (sideData && sideDataSize > 0) {
-                result = install_bootstrap_extradata(
-                    stream->codecpar,
-                    sideData,
-                    sideDataSize
-                );
+                result = install_bootstrap_extradata(stream->codecpar, sideData, sideDataSize);
             } else if (context->par_out->extradata && context->par_out->extradata_size > 0) {
                 result = install_bootstrap_extradata(
                     stream->codecpar,
@@ -3712,11 +3288,7 @@ static OSStatus create_annexb_format(
         kCFAllocatorDefault, required, sets, sizes, 4, &baseFormat
     );
     if (status != noErr || !baseFormat) return status;
-    status = create_format_by_adding_extensions(
-        baseFormat,
-        extensions,
-        formatOut
-    );
+    status = create_format_by_adding_extensions(baseFormat, extensions, formatOut);
     CFRelease(baseFormat);
     return status;
 }
@@ -3782,11 +3354,7 @@ static OSStatus create_h264_format_from_avcc(
         &baseFormat
     );
     if (status != noErr || !baseFormat) return status;
-    status = create_format_by_adding_extensions(
-        baseFormat,
-        extensions,
-        formatOut
-    );
+    status = create_format_by_adding_extensions(baseFormat, extensions, formatOut);
     CFRelease(baseFormat);
     return status;
 }
@@ -3893,19 +3461,13 @@ static OSStatus create_compressed_format(
         );
     } else if (annexB) {
         if (CFDictionaryGetCount(atoms) > 0) {
-            CFDictionarySetValue(
-                extensions,
-                kCMFormatDescriptionExtension_SampleDescriptionExtensionAtoms,
-                atoms
-            );
+            CFDictionarySetValue(extensions, kCMFormatDescriptionExtension_SampleDescriptionExtensionAtoms, atoms);
         }
         status = create_annexb_format(parameters, extensions, formatOut);
     } else {
         CFDataRef configuration = parameters->codec_id == AV_CODEC_ID_AV1
             ? create_av1_configuration(parameters)
-            : CFDataCreate(
-                kCFAllocatorDefault, parameters->extradata, parameters->extradata_size
-            );
+            : CFDataCreate(kCFAllocatorDefault, parameters->extradata, parameters->extradata_size);
         if (!configuration) {
             CFRelease(atoms);
             CFRelease(extensions);
@@ -3914,20 +3476,12 @@ static OSStatus create_compressed_format(
         CFDictionarySetValue(atoms, atom, configuration);
         CFDictionarySetValue(extensions, kCMFormatDescriptionExtension_SampleDescriptionExtensionAtoms, atoms);
         if (parameters->codec_id == AV_CODEC_ID_H264) {
-            status = create_h264_format_from_avcc(
-                parameters,
-                extensions,
-                formatOut
-            );
+            status = create_h264_format_from_avcc(parameters, extensions, formatOut);
         } else if (type == kCMVideoCodecType_DolbyVisionHEVC) {
             CMVideoFormatDescriptionRef baseFormat = NULL;
             status = create_dolby_vision_format(parameters, atoms, &baseFormat);
             if (status == noErr && baseFormat) {
-                status = create_format_by_adding_extensions(
-                    baseFormat,
-                    extensions,
-                    formatOut
-                );
+                status = create_format_by_adding_extensions(baseFormat, extensions, formatOut);
                 CFRelease(baseFormat);
             }
         } else {
@@ -3962,9 +3516,7 @@ OSStatus PBFFmpegVideoFormatDescriptionCreate(
             return kCMFormatDescriptionError_InvalidParameter;
         }
         if (reader->compressedFormat) {
-            *formatOut = (CMVideoFormatDescriptionRef)CFRetain(
-                reader->compressedFormat
-            );
+            *formatOut = (CMVideoFormatDescriptionRef)CFRetain(reader->compressedFormat);
             return noErr;
         }
         if (!reader->formatContext || reader->videoStreamIndex < 0 ||
@@ -3972,24 +3524,10 @@ OSStatus PBFFmpegVideoFormatDescriptionCreate(
             return kCMFormatDescriptionError_InvalidParameter;
         }
         AVStream *stream = reader->formatContext->streams[reader->videoStreamIndex];
-        AVRational sampleAspectRatio = av_guess_sample_aspect_ratio(
-            reader->formatContext,
-            stream,
-            NULL
-        );
-        return create_compressed_format(
-            stream->codecpar,
-            sampleAspectRatio,
-            formatOut,
-            &reader->convertsAnnexB
-        );
+        AVRational sampleAspectRatio = av_guess_sample_aspect_ratio(reader->formatContext, stream, NULL);
+        return create_compressed_format(stream->codecpar, sampleAspectRatio, formatOut, &reader->convertsAnnexB);
     }
-    return create_format_from_source(
-        sourceFormat,
-        bridgeFormat,
-        replacementExtensions,
-        formatOut
-    );
+    return create_format_from_source(sourceFormat, bridgeFormat, replacementExtensions, formatOut);
 }
 
 PBFFmpegReader *PBFFmpegReaderAllocate(void) {
@@ -3998,10 +3536,7 @@ PBFFmpegReader *PBFFmpegReaderAllocate(void) {
     return reader;
 }
 
-void PBFFmpegReaderSetSourceReadMonitor(
-    PBFFmpegReader *reader,
-    PBFFmpegSourceReadMonitor *monitor
-) {
+void PBFFmpegReaderSetSourceReadMonitor(PBFFmpegReader *reader, PBFFmpegSourceReadMonitor *monitor) {
     if (reader) reader->sourceReadContext.monitor = monitor;
 }
 
@@ -4015,10 +3550,7 @@ static PBFFmpegMediaStreamCategory media_stream_category(enum AVMediaType type) 
 }
 
 static const char *media_stream_projection_kind(const AVCodecParameters *parameters) {
-    const AVPacketSideData *data = codec_side_data(
-        parameters,
-        AV_PKT_DATA_SPHERICAL
-    );
+    const AVPacketSideData *data = codec_side_data(parameters, AV_PKT_DATA_SPHERICAL);
     if (!data || data->size < sizeof(AVSphericalMapping)) return "unknown";
     const AVSphericalMapping *mapping = (const AVSphericalMapping *)data->data;
     switch (mapping->projection) {
@@ -4031,14 +3563,7 @@ static const char *media_stream_projection_kind(const AVCodecParameters *paramet
 }
 
 static double media_source_duration_seconds(const AVFormatContext *context) {
-    int videoIndex = av_find_best_stream(
-        (AVFormatContext *)context,
-        AVMEDIA_TYPE_VIDEO,
-        -1,
-        -1,
-        NULL,
-        0
-    );
+    int videoIndex = av_find_best_stream((AVFormatContext *)context, AVMEDIA_TYPE_VIDEO, -1, -1, NULL, 0);
     if (videoIndex >= 0) {
         const AVStream *stream = context->streams[videoIndex];
         if (stream->duration != AV_NOPTS_VALUE && stream->duration > 0) {
@@ -4050,11 +3575,7 @@ static double media_source_duration_seconds(const AVFormatContext *context) {
         : 0;
 }
 
-static void copy_media_information_text(
-    char *buffer,
-    size_t bufferSize,
-    const char *value
-) {
+static void copy_media_information_text(char *buffer, size_t bufferSize, const char *value) {
     if (!buffer || bufferSize == 0) return;
     snprintf(buffer, bufferSize, "%s", value ? value : "");
 }
@@ -4077,27 +3598,18 @@ static double samples_per_pixel_for_chroma(int log2ChromaWidth, int log2ChromaHe
 }
 
 static double samples_per_pixel_for_chroma420(void) {
-    return samples_per_pixel_for_chroma(
-        PB_CHROMA_LOG2_HALF_RESOLUTION,
-        PB_CHROMA_LOG2_HALF_RESOLUTION
-    );
+    return samples_per_pixel_for_chroma(PB_CHROMA_LOG2_HALF_RESOLUTION, PB_CHROMA_LOG2_HALF_RESOLUTION);
 }
 
 static double samples_per_pixel_for_h264_profile(int profile) {
     switch (profile) {
         case AV_PROFILE_H264_HIGH_422:
         case AV_PROFILE_H264_HIGH_422_INTRA:
-            return samples_per_pixel_for_chroma(
-                PB_CHROMA_LOG2_HALF_RESOLUTION,
-                PB_CHROMA_LOG2_FULL_RESOLUTION
-            );
+            return samples_per_pixel_for_chroma(PB_CHROMA_LOG2_HALF_RESOLUTION, PB_CHROMA_LOG2_FULL_RESOLUTION);
         case AV_PROFILE_H264_HIGH_444:
         case AV_PROFILE_H264_HIGH_444_PREDICTIVE:
         case AV_PROFILE_H264_HIGH_444_INTRA:
-            return samples_per_pixel_for_chroma(
-                PB_CHROMA_LOG2_FULL_RESOLUTION,
-                PB_CHROMA_LOG2_FULL_RESOLUTION
-            );
+            return samples_per_pixel_for_chroma(PB_CHROMA_LOG2_FULL_RESOLUTION, PB_CHROMA_LOG2_FULL_RESOLUTION);
         default:
             return samples_per_pixel_for_chroma420();
     }
@@ -4127,10 +3639,7 @@ static double decoded_bytes_per_pixel(const AVCodecParameters *parameters) {
     return samplesPerPixel * bytesPerSample;
 }
 
-static void fill_media_stream_storage(
-    PBFFmpegMediaStreamStorage *storage,
-    const AVStream *stream
-) {
+static void fill_media_stream_storage(PBFFmpegMediaStreamStorage *storage, const AVStream *stream) {
     const AVCodecParameters *parameters = stream->codecpar;
     storage->info.streamIndex = stream->index;
     storage->info.streamID = stream->id;
@@ -4170,28 +3679,10 @@ static void fill_media_stream_storage(
         sizeof(storage->codecName),
         descriptor ? descriptor->name : "unknown"
     );
-    const AVDictionaryEntry *language = av_dict_get(
-        stream->metadata,
-        "language",
-        NULL,
-        0
-    );
-    const AVDictionaryEntry *title = av_dict_get(
-        stream->metadata,
-        "title",
-        NULL,
-        0
-    );
-    copy_media_information_text(
-        storage->language,
-        sizeof(storage->language),
-        language ? language->value : ""
-    );
-    copy_media_information_text(
-        storage->title,
-        sizeof(storage->title),
-        title ? title->value : ""
-    );
+    const AVDictionaryEntry *language = av_dict_get(stream->metadata, "language", NULL, 0);
+    const AVDictionaryEntry *title = av_dict_get(stream->metadata, "title", NULL, 0);
+    copy_media_information_text(storage->language, sizeof(storage->language), language ? language->value : "");
+    copy_media_information_text(storage->title, sizeof(storage->title), title ? title->value : "");
     copy_media_information_text(
         storage->colorPrimaries,
         sizeof(storage->colorPrimaries),
@@ -4235,10 +3726,7 @@ static PBFFmpegMediaSourceInformation *copy_media_source_information(
     }
     information->streamCount = (int)context->nb_streams;
     if (information->streamCount > 0) {
-        information->streams = calloc(
-            (size_t)information->streamCount,
-            sizeof(*information->streams)
-        );
+        information->streams = calloc((size_t)information->streamCount, sizeof(*information->streams));
     }
     if (information->streamCount > 0 && !information->streams) {
         set_error(errorBuffer, errorBufferSize, "Unable to allocate media stream information");
@@ -4253,14 +3741,7 @@ static PBFFmpegMediaSourceInformation *copy_media_source_information(
     information->durationSeconds = media_source_duration_seconds(context);
     information->containerSupportsSourceFormatDescription =
         context_uses_mov_demuxer(context);
-    int videoStreamIndex = av_find_best_stream(
-        context,
-        AVMEDIA_TYPE_VIDEO,
-        -1,
-        -1,
-        NULL,
-        0
-    );
+    int videoStreamIndex = av_find_best_stream(context, AVMEDIA_TYPE_VIDEO, -1, -1, NULL, 0);
     PBVideoSourceFacts facts = video_source_facts(context, videoStreamIndex);
     information->dolbyVisionProfile = facts.dolbyVisionProfile;
     information->dolbyVisionCrossCompatibilityID =
@@ -4280,13 +3761,7 @@ PBFFmpegMediaSourceInformation *PBFFmpegMediaSourceInformationCreate(
     char *errorBuffer,
     size_t errorBufferSize
 ) {
-    return PBFFmpegMediaSourceInformationCreateWithSourceReadMonitor(
-        path,
-        NULL,
-        NULL,
-        errorBuffer,
-        errorBufferSize
-    );
+    return PBFFmpegMediaSourceInformationCreateWithSourceReadMonitor(path, NULL, NULL, errorBuffer, errorBufferSize);
 }
 
 PBFFmpegMediaSourceInformation *PBFFmpegMediaSourceInformationCreateWithSourceReadMonitor(
@@ -4318,11 +3793,7 @@ PBFFmpegMediaSourceInformation *PBFFmpegMediaSourceInformationCreateWithSourceRe
         return NULL;
     }
     PBStreamInformationRead informationRead = {0};
-    result = read_stream_information(
-        context,
-        &sourceReadContext,
-        &informationRead
-    );
+    result = read_stream_information(context, &sourceReadContext, &informationRead);
     if (result < 0) {
         set_av_error(errorBuffer, errorBufferSize, "Read media stream information", result);
         close_media_source(&context, &sourceReadContext);
@@ -4349,11 +3820,7 @@ PBFFmpegMediaSourceInformation *PBFFmpegMediaSourceInformationCreateWithSourceRe
         publish_source_bytes(&sourceReadContext);
     }
 
-    PBFFmpegMediaSourceInformation *information = copy_media_source_information(
-        context,
-        errorBuffer,
-        errorBufferSize
-    );
+    PBFFmpegMediaSourceInformation *information = copy_media_source_information(context, errorBuffer, errorBufferSize);
     close_media_source(&context, &sourceReadContext);
     return information;
 }
@@ -4405,31 +3872,20 @@ static PBFFmpegDemuxSource *create_demux_source(
     source->sourceReadContext = &source->readContexts[0];
     source->sourceReadContext->monitor = monitor;
     source->sourceReadContext->disc = disc;
-    source->formatContext = allocate_format_context(
-        &source->interrupted,
-        source->sourceReadContext
-    );
+    source->formatContext = allocate_format_context(&source->interrupted, source->sourceReadContext);
     if (!source->path || !source->formatContext) {
         set_error(errorBuffer, errorBufferSize, "Unable to allocate FFmpeg demux context");
         PBFFmpegDemuxSourceDestroy(source);
         return NULL;
     }
-    int result = open_media_source(
-        &source->formatContext,
-        path,
-        source->sourceReadContext
-    );
+    int result = open_media_source(&source->formatContext, path, source->sourceReadContext);
     if (result < 0) {
         set_av_error(errorBuffer, errorBufferSize, "Open demux media source", result);
         PBFFmpegDemuxSourceDestroy(source);
         return NULL;
     }
     PBStreamInformationRead informationRead = {0};
-    result = read_stream_information(
-        source->formatContext,
-        source->sourceReadContext,
-        &informationRead
-    );
+    result = read_stream_information(source->formatContext, source->sourceReadContext, &informationRead);
     if (result < 0) {
         set_av_error(errorBuffer, errorBufferSize, "Read demux stream information", result);
         PBFFmpegDemuxSourceDestroy(source);
@@ -4443,11 +3899,7 @@ static PBFFmpegDemuxSource *create_demux_source(
         }
     }
     if (needsAudioProbe && informationRead.skippedProbe) {
-        result = finalize_stream_information(
-            source->formatContext,
-            source->sourceReadContext,
-            true
-        );
+        result = finalize_stream_information(source->formatContext, source->sourceReadContext, true);
         if (result < 0) {
             set_av_error(errorBuffer, errorBufferSize, "Read demux audio information", result);
             PBFFmpegDemuxSourceDestroy(source);
@@ -4455,10 +3907,7 @@ static PBFFmpegDemuxSource *create_demux_source(
         }
     }
     if (needsAudioProbe) {
-        probe_delayed_audio_parameters(
-            source->formatContext,
-            source->sourceReadContext->monitor
-        );
+        probe_delayed_audio_parameters(source->formatContext, source->sourceReadContext->monitor);
         publish_source_bytes(source->sourceReadContext);
         result = monitored_avformat_seek_file(
             source->sourceReadContext->monitor,
@@ -4497,28 +3946,12 @@ static PBFFmpegDemuxSource *create_demux_source(
     source->queueCount = source->formatContext->nb_streams;
     if (source->queueCount > 0) {
         source->queues = calloc(source->queueCount, sizeof(*source->queues));
-        source->lastQueuedTimestamps = malloc(
-            source->queueCount * sizeof(*source->lastQueuedTimestamps)
-        );
-        source->replayThroughTimestamps = malloc(
-            source->queueCount * sizeof(*source->replayThroughTimestamps)
-        );
-        source->replayCaughtUp = calloc(
-            source->queueCount,
-            sizeof(*source->replayCaughtUp)
-        );
-        source->historyHeads = calloc(
-            source->queueCount,
-            sizeof(*source->historyHeads)
-        );
-        source->historyTails = calloc(
-            source->queueCount,
-            sizeof(*source->historyTails)
-        );
-        source->historyByteCounts = calloc(
-            source->queueCount,
-            sizeof(*source->historyByteCounts)
-        );
+        source->lastQueuedTimestamps = malloc(source->queueCount * sizeof(*source->lastQueuedTimestamps));
+        source->replayThroughTimestamps = malloc(source->queueCount * sizeof(*source->replayThroughTimestamps));
+        source->replayCaughtUp = calloc(source->queueCount, sizeof(*source->replayCaughtUp));
+        source->historyHeads = calloc(source->queueCount, sizeof(*source->historyHeads));
+        source->historyTails = calloc(source->queueCount, sizeof(*source->historyTails));
+        source->historyByteCounts = calloc(source->queueCount, sizeof(*source->historyByteCounts));
     }
     if (source->queueCount > 0 &&
         (!source->queues || !source->lastQueuedTimestamps ||
@@ -4542,14 +3975,7 @@ static PBFFmpegDemuxSource *create_demux_source(
         int64_t length = avio_size(source->formatContext->pb);
         if (length > 0) source->knownByteLength = length;
     }
-    source->videoStreamIndex = av_find_best_stream(
-        source->formatContext,
-        AVMEDIA_TYPE_VIDEO,
-        -1,
-        -1,
-        NULL,
-        0
-    );
+    source->videoStreamIndex = av_find_best_stream(source->formatContext, AVMEDIA_TYPE_VIDEO, -1, -1, NULL, 0);
     source->prebuffersAudio = true;
     return source;
 }
@@ -4576,20 +4002,14 @@ PBFFmpegDemuxSource *PBFFmpegDemuxSourceCreateWithDisc(
                                monitor, errorBuffer, errorBufferSize);
 }
 
-bool PBFFmpegDemuxSourceInterruptTargetsOwnReadContext(
-    const PBFFmpegDemuxSource *source
-) {
+bool PBFFmpegDemuxSourceInterruptTargetsOwnReadContext(const PBFFmpegDemuxSource *source) {
     return source && source->formatContext &&
         source->formatContext->interrupt_callback.opaque == source->sourceReadContext;
 }
 
 void PBFFmpegDemuxSourceInterrupt(PBFFmpegDemuxSource *source) {
     if (!source) return;
-    atomic_store_explicit(
-        &source->permanentlyInterrupted,
-        true,
-        memory_order_seq_cst
-    );
+    atomic_store_explicit(&source->permanentlyInterrupted, true, memory_order_seq_cst);
     atomic_store_explicit(&source->interrupted, true, memory_order_seq_cst);
     if (source->sourceReadContext && source->sourceReadContext->disc) {
         PBBlurayReaderSetInterrupted(source->sourceReadContext->disc, true);
@@ -4633,19 +4053,10 @@ PBFFmpegMediaSourceInformation *PBFFmpegDemuxSourceCopyInformation(
         set_error(errorBuffer, errorBufferSize, "Invalid FFmpeg demux source information call");
         return NULL;
     }
-    return copy_media_source_information(
-        source->formatContext,
-        errorBuffer,
-        errorBufferSize
-    );
+    return copy_media_source_information(source->formatContext, errorBuffer, errorBufferSize);
 }
 
-bool PBFFmpegDemuxSourceSeek(
-    PBFFmpegDemuxSource *source,
-    double seconds,
-    char *errorBuffer,
-    size_t errorBufferSize
-) {
+bool PBFFmpegDemuxSourceSeek(PBFFmpegDemuxSource *source, double seconds, char *errorBuffer, size_t errorBufferSize) {
     if (!source || !source->formatContext || !isfinite(seconds) || seconds < 0) {
         set_error(errorBuffer, errorBufferSize, "Invalid FFmpeg demux seek call");
         return false;
@@ -4684,9 +4095,7 @@ bool PBFFmpegDemuxSourceSeek(
     return true;
 }
 
-double PBFFmpegDemuxSourceGetBufferedDurationSeconds(
-    PBFFmpegDemuxSource *source
-) {
+double PBFFmpegDemuxSourceGetBufferedDurationSeconds(PBFFmpegDemuxSource *source) {
     if (!source) return 0;
     pthread_mutex_lock(&source->lock);
     int64_t shortest = INT64_MAX;
@@ -4703,9 +4112,7 @@ double PBFFmpegDemuxSourceGetBufferedDurationSeconds(
     return found ? (double)shortest / AV_TIME_BASE : 0;
 }
 
-double PBFFmpegDemuxSourceGetBufferTargetDurationSeconds(
-    PBFFmpegDemuxSource *source
-) {
+double PBFFmpegDemuxSourceGetBufferTargetDurationSeconds(PBFFmpegDemuxSource *source) {
     if (!source) return 0;
     pthread_mutex_lock(&source->lock);
     double seconds = source->bufferConfiguration.targetDurationSeconds;
@@ -4713,9 +4120,7 @@ double PBFFmpegDemuxSourceGetBufferTargetDurationSeconds(
     return seconds;
 }
 
-int64_t PBFFmpegDemuxSourceGetForwardBufferedByteCount(
-    PBFFmpegDemuxSource *source
-) {
+int64_t PBFFmpegDemuxSourceGetForwardBufferedByteCount(PBFFmpegDemuxSource *source) {
     if (!source) return 0;
     pthread_mutex_lock(&source->lock);
     int64_t count = source->forwardBufferedByteCount;
@@ -4745,9 +4150,7 @@ bool PBFFmpegHasInputProtocol(const char *name) {
 }
 #endif
 
-int64_t PBFFmpegDemuxSourceGetAuxiliaryBufferedByteCount(
-    PBFFmpegDemuxSource *source
-) {
+int64_t PBFFmpegDemuxSourceGetAuxiliaryBufferedByteCount(PBFFmpegDemuxSource *source) {
     if (!source) return 0;
     pthread_mutex_lock(&source->lock);
     int64_t count = source->auxiliaryBufferedByteCount;
@@ -4762,10 +4165,7 @@ double PBFFmpegDemuxSourceGetStartTimeSeconds(PBFFmpegDemuxSource *source) {
     return (double)start / (double)AV_TIME_BASE;
 }
 
-double PBFFmpegDemuxSourceGetQueueHeadSeconds(
-    PBFFmpegDemuxSource *source,
-    int streamIndex
-) {
+double PBFFmpegDemuxSourceGetQueueHeadSeconds(PBFFmpegDemuxSource *source, int streamIndex) {
     if (!source || streamIndex < 0 ||
         (unsigned int)streamIndex >= source->queueCount) return AV_NOPTS_VALUE;
     pthread_mutex_lock(&source->lock);
@@ -4776,11 +4176,7 @@ double PBFFmpegDemuxSourceGetQueueHeadSeconds(
     return (double)timestamp / (double)AV_TIME_BASE;
 }
 
-double PBFFmpegDemuxSourceGetDeliveryStartSeconds(
-    PBFFmpegDemuxSource *source,
-    int streamIndex,
-    double minimumSeconds
-) {
+double PBFFmpegDemuxSourceGetDeliveryStartSeconds(PBFFmpegDemuxSource *source, int streamIndex, double minimumSeconds) {
     if (!source || streamIndex < 0 ||
         (unsigned int)streamIndex >= source->queueCount ||
         !isfinite(minimumSeconds)) return NAN;
@@ -4858,10 +4254,7 @@ void PBFFmpegDemuxSourceGetStreamCoverage(
     pthread_mutex_unlock(&source->lock);
 }
 
-int64_t PBFFmpegDemuxSourceGetQueuedPacketCount(
-    PBFFmpegDemuxSource *source,
-    int streamIndex
-) {
+int64_t PBFFmpegDemuxSourceGetQueuedPacketCount(PBFFmpegDemuxSource *source, int streamIndex) {
     if (!source || streamIndex < 0 ||
         (unsigned int)streamIndex >= source->queueCount) return 0;
     pthread_mutex_lock(&source->lock);
@@ -4874,10 +4267,7 @@ int64_t PBFFmpegDemuxSourceGetQueuedPacketCount(
     return count;
 }
 
-uint64_t PBFFmpegDemuxSourceGetDroppedPacketCount(
-    PBFFmpegDemuxSource *source,
-    int streamIndex
-) {
+uint64_t PBFFmpegDemuxSourceGetDroppedPacketCount(PBFFmpegDemuxSource *source, int streamIndex) {
     if (!source || streamIndex < 0 ||
         (unsigned int)streamIndex >= source->queueCount) return 0;
     pthread_mutex_lock(&source->lock);
@@ -4886,9 +4276,7 @@ uint64_t PBFFmpegDemuxSourceGetDroppedPacketCount(
     return count;
 }
 
-int64_t PBFFmpegDemuxSourceGetForwardBufferByteLimit(
-    PBFFmpegDemuxSource *source
-) {
+int64_t PBFFmpegDemuxSourceGetForwardBufferByteLimit(PBFFmpegDemuxSource *source) {
     if (!source) return 0;
     pthread_mutex_lock(&source->lock);
     int64_t limit = source->bufferConfiguration.forwardByteLimit;
@@ -4896,9 +4284,7 @@ int64_t PBFFmpegDemuxSourceGetForwardBufferByteLimit(
     return limit;
 }
 
-int64_t PBFFmpegDemuxSourceGetRetainedByteCount(
-    PBFFmpegDemuxSource *source
-) {
+int64_t PBFFmpegDemuxSourceGetRetainedByteCount(PBFFmpegDemuxSource *source) {
     if (!source) return 0;
     pthread_mutex_lock(&source->lock);
     int64_t retained = source->retainedByteCount;
@@ -4906,9 +4292,7 @@ int64_t PBFFmpegDemuxSourceGetRetainedByteCount(
     return retained;
 }
 
-int64_t PBFFmpegDemuxSourceGetBackwardBufferByteLimit(
-    PBFFmpegDemuxSource *source
-) {
+int64_t PBFFmpegDemuxSourceGetBackwardBufferByteLimit(PBFFmpegDemuxSource *source) {
     if (!source) return 0;
     pthread_mutex_lock(&source->lock);
     int64_t limit = source->bufferConfiguration.backwardByteLimit;
@@ -4916,9 +4300,7 @@ int64_t PBFFmpegDemuxSourceGetBackwardBufferByteLimit(
     return limit;
 }
 
-PBFFmpegDemuxBufferMode PBFFmpegDemuxSourceGetBufferMode(
-    PBFFmpegDemuxSource *source
-) {
+PBFFmpegDemuxBufferMode PBFFmpegDemuxSourceGetBufferMode(PBFFmpegDemuxSource *source) {
     if (!source) return PBFFmpegDemuxBufferModeNone;
     pthread_mutex_lock(&source->lock);
     PBFFmpegDemuxBufferMode mode = source->bufferConfiguration.mode;
@@ -4926,9 +4308,7 @@ PBFFmpegDemuxBufferMode PBFFmpegDemuxSourceGetBufferMode(
     return mode;
 }
 
-uint64_t PBFFmpegDemuxSourceGetReadFrameCount(
-    PBFFmpegDemuxSource *source
-) {
+uint64_t PBFFmpegDemuxSourceGetReadFrameCount(PBFFmpegDemuxSource *source) {
     if (!source) return 0;
     pthread_mutex_lock(&source->lock);
     uint64_t count = source->readFrameCount;
@@ -4936,9 +4316,7 @@ uint64_t PBFFmpegDemuxSourceGetReadFrameCount(
     return count;
 }
 
-uint32_t PBFFmpegDemuxSourceGetSubscriberCount(
-    PBFFmpegDemuxSource *source
-) {
+uint32_t PBFFmpegDemuxSourceGetSubscriberCount(PBFFmpegDemuxSource *source) {
     if (!source) return 0;
     pthread_mutex_lock(&source->lock);
     uint32_t count = 0;
@@ -4951,9 +4329,7 @@ uint32_t PBFFmpegDemuxSourceGetSubscriberCount(
     return count;
 }
 
-unsigned int PBFFmpegDemuxSourceGetReconnectAttemptCount(
-    PBFFmpegDemuxSource *source
-) {
+unsigned int PBFFmpegDemuxSourceGetReconnectAttemptCount(PBFFmpegDemuxSource *source) {
     if (!source) return 0;
     pthread_mutex_lock(&source->lock);
     unsigned int count = source->reconnectAttemptCount;
@@ -4961,23 +4337,17 @@ unsigned int PBFFmpegDemuxSourceGetReconnectAttemptCount(
     return count;
 }
 
-void PBFFmpegMediaSourceInformationDestroy(
-    PBFFmpegMediaSourceInformation *information
-) {
+void PBFFmpegMediaSourceInformationDestroy(PBFFmpegMediaSourceInformation *information) {
     if (!information) return;
     free(information->streams);
     free(information);
 }
 
-const char *PBFFmpegMediaSourceInformationGetContainerFormat(
-    const PBFFmpegMediaSourceInformation *information
-) {
+const char *PBFFmpegMediaSourceInformationGetContainerFormat(const PBFFmpegMediaSourceInformation *information) {
     return information ? information->containerFormat : "unknown";
 }
 
-double PBFFmpegMediaSourceInformationGetDurationSeconds(
-    const PBFFmpegMediaSourceInformation *information
-) {
+double PBFFmpegMediaSourceInformationGetDurationSeconds(const PBFFmpegMediaSourceInformation *information) {
     return information ? information->durationSeconds : 0;
 }
 
@@ -4989,9 +4359,7 @@ bool PBFFmpegMediaSourceInformationContainerSupportsSourceFormatDescription(
         : false;
 }
 
-int PBFFmpegMediaSourceInformationGetDolbyVisionProfile(
-    const PBFFmpegMediaSourceInformation *information
-) {
+int PBFFmpegMediaSourceInformationGetDolbyVisionProfile(const PBFFmpegMediaSourceInformation *information) {
     return information ? information->dolbyVisionProfile : 0;
 }
 
@@ -5001,21 +4369,15 @@ int PBFFmpegMediaSourceInformationGetDolbyVisionCrossCompatibilityID(
     return information ? information->dolbyVisionCrossCompatibilityID : 0;
 }
 
-bool PBFFmpegMediaSourceInformationDolbyVisionHasEnhancementLayer(
-    const PBFFmpegMediaSourceInformation *information
-) {
+bool PBFFmpegMediaSourceInformationDolbyVisionHasEnhancementLayer(const PBFFmpegMediaSourceInformation *information) {
     return information ? information->dolbyVisionHasEnhancementLayer : false;
 }
 
-bool PBFFmpegMediaSourceInformationHasStereoVideoEnhancementLayer(
-    const PBFFmpegMediaSourceInformation *information
-) {
+bool PBFFmpegMediaSourceInformationHasStereoVideoEnhancementLayer(const PBFFmpegMediaSourceInformation *information) {
     return information ? information->hasStereoVideoEnhancementLayer : false;
 }
 
-int PBFFmpegMediaSourceInformationGetStreamCount(
-    const PBFFmpegMediaSourceInformation *information
-) {
+int PBFFmpegMediaSourceInformationGetStreamCount(const PBFFmpegMediaSourceInformation *information) {
     return information ? information->streamCount : 0;
 }
 
@@ -5043,38 +4405,14 @@ bool PBFFmpegMediaSourceInformationCopyStream(
     if (!information || ordinal < 0 || ordinal >= information->streamCount) return false;
     const PBFFmpegMediaStreamStorage *stream = &information->streams[ordinal];
     if (infoOut) *infoOut = stream->info;
-    copy_media_information_text(
-        codecNameBuffer,
-        codecNameBufferSize,
-        stream->codecName
-    );
+    copy_media_information_text(codecNameBuffer, codecNameBufferSize, stream->codecName);
     copy_media_information_text(languageBuffer, languageBufferSize, stream->language);
     copy_media_information_text(titleBuffer, titleBufferSize, stream->title);
-    copy_media_information_text(
-        colorPrimariesBuffer,
-        colorPrimariesBufferSize,
-        stream->colorPrimaries
-    );
-    copy_media_information_text(
-        transferFunctionBuffer,
-        transferFunctionBufferSize,
-        stream->transferFunction
-    );
-    copy_media_information_text(
-        yCbCrMatrixBuffer,
-        yCbCrMatrixBufferSize,
-        stream->yCbCrMatrix
-    );
-    copy_media_information_text(
-        colorRangeBuffer,
-        colorRangeBufferSize,
-        stream->colorRange
-    );
-    copy_media_information_text(
-        projectionKindBuffer,
-        projectionKindBufferSize,
-        stream->projectionKind
-    );
+    copy_media_information_text(colorPrimariesBuffer, colorPrimariesBufferSize, stream->colorPrimaries);
+    copy_media_information_text(transferFunctionBuffer, transferFunctionBufferSize, stream->transferFunction);
+    copy_media_information_text(yCbCrMatrixBuffer, yCbCrMatrixBufferSize, stream->yCbCrMatrix);
+    copy_media_information_text(colorRangeBuffer, colorRangeBufferSize, stream->colorRange);
+    copy_media_information_text(projectionKindBuffer, projectionKindBufferSize, stream->projectionKind);
     return true;
 }
 
@@ -5094,9 +4432,7 @@ static bool configure_video_reader(
     reader->mode = mode;
     reader->videoStreamIndex = -1;
     int result = 0;
-    reader->videoStreamIndex = av_find_best_stream(
-        reader->formatContext, AVMEDIA_TYPE_VIDEO, -1, -1, NULL, 0
-    );
+    reader->videoStreamIndex = av_find_best_stream(reader->formatContext, AVMEDIA_TYPE_VIDEO, -1, -1, NULL, 0);
     if (reader->videoStreamIndex < 0) {
         set_error(errorBuffer, errorBufferSize, "The selected source has no video stream");
         return false;
@@ -5172,11 +4508,7 @@ static bool configure_video_reader(
         if (dovi_declaration_shape(stream->codecpar) == PBDOVIDeclarationUnknown) {
             char declaration[256];
             char message[512];
-            describe_dovi_declaration(
-                stream->codecpar,
-                declaration,
-                sizeof(declaration)
-            );
+            describe_dovi_declaration(stream->codecpar, declaration, sizeof(declaration));
             snprintf(
                 message,
                 sizeof(message),
@@ -5212,28 +4544,13 @@ static bool configure_video_reader(
         result = bootstrap_video_extradata(reader, stream, errorBuffer, errorBufferSize);
         if (result < 0) return false;
         reader->usedBitstreamExtradataBootstrap = neededBitstreamBootstrap;
-        result = configure_dolby_vision_base_layer_split(
-            reader,
-            stream,
-            errorBuffer,
-            errorBufferSize
-        );
+        result = configure_dolby_vision_base_layer_split(reader, stream, errorBuffer, errorBufferSize);
         if (result < 0) return false;
         if (cancellation_requested(&reader->cancelled)) return false;
-        OSStatus status = PBFFmpegVideoFormatDescriptionCreate(
-            reader,
-            NULL,
-            NULL,
-            NULL,
-            &reader->compressedFormat
-        );
+        OSStatus status = PBFFmpegVideoFormatDescriptionCreate(reader, NULL, NULL, NULL, &reader->compressedFormat);
         if (status != noErr) {
             char declaration[256];
-            describe_dovi_declaration(
-                stream->codecpar,
-                declaration,
-                sizeof(declaration)
-            );
+            describe_dovi_declaration(stream->codecpar, declaration, sizeof(declaration));
             char message[512];
             snprintf(
                 message,
@@ -5328,40 +4645,22 @@ bool PBFFmpegReaderOpen(
         set_error(errorBuffer, errorBufferSize, "Invalid FFmpeg reader call");
         return false;
     }
-    reader->formatContext = allocate_format_context(
-        &reader->cancelled,
-        &reader->sourceReadContext
-    );
+    reader->formatContext = allocate_format_context(&reader->cancelled, &reader->sourceReadContext);
     if (!reader->formatContext) {
         set_error(errorBuffer, errorBufferSize, "Unable to allocate FFmpeg format context");
         return false;
     }
-    int result = open_media_source(
-        &reader->formatContext,
-        path,
-        &reader->sourceReadContext
-    );
+    int result = open_media_source(&reader->formatContext, path, &reader->sourceReadContext);
     if (result < 0) {
         set_av_error(errorBuffer, errorBufferSize, "Open media source", result);
         return false;
     }
-    result = read_stream_information(
-        reader->formatContext,
-        &reader->sourceReadContext,
-        NULL
-    );
+    result = read_stream_information(reader->formatContext, &reader->sourceReadContext, NULL);
     if (result < 0) {
         set_av_error(errorBuffer, errorBufferSize, "Read stream information", result);
         return false;
     }
-    return configure_video_reader(
-        reader,
-        mode,
-        startSeconds,
-        true,
-        errorBuffer,
-        errorBufferSize
-    );
+    return configure_video_reader(reader, mode, startSeconds, true, errorBuffer, errorBufferSize);
 }
 
 bool PBFFmpegReaderOpenWithDemuxSource(
@@ -5377,14 +4676,7 @@ bool PBFFmpegReaderOpenWithDemuxSource(
     }
     reader->demuxSource = source;
     reader->formatContext = source->formatContext;
-    bool opened = configure_video_reader(
-        reader,
-        mode,
-        0,
-        false,
-        errorBuffer,
-        errorBufferSize
-    );
+    bool opened = configure_video_reader(reader, mode, 0, false, errorBuffer, errorBufferSize);
     if (opened && !begin_demux_source_prefetch(source)) {
         set_error(errorBuffer, errorBufferSize, "Unable to start FFmpeg demux prefetch");
         return false;
@@ -5449,19 +4741,13 @@ void PBFFmpegReaderDestroy(PBFFmpegReader *reader) {
     free(reader);
 }
 
-PBFFmpegMediaSourceInformation *PBFFmpegReaderCopyMediaSourceInformation(
-    const PBFFmpegReader *reader
-) {
+PBFFmpegMediaSourceInformation *PBFFmpegReaderCopyMediaSourceInformation(const PBFFmpegReader *reader) {
     if (!reader) return NULL;
     if (reader->demuxSource) {
         pthread_mutex_lock(&reader->demuxSource->lock);
         PBFFmpegMediaSourceInformation *information =
             reader->demuxSource->formatContext
-                ? copy_media_source_information(
-                    reader->demuxSource->formatContext,
-                    NULL,
-                    0
-                )
+                ? copy_media_source_information(reader->demuxSource->formatContext, NULL, 0)
                 : NULL;
         pthread_mutex_unlock(&reader->demuxSource->lock);
         return information;
@@ -5500,10 +4786,7 @@ bool PBFFmpegReaderIsMVHEVC(const PBFFmpegReader *reader) {
         return false;
     }
     CFArrayRef tagCollections = NULL;
-    OSStatus status = CMVideoFormatDescriptionCopyTagCollectionArray(
-        reader->compressedFormat,
-        &tagCollections
-    );
+    OSStatus status = CMVideoFormatDescriptionCopyTagCollectionArray(reader->compressedFormat, &tagCollections);
     bool isMVHEVC = status == noErr &&
         tagCollections != NULL &&
         CFArrayGetCount(tagCollections) > 1;
@@ -5511,11 +4794,7 @@ bool PBFFmpegReaderIsMVHEVC(const PBFFmpegReader *reader) {
     return isMVHEVC;
 }
 
-static uint8_t *copy_annexb_as_length_prefixed(
-    const uint8_t *source,
-    size_t sourceSize,
-    size_t *outputSize
-) {
+static uint8_t *copy_annexb_as_length_prefixed(const uint8_t *source, size_t sourceSize, size_t *outputSize) {
     if (sourceSize > (SIZE_MAX - 4) / 2) return NULL;
     uint8_t *output = malloc(sourceSize * 2 + 4);
     if (!output) return NULL;
@@ -5559,17 +4838,8 @@ static int read_next_source_video_packet(PBFFmpegReader *reader) {
             av_packet_free(buffered);
         } else {
             result = reader->demuxSource
-                ? copy_next_demux_packet(
-                    reader->demuxSource,
-                    reader->videoStreamIndex,
-                    &reader->cancelled,
-                    packet
-                )
-                : monitored_av_read_frame(
-                    reader->sourceReadContext.monitor,
-                    reader->formatContext,
-                    packet
-                );
+                ? copy_next_demux_packet(reader->demuxSource, reader->videoStreamIndex, &reader->cancelled, packet)
+                : monitored_av_read_frame(reader->sourceReadContext.monitor, reader->formatContext, packet);
             if (!reader->demuxSource) publish_source_bytes(&reader->sourceReadContext);
         }
         if (result < 0) return result;
@@ -5591,22 +4861,14 @@ static int read_next_compressed_video_packet(
     }
 
     while (true) {
-        int result = av_bsf_receive_packet(
-            reader->dolbyVisionSplitFilter,
-            reader->filteredPacket
-        );
+        int result = av_bsf_receive_packet(reader->dolbyVisionSplitFilter, reader->filteredPacket);
         if (result == 0) {
             *packetOut = reader->filteredPacket;
             return 0;
         }
         if (result == AVERROR_EOF) return result;
         if (result != AVERROR(EAGAIN)) {
-            set_av_error(
-                errorBuffer,
-                errorBufferSize,
-                "Read Dolby Vision Profile 7 base layer",
-                result
-            );
+            set_av_error(errorBuffer, errorBufferSize, "Read Dolby Vision Profile 7 base layer", result);
             return result;
         }
 
@@ -5615,12 +4877,7 @@ static int read_next_compressed_video_packet(
             result = av_bsf_send_packet(reader->dolbyVisionSplitFilter, NULL);
             reader->filterDrained = true;
             if (result < 0 && result != AVERROR_EOF) {
-                set_av_error(
-                    errorBuffer,
-                    errorBufferSize,
-                    "Finish Dolby Vision Profile 7 base-layer split",
-                    result
-                );
+                set_av_error(errorBuffer, errorBufferSize, "Finish Dolby Vision Profile 7 base-layer split", result);
                 return result;
             }
             continue;
@@ -5633,12 +4890,7 @@ static int read_next_compressed_video_packet(
                 return result;
             }
             if (result != AVERROR_EOF) {
-                set_av_error(
-                    errorBuffer,
-                    errorBufferSize,
-                    "Read Dolby Vision Profile 7 source packet",
-                    result
-                );
+                set_av_error(errorBuffer, errorBufferSize, "Read Dolby Vision Profile 7 source packet", result);
                 return result;
             }
             reader->inputEnded = true;
@@ -5647,12 +4899,7 @@ static int read_next_compressed_video_packet(
         result = av_bsf_send_packet(reader->dolbyVisionSplitFilter, reader->packet);
         av_packet_unref(reader->packet);
         if (result < 0) {
-            set_av_error(
-                errorBuffer,
-                errorBufferSize,
-                "Prepare Dolby Vision Profile 7 base-layer packet",
-                result
-            );
+            set_av_error(errorBuffer, errorBufferSize, "Prepare Dolby Vision Profile 7 base-layer packet", result);
             return result;
         }
     }
@@ -5766,24 +5013,14 @@ static PBFFmpegReadResult copy_compressed_sample(
             return PBFFmpegReadResultCancelled;
         }
         AVPacket *packet = NULL;
-        int readResult = read_next_compressed_video_packet(
-            reader,
-            &packet,
-            errorBuffer,
-            errorBufferSize
-        );
+        int readResult = read_next_compressed_video_packet(reader, &packet, errorBuffer, errorBufferSize);
         if (readResult < 0) {
             if (readResult == AVERROR_EXIT
                 || atomic_load_explicit(&reader->cancelled, memory_order_relaxed)) {
                 return PBFFmpegReadResultCancelled;
             }
             if (readResult != AVERROR_EOF) {
-                set_av_error(
-                    errorBuffer,
-                    errorBufferSize,
-                    "Read demuxed video packet",
-                    readResult
-                );
+                set_av_error(errorBuffer, errorBufferSize, "Read demuxed video packet", readResult);
                 reader->lastActiveFailureCause =
                     active_failure_cause_for_av_error(readResult);
                 return PBFFmpegReadResultError;
@@ -5808,9 +5045,7 @@ static PBFFmpegReadResult copy_compressed_sample(
         }
         uint8_t *convertedBytes = NULL;
         if (reader->convertsAnnexB) {
-            convertedBytes = copy_annexb_as_length_prefixed(
-                sampleBytes, sampleByteCount, &sampleByteCount
-            );
+            convertedBytes = copy_annexb_as_length_prefixed(sampleBytes, sampleByteCount, &sampleByteCount);
             if (!convertedBytes) {
                 free(preparedBytes);
                 av_packet_unref(packet);
@@ -5909,9 +5144,7 @@ PBFFmpegReadResult PBFFmpegReaderCopyNextSample(
     return copy_compressed_sample(reader, sampleOut, errorBuffer, errorBufferSize);
 }
 
-PBFFmpegActiveFailureCause PBFFmpegReaderGetLastActiveFailureCause(
-    const PBFFmpegReader *reader
-) {
+PBFFmpegActiveFailureCause PBFFmpegReaderGetLastActiveFailureCause(const PBFFmpegReader *reader) {
     return reader
         ? reader->lastActiveFailureCause
         : PBFFmpegActiveFailureCauseNone;
@@ -5929,9 +5162,7 @@ const char *PBFFmpegReaderGetCodecName(const PBFFmpegReader *reader) {
     return reader ? reader->codecName : "unknown";
 }
 
-bool PBFFmpegReaderOpenFailedWithUnsupportedVideoCodec(
-    const PBFFmpegReader *reader
-) {
+bool PBFFmpegReaderOpenFailedWithUnsupportedVideoCodec(const PBFFmpegReader *reader) {
     return reader && reader->unsupportedVideoCodec;
 }
 
@@ -5996,10 +5227,7 @@ PBFFmpegAudioReader *PBFFmpegAudioReaderAllocate(void) {
     return reader;
 }
 
-void PBFFmpegAudioReaderSetSourceReadMonitor(
-    PBFFmpegAudioReader *reader,
-    PBFFmpegSourceReadMonitor *monitor
-) {
+void PBFFmpegAudioReaderSetSourceReadMonitor(PBFFmpegAudioReader *reader, PBFFmpegSourceReadMonitor *monitor) {
     if (reader) reader->sourceReadContext.monitor = monitor;
 }
 
@@ -6141,11 +5369,7 @@ static bool configure_audio_reader(
                 &reader->cancelled,
                 reader->sourceReadContext.monitor
             )) {
-            set_error(
-                errorBuffer,
-                errorBufferSize,
-                "Audio stream parameters are unavailable after extended probe"
-            );
+            set_error(errorBuffer, errorBufferSize, "Audio stream parameters are unavailable after extended probe");
             return false;
         }
         reader->audioStreamIndex = preferredStreamIndex;
@@ -6164,11 +5388,7 @@ static bool configure_audio_reader(
         }
     }
     if (reader->audioStreamIndex < 0) {
-        set_audio_stream_selection_error(
-            reader->formatContext,
-            errorBuffer,
-            errorBufferSize
-        );
+        set_audio_stream_selection_error(reader->formatContext, errorBuffer, errorBufferSize);
         return false;
     }
     if (reader->demuxSource &&
@@ -6190,12 +5410,7 @@ static bool configure_audio_reader(
     }
     reader->sampleRate = stream->codecpar->sample_rate;
     reader->channelCount = stream->codecpar->ch_layout.nb_channels;
-    snprintf(
-        reader->codecName,
-        sizeof(reader->codecName),
-        "%s",
-        avcodec_get_name(stream->codecpar->codec_id)
-    );
+    snprintf(reader->codecName, sizeof(reader->codecName), "%s", avcodec_get_name(stream->codecpar->codec_id));
     if (reader->sampleRate <= 0 || reader->channelCount <= 0) {
         set_error(errorBuffer, errorBufferSize, "Audio stream has invalid sample rate or channel layout");
         return false;
@@ -6310,15 +5525,7 @@ bool PBFFmpegAudioReaderOpen(
         errorBufferSize
     );
     if (result < 0) return false;
-    return configure_audio_reader(
-        reader,
-        startSeconds,
-        preferredStreamIndex,
-        true,
-        path,
-        errorBuffer,
-        errorBufferSize
-    );
+    return configure_audio_reader(reader, startSeconds, preferredStreamIndex, true, path, errorBuffer, errorBufferSize);
 }
 
 bool PBFFmpegAudioReaderOpenWithDemuxSource(
@@ -6356,11 +5563,7 @@ bool PBFFmpegAudioReaderOpenWithDemuxSource(
             : 0;
         int64_t threshold = containerStart + (int64_t)(startSeconds * AV_TIME_BASE);
         pthread_mutex_lock(&source->lock);
-        replay_stream_history_locked(
-            source,
-            (unsigned int)reader->audioStreamIndex,
-            threshold
-        );
+        replay_stream_history_locked(source, (unsigned int)reader->audioStreamIndex, threshold);
         pthread_mutex_unlock(&source->lock);
     }
     if (opened) {
@@ -6428,10 +5631,7 @@ void PBFFmpegAudioReaderDestroy(PBFFmpegAudioReader *reader) {
     av_packet_free(&reader->packet);
     if (reader->demuxSource) {
         return_packet_node_list(reader->demuxSource, &reader->demuxPacketBatch);
-        return_packet_node_list(
-            reader->demuxSource,
-            &reader->consumedDemuxPacketBatch
-        );
+        return_packet_node_list(reader->demuxSource, &reader->consumedDemuxPacketBatch);
         unsubscribe_from_demux_stream(reader->demuxSource, reader->audioStreamIndex);
     } else {
         close_media_source(&reader->formatContext, &reader->sourceReadContext);
@@ -6448,10 +5648,7 @@ static int decoded_audio_minimum_buffer_frames(const PBFFmpegAudioReader *reader
     return frames > 0 ? frames : 1;
 }
 
-static int read_next_audio_packet(
-    PBFFmpegAudioReader *reader,
-    AVPacket *packet
-) {
+static int read_next_audio_packet(PBFFmpegAudioReader *reader, AVPacket *packet) {
     while (true) {
         int result = reader->demuxSource
             ? copy_next_demux_packet_batch(
@@ -6462,11 +5659,7 @@ static int read_next_audio_packet(
                 &reader->consumedDemuxPacketBatch,
                 packet
             )
-            : monitored_av_read_frame(
-                reader->sourceReadContext.monitor,
-                reader->formatContext,
-                packet
-            );
+            : monitored_av_read_frame(reader->sourceReadContext.monitor, reader->formatContext, packet);
         if (!reader->demuxSource) publish_source_bytes(&reader->sourceReadContext);
         if (result < 0) return result;
         if (packet->pts == AV_NOPTS_VALUE || packet->pts >= reader->skipUntilTimestamp) {
@@ -6504,19 +5697,12 @@ static int aggregate_truehd_decoder_packet(PBFFmpegAudioReader *reader) {
             continue;
         }
         int packetSize = reader->packet->size;
-        result = av_grow_packet(
-            reader->packet,
-            reader->decoderBatchPacket->size
-        );
+        result = av_grow_packet(reader->packet, reader->decoderBatchPacket->size);
         if (result < 0) {
             av_packet_unref(reader->decoderBatchPacket);
             return result;
         }
-        memcpy(
-            reader->packet->data + packetSize,
-            reader->decoderBatchPacket->data,
-            reader->decoderBatchPacket->size
-        );
+        memcpy(reader->packet->data + packetSize, reader->decoderBatchPacket->data, reader->decoderBatchPacket->size);
         reader->packet->duration += reader->decoderBatchPacket->duration;
         accumulatedDuration += FFMAX(reader->decoderBatchPacket->duration, 0);
         packetCount++;
@@ -6562,19 +5748,11 @@ static PBFFmpegReadResult emit_pending_decoded_audio_sample(
         &block
     );
     if (status == noErr) {
-        status = CMBlockBufferReplaceDataBytes(
-            reader->pendingPCMData,
-            block,
-            0,
-            reader->pendingPCMByteCount
-        );
+        status = CMBlockBufferReplaceDataBytes(reader->pendingPCMData, block, 0, reader->pendingPCMByteCount);
     }
     CMSampleTimingInfo timing = {
         .duration = CMTimeMake(1, reader->sampleRate),
-        .presentationTimeStamp = CMTimeMake(
-            reader->pendingPCMStartSample,
-            reader->sampleRate
-        ),
+        .presentationTimeStamp = CMTimeMake(reader->pendingPCMStartSample, reader->sampleRate),
         .decodeTimeStamp = kCMTimeInvalid,
     };
     CMItemCount sampleCount = reader->pendingPCMFrameCount;
@@ -6594,12 +5772,7 @@ static PBFFmpegReadResult emit_pending_decoded_audio_sample(
     if (block) CFRelease(block);
     if (status != noErr) {
         char message[160];
-        snprintf(
-            message,
-            sizeof(message),
-            "Create aggregated PCM CMSampleBuffer failed (%d)",
-            (int)status
-        );
+        snprintf(message, sizeof(message), "Create aggregated PCM CMSampleBuffer failed (%d)", (int)status);
         set_error(errorBuffer, errorBufferSize, message);
         return PBFFmpegReadResultError;
     }
@@ -6687,10 +5860,7 @@ static UInt32 audio_frames_per_packet(const AVCodecParameters *parameters) {
     }
 }
 
-static bool apple_apac_magic_cookie_is_valid(
-    const uint8_t *cookie,
-    size_t cookieSize
-) {
+static bool apple_apac_magic_cookie_is_valid(const uint8_t *cookie, size_t cookieSize) {
     if (!cookie || cookieSize < 8 || cookieSize > UINT32_MAX) return false;
     uint32_t declaredSize =
         ((uint32_t)cookie[0] << 24) |
@@ -6728,12 +5898,7 @@ static int complete_apple_apac_asbd(
         asbd->mChannelsPerFrame == 0 ||
         asbd->mFramesPerPacket == 0) {
         char message[160];
-        snprintf(
-            message,
-            sizeof(message),
-            "Derive Apple APAC stream format from dapa failed (%d)",
-            (int)status
-        );
+        snprintf(message, sizeof(message), "Derive Apple APAC stream format from dapa failed (%d)", (int)status);
         set_error(errorBuffer, errorBufferSize, message);
         return AVERROR_INVALIDDATA;
     }
@@ -6774,9 +5939,7 @@ static AudioChannelLabel audio_channel_label(enum AVChannel channel) {
     }
 }
 
-static AudioChannelLayoutTag audio_channel_layout_tag(
-    const AVChannelLayout *source
-) {
+static AudioChannelLayoutTag audio_channel_layout_tag(const AVChannelLayout *source) {
     if (!source || source->nb_channels <= 0) return 0;
     if (source->nb_channels == 1) return kAudioChannelLayoutTag_Mono;
     if (source->nb_channels == 2) return kAudioChannelLayoutTag_Stereo;
@@ -6796,10 +5959,7 @@ static AudioChannelLayoutTag audio_channel_layout_tag(
     return 0;
 }
 
-static AudioChannelLayout *copy_audio_channel_layout(
-    const AVChannelLayout *source,
-    size_t *layoutSizeOut
-) {
+static AudioChannelLayout *copy_audio_channel_layout(const AVChannelLayout *source, size_t *layoutSizeOut) {
     if (!source || source->nb_channels <= 0 || !layoutSizeOut) return NULL;
     UInt32 channelCount = (UInt32)source->nb_channels;
     size_t layoutSize = sizeof(AudioChannelLayout);
@@ -6853,10 +6013,7 @@ static int ensure_compressed_audio_format(
         .mReserved = 0,
     };
     size_t channelLayoutSize = 0;
-    AudioChannelLayout *channelLayout = copy_audio_channel_layout(
-        &parameters->ch_layout,
-        &channelLayoutSize
-    );
+    AudioChannelLayout *channelLayout = copy_audio_channel_layout(&parameters->ch_layout, &channelLayoutSize);
     if (!channelLayout) {
         set_error(errorBuffer, errorBufferSize, "Audio channel layout is unavailable");
         return AVERROR_INVALIDDATA;
@@ -6889,12 +6046,7 @@ static int ensure_compressed_audio_format(
     free(channelLayout);
     if (status != noErr) {
         char message[160];
-        snprintf(
-            message,
-            sizeof(message),
-            "Create compressed audio format description failed (%d)",
-            (int)status
-        );
+        snprintf(message, sizeof(message), "Create compressed audio format description failed (%d)", (int)status);
         set_error(errorBuffer, errorBufferSize, message);
         return AVERROR_INVALIDDATA;
     }
@@ -6907,12 +6059,7 @@ static int ensure_audio_format(
     char *errorBuffer,
     size_t errorBufferSize
 ) {
-    return ensure_compressed_audio_format(
-        reader,
-        parameters,
-        errorBuffer,
-        errorBufferSize
-    );
+    return ensure_compressed_audio_format(reader, parameters, errorBuffer, errorBufferSize);
 }
 
 static int ensure_decoded_pcm_audio_format(
@@ -6936,10 +6083,7 @@ static int ensure_decoded_pcm_audio_format(
         .mReserved = 0,
     };
     size_t layoutSize = 0;
-    AudioChannelLayout *layout = copy_audio_channel_layout(
-        channelLayout,
-        &layoutSize
-    );
+    AudioChannelLayout *layout = copy_audio_channel_layout(channelLayout, &layoutSize);
     if (!layout) {
         set_error(errorBuffer, errorBufferSize, "Decoded PCM channel layout is unavailable");
         return AVERROR_INVALIDDATA;
@@ -6957,12 +6101,7 @@ static int ensure_decoded_pcm_audio_format(
     free(layout);
     if (status != noErr) {
         char message[160];
-        snprintf(
-            message,
-            sizeof(message),
-            "Create decoded PCM audio format description failed (%d)",
-            (int)status
-        );
+        snprintf(message, sizeof(message), "Create decoded PCM audio format description failed (%d)", (int)status);
         set_error(errorBuffer, errorBufferSize, message);
         return AVERROR_INVALIDDATA;
     }
@@ -6982,9 +6121,7 @@ static PBFFmpegReadResult create_audio_sample(
     char *errorBuffer,
     size_t errorBufferSize
 ) {
-    int formatResult = ensure_audio_format(
-        reader, parameters, errorBuffer, errorBufferSize
-    );
+    int formatResult = ensure_audio_format(reader, parameters, errorBuffer, errorBufferSize);
     if (formatResult < 0) {
         reader->lastActiveFailureCause =
             active_failure_cause_for_av_error(formatResult);
@@ -7106,11 +6243,7 @@ static int configure_decoded_audio_conversion(
     reader->channelCount = inputLayout->nb_channels;
     reader->decodedInputFormat = inputFormat;
     int batchCapacity = decoded_audio_minimum_buffer_frames(reader);
-    reader->decodedAudioFifo = av_audio_fifo_alloc(
-        inputFormat,
-        reader->channelCount,
-        batchCapacity
-    );
+    reader->decodedAudioFifo = av_audio_fifo_alloc(inputFormat, reader->channelCount, batchCapacity);
     if (!reader->decodedAudioFifo) {
         set_error(errorBuffer, errorBufferSize, "Unable to allocate decoded audio aggregation storage");
         clear_decoded_audio_conversion(reader);
@@ -7188,12 +6321,7 @@ static PBFFmpegReadResult convert_decoded_audio_fifo(
             0
         );
         if (allocationResult < 0) {
-            set_av_error(
-                errorBuffer,
-                errorBufferSize,
-                "Grow decoded audio batch storage",
-                allocationResult
-            );
+            set_av_error(errorBuffer, errorBufferSize, "Grow decoded audio batch storage", allocationResult);
             return PBFFmpegReadResultError;
         }
         reader->decodedBatchCapacity = frameCount;
@@ -7211,11 +6339,7 @@ static PBFFmpegReadResult convert_decoded_audio_fifo(
         }
         return PBFFmpegReadResultError;
     }
-    int readSamples = av_audio_fifo_read(
-        reader->decodedAudioFifo,
-        (void **)reader->decodedBatchData,
-        frameCount
-    );
+    int readSamples = av_audio_fifo_read(reader->decodedAudioFifo, (void **)reader->decodedBatchData, frameCount);
     if (readSamples != frameCount) {
         set_error(errorBuffer, errorBufferSize, "Decoded audio aggregation could not read a complete batch");
         return PBFFmpegReadResultError;
@@ -7255,13 +6379,7 @@ static PBFFmpegReadResult convert_decoded_audio_fifo(
             reader->timeBase
         );
     }
-    return emit_pending_decoded_audio_sample(
-        reader,
-        sampleOut,
-        metadataOut,
-        errorBuffer,
-        errorBufferSize
-    );
+    return emit_pending_decoded_audio_sample(reader, sampleOut, metadataOut, errorBuffer, errorBufferSize);
 }
 
 static PBFFmpegReadResult create_decoded_audio_sample(
@@ -7383,14 +6501,7 @@ static PBFFmpegReadResult create_decoded_audio_sample(
             availableFrames == frame->nb_samples
         ? frame->nb_samples
         : minimumFrames;
-    return convert_decoded_audio_fifo(
-        reader,
-        conversionFrames,
-        sampleOut,
-        metadataOut,
-        errorBuffer,
-        errorBufferSize
-    );
+    return convert_decoded_audio_fifo(reader, conversionFrames, sampleOut, metadataOut, errorBuffer, errorBufferSize);
 }
 
 PBFFmpegReadResult PBFFmpegAudioReaderCopyNextSample(
@@ -7428,13 +6539,7 @@ PBFFmpegReadResult PBFFmpegAudioReaderCopyNextSample(
                 );
             }
             if (reader->pendingPCMFrameCount >= decoded_audio_minimum_buffer_frames(reader)) {
-                return emit_pending_decoded_audio_sample(
-                    reader,
-                    sampleOut,
-                    metadataOut,
-                    errorBuffer,
-                    errorBufferSize
-                );
+                return emit_pending_decoded_audio_sample(reader, sampleOut, metadataOut, errorBuffer, errorBufferSize);
             }
             int result = avcodec_receive_frame(reader->decoder, reader->decodedFrame);
             if (result == 0) {
@@ -7459,10 +6564,7 @@ PBFFmpegReadResult PBFFmpegAudioReaderCopyNextSample(
                     av_audio_fifo_size(reader->decodedAudioFifo) > 0) {
                     return convert_decoded_audio_fifo(
                         reader,
-                        FFMIN(
-                            av_audio_fifo_size(reader->decodedAudioFifo),
-                            reader->decodedBatchCapacity
-                        ),
+                        FFMIN(av_audio_fifo_size(reader->decodedAudioFifo), reader->decodedBatchCapacity),
                         sampleOut,
                         metadataOut,
                         errorBuffer,
@@ -7480,12 +6582,7 @@ PBFFmpegReadResult PBFFmpegAudioReaderCopyNextSample(
                 }
                 if (reader->inputReadResult < 0 &&
                     reader->inputReadResult != AVERROR_EOF) {
-                    set_av_error(
-                        errorBuffer,
-                        errorBufferSize,
-                        "Read demuxed audio packet",
-                        reader->inputReadResult
-                    );
+                    set_av_error(errorBuffer, errorBufferSize, "Read demuxed audio packet", reader->inputReadResult);
                     reader->lastActiveFailureCause =
                         active_failure_cause_for_av_error(reader->inputReadResult);
                     return PBFFmpegReadResultError;
@@ -7503,12 +6600,7 @@ PBFFmpegReadResult PBFFmpegAudioReaderCopyNextSample(
                     if (reader->parser) {
                         int flush = send_parsed_audio_packets(reader, NULL, 0, 0, 0);
                         if (flush < 0) {
-                            set_av_error(
-                                errorBuffer,
-                                errorBufferSize,
-                                "Flush FFmpeg audio parser",
-                                flush
-                            );
+                            set_av_error(errorBuffer, errorBufferSize, "Flush FFmpeg audio parser", flush);
                             return PBFFmpegReadResultError;
                         }
                     }
@@ -7551,12 +6643,7 @@ PBFFmpegReadResult PBFFmpegAudioReaderCopyNextSample(
             }
             if (result < 0) {
                 av_packet_unref(reader->packet);
-                set_av_error(
-                    errorBuffer,
-                    errorBufferSize,
-                    "Aggregate FFmpeg TrueHD decoder packet",
-                    result
-                );
+                set_av_error(errorBuffer, errorBufferSize, "Aggregate FFmpeg TrueHD decoder packet", result);
                 reader->lastActiveFailureCause =
                     active_failure_cause_for_av_error(result);
                 return PBFFmpegReadResultError;
@@ -7626,9 +6713,7 @@ PBFFmpegReadResult PBFFmpegAudioReaderCopyNextSample(
     }
 }
 
-PBFFmpegActiveFailureCause PBFFmpegAudioReaderGetLastActiveFailureCause(
-    const PBFFmpegAudioReader *reader
-) {
+PBFFmpegActiveFailureCause PBFFmpegAudioReaderGetLastActiveFailureCause(const PBFFmpegAudioReader *reader) {
     return reader
         ? reader->lastActiveFailureCause
         : PBFFmpegActiveFailureCauseNone;
@@ -7662,11 +6747,7 @@ static bool configure_subtitle_reader(
 ) {
     if (streamIndex >= (int)reader->formatContext->nb_streams ||
         !subtitle_stream_is_supported(reader->formatContext->streams[streamIndex])) {
-        set_error(
-            errorBuffer,
-            errorBufferSize,
-            "The selected subtitle stream codec is unsupported"
-        );
+        set_error(errorBuffer, errorBufferSize, "The selected subtitle stream codec is unsupported");
         return false;
     }
     if (reader->demuxSource &&
@@ -7730,30 +6811,19 @@ PBFFmpegSubtitleReader *PBFFmpegSubtitleReaderCreateWithSourceReadMonitor(
     }
     reader->subtitleStreamIndex = streamIndex;
     reader->sourceReadContext.monitor = monitor;
-    reader->formatContext = allocate_format_context(
-        cancelled,
-        &reader->sourceReadContext
-    );
+    reader->formatContext = allocate_format_context(cancelled, &reader->sourceReadContext);
     if (!reader->formatContext) {
         set_error(errorBuffer, errorBufferSize, "Unable to allocate FFmpeg subtitle context");
         PBFFmpegSubtitleReaderDestroy(reader);
         return NULL;
     }
-    int result = open_media_source(
-        &reader->formatContext,
-        path,
-        &reader->sourceReadContext
-    );
+    int result = open_media_source(&reader->formatContext, path, &reader->sourceReadContext);
     if (result < 0) {
         set_av_error(errorBuffer, errorBufferSize, "Open subtitle media source", result);
         PBFFmpegSubtitleReaderDestroy(reader);
         return NULL;
     }
-    result = read_stream_information(
-        reader->formatContext,
-        &reader->sourceReadContext,
-        NULL
-    );
+    result = read_stream_information(reader->formatContext, &reader->sourceReadContext, NULL);
     if (result < 0) {
         set_av_error(errorBuffer, errorBufferSize, "Read subtitle stream information", result);
         PBFFmpegSubtitleReaderDestroy(reader);
@@ -7770,35 +6840,6 @@ double PBFFmpegSubtitleReaderGetStartTimestampSeconds(PBFFmpegSubtitleReader *re
     if (!reader || !reader->formatContext) return AV_NOPTS_VALUE;
     if (reader->startTimestamp == AV_NOPTS_VALUE) return AV_NOPTS_VALUE;
     return (double)reader->startTimestamp * av_q2d(reader->timeBase);
-}
-
-PBFFmpegSubtitleReader *PBFFmpegSubtitleReaderCreateWithDemuxSource(
-    PBFFmpegDemuxSource *source,
-    int streamIndex,
-    char *errorBuffer,
-    size_t errorBufferSize
-) {
-    if (!source || !source->formatContext || streamIndex < 0) {
-        set_error(errorBuffer, errorBufferSize, "Invalid shared FFmpeg subtitle reader call");
-        return NULL;
-    }
-    PBFFmpegSubtitleReader *reader = calloc(1, sizeof(*reader));
-    if (!reader) {
-        set_error(errorBuffer, errorBufferSize, "Unable to allocate FFmpeg subtitle reader");
-        return NULL;
-    }
-    reader->demuxSource = source;
-    reader->formatContext = source->formatContext;
-    if (!configure_subtitle_reader(reader, streamIndex, errorBuffer, errorBufferSize)) {
-        PBFFmpegSubtitleReaderDestroy(reader);
-        return NULL;
-    }
-    if (!begin_demux_source_prefetch(source)) {
-        set_error(errorBuffer, errorBufferSize, "Unable to start FFmpeg demux prefetch");
-        PBFFmpegSubtitleReaderDestroy(reader);
-        return NULL;
-    }
-    return reader;
 }
 
 void PBFFmpegSubtitleReaderDestroy(PBFFmpegSubtitleReader *reader) {
@@ -7850,27 +6891,19 @@ static CFStringRef decoded_ass_plain_text(const char *ass) {
         }
         plain[output++] = value;
     }
-    CFStringRef text = CFStringCreateWithCString(
-        kCFAllocatorDefault,
-        plain,
-        kCFStringEncodingUTF8
-    );
+    CFStringRef text = CFStringCreateWithCString(kCFAllocatorDefault, plain, kCFStringEncodingUTF8);
     free(plain);
     return text;
 }
 
-static CFStringRef subtitle_text(const AVSubtitle *subtitle) {
+CFStringRef PBFFmpegCopySubtitlePlainText(const AVSubtitle *subtitle) {
     CFMutableStringRef text = CFStringCreateMutable(kCFAllocatorDefault, 0);
     if (!text) return NULL;
     for (unsigned int index = 0; index < subtitle->num_rects; index++) {
         AVSubtitleRect *rect = subtitle->rects[index];
         if (!rect) continue;
         CFStringRef part = rect->text
-            ? CFStringCreateWithCString(
-                kCFAllocatorDefault,
-                rect->text,
-                kCFStringEncodingUTF8
-            )
+            ? CFStringCreateWithCString(kCFAllocatorDefault, rect->text, kCFStringEncodingUTF8)
             : (rect->ass ? decoded_ass_plain_text(rect->ass) : NULL);
         if (!part) continue;
         if (CFStringGetLength(text) > 0) CFStringAppend(text, CFSTR("\n"));
@@ -7895,12 +6928,7 @@ PBFFmpegReadResult PBFFmpegSubtitleReaderCopyNextCue(
     *textOut = NULL;
     int packetResult = 0;
     while ((packetResult = reader->demuxSource
-            ? copy_next_demux_packet(
-                reader->demuxSource,
-                reader->subtitleStreamIndex,
-                NULL,
-                reader->packet
-            )
+            ? copy_next_demux_packet(reader->demuxSource, reader->subtitleStreamIndex, NULL, reader->packet)
             : monitored_av_read_frame(
                 reader->sourceReadContext.monitor,
                 reader->formatContext,
@@ -7926,12 +6954,7 @@ PBFFmpegReadResult PBFFmpegSubtitleReaderCopyNextCue(
         double packetDuration = reader->packet->duration > 0
             ? reader->packet->duration * av_q2d(reader->timeBase)
             : 60.0;
-        int result = avcodec_decode_subtitle2(
-            reader->decoder,
-            &subtitle,
-            &produced,
-            reader->packet
-        );
+        int result = avcodec_decode_subtitle2(reader->decoder, &subtitle, &produced, reader->packet);
         if (result < 0) {
             av_packet_unref(reader->packet);
             set_av_error(errorBuffer, errorBufferSize, "Decode FFmpeg subtitle cue", result);
@@ -7947,7 +6970,7 @@ PBFFmpegReadResult PBFFmpegSubtitleReaderCopyNextCue(
         if (end <= start) {
             end = start + packetDuration;
         }
-        CFStringRef text = subtitle_text(&subtitle);
+        CFStringRef text = PBFFmpegCopySubtitlePlainText(&subtitle);
         avsubtitle_free(&subtitle);
         if (!text) {
             set_error(errorBuffer, errorBufferSize, "Create decoded subtitle cue text");
@@ -7960,12 +6983,7 @@ PBFFmpegReadResult PBFFmpegSubtitleReaderCopyNextCue(
     }
     if (packetResult == AVERROR_EXIT) return PBFFmpegReadResultCancelled;
     if (packetResult != AVERROR_EOF) {
-        set_av_error(
-            errorBuffer,
-            errorBufferSize,
-            "Read demuxed subtitle packet",
-            packetResult
-        );
+        set_av_error(errorBuffer, errorBufferSize, "Read demuxed subtitle packet", packetResult);
         return PBFFmpegReadResultError;
     }
     return PBFFmpegReadResultEnd;

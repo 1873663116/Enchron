@@ -1,7 +1,48 @@
 #if DEBUG
 @preconcurrency import AVFoundation
 import CryptoKit
+import DesignSystem
 import SwiftUI
+
+private func acousticEnvDelay(_ key: String) -> Double {
+    guard let value = ProcessInfo.processInfo.environment[key].flatMap(Double.init), value.isFinite, value > 0 else { return 0 }
+    return value
+}
+
+nonisolated private func acousticFillDualTone(_ write: (Int, Float) -> Void, frameCount: Int, sampleRate: Double) {
+    for frame in 0 ..< frameCount {
+        let time = Double(frame) / sampleRate
+        let pos = time.truncatingRemainder(dividingBy: 1.5)
+        let freq: Double? = switch pos {
+        case 0 ..< 0.5: 997
+        case 0.75 ..< 1.25: 1_499
+        default: nil
+        }
+        guard let freq else {
+            write(frame, 0)
+            continue
+        }
+        let tonePos = pos < 0.5 ? pos : pos - 0.75
+        let ramp = min(1, tonePos / 0.01, (0.5 - tonePos) / 0.01)
+        write(frame, Float(0.18 * ramp * sin(2 * .pi * freq * time)))
+    }
+}
+
+nonisolated private func acousticGoertzelEnergy<S: Sequence>(_ samples: S, frequencyHz: Double, sampleRate: Double) -> Double where S.Element == Float {
+    let coefficient = 2 * cos(2 * .pi * frequencyHz / sampleRate)
+    var prev = 0.0
+    var prev2 = 0.0
+    for sample in samples {
+        let current = Double(sample) + coefficient * prev - prev2
+        prev2 = prev
+        prev = current
+    }
+    return prev2 * prev2 + prev * prev - coefficient * prev * prev2
+}
+
+nonisolated private func acousticSHA256Hex(_ data: Data) -> String {
+    SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+}
 
 struct AcousticCalibrationView: View {
     @State private var status = "ready"
@@ -13,34 +54,17 @@ struct AcousticCalibrationView: View {
     @State private var mixerTapEnvelopeHash = ""
     @State private var tonePlayer = AcousticCalibrationTonePlayer()
 
-    private var armingDelaySeconds: Double {
-        guard let value = ProcessInfo.processInfo.environment[
-            "ENCHRON_ACOUSTIC_ARMING_DELAY_SECONDS"
-        ].flatMap(Double.init), value.isFinite, value > 0 else {
-            return 0
-        }
-        return value
-    }
-
+    private var armingDelaySeconds: Double { acousticEnvDelay("ENCHRON_ACOUSTIC_ARMING_DELAY_SECONDS") }
     private var audioSessionMode: AVAudioSession.Mode {
-        ProcessInfo.processInfo.environment["ENCHRON_ACOUSTIC_SESSION_MODE"]
-            == "moviePlayback" ? .moviePlayback : .default
+        ProcessInfo.processInfo.environment["ENCHRON_ACOUSTIC_SESSION_MODE"] == "moviePlayback" ? .moviePlayback : .default
     }
-
-    private var manualStartEnabled: Bool {
-        ProcessInfo.processInfo.environment[
-            "ENCHRON_ACOUSTIC_MANUAL_START"
-        ] == "1"
-    }
+    private var manualStartEnabled: Bool { ProcessInfo.processInfo.environment["ENCHRON_ACOUSTIC_MANUAL_START"] == "1" }
 
     var body: some View {
         VStack(spacing: 18) {
-            Image(systemName: "waveform")
-                .font(.system(size: 54))
-            Text("Acoustic Calibration")
-                .font(.title)
-            Text("997 Hz / 1499 Hz")
-                .foregroundStyle(.secondary)
+            Image(systemName: "waveform").font(DesignTokens.SymbolSize.display)
+            Text("Acoustic Calibration").font(.title)
+            Text("997 Hz / 1499 Hz").foregroundStyle(.secondary)
             Text(status.capitalized)
                 .foregroundStyle(.secondary)
                 .accessibilityLabel("Acoustic Calibration Status")
@@ -50,48 +74,36 @@ struct AcousticCalibrationView: View {
                 .foregroundStyle(.secondary)
                 .accessibilityIdentifier("AcousticCalibration-engine-snapshot")
                 .accessibilityValue(engineSnapshot)
-            Text("Tone manifest")
-                .accessibilityIdentifier("AcousticCalibration-tone-manifest")
-                .accessibilityValue(toneManifest)
-            Text("Source evidence")
-                .accessibilityIdentifier("AcousticCalibration-source-evidence")
-                .accessibilityValue(sourceEvidence)
-            Text("Runtime timeline")
-                .accessibilityIdentifier("AcousticCalibration-runtime-timeline")
-                .accessibilityValue(runtimeTimeline)
-            Text("Mixer tap envelope")
-                .accessibilityIdentifier("AcousticCalibration-mixer-tap-envelope")
-                .accessibilityValue(mixerTapEnvelope)
-            Text("Mixer tap envelope hash")
-                .accessibilityIdentifier("AcousticCalibration-mixer-tap-envelope-sha256")
-                .accessibilityValue(mixerTapEnvelopeHash)
+            Text("Tone manifest").accessibilityIdentifier("AcousticCalibration-tone-manifest").accessibilityValue(toneManifest)
+            Text("Source evidence").accessibilityIdentifier("AcousticCalibration-source-evidence").accessibilityValue(sourceEvidence)
+            Text("Runtime timeline").accessibilityIdentifier("AcousticCalibration-runtime-timeline").accessibilityValue(runtimeTimeline)
+            Text("Mixer tap envelope").accessibilityIdentifier("AcousticCalibration-mixer-tap-envelope").accessibilityValue(mixerTapEnvelope)
+            Text("Mixer tap envelope hash").accessibilityIdentifier("AcousticCalibration-mixer-tap-envelope-sha256").accessibilityValue(mixerTapEnvelopeHash)
             if manualStartEnabled {
-                Button("Start Calibration") {
-                    Task { await beginPlayback() }
-                }
-                .accessibilityIdentifier("AcousticCalibration-start")
-                .disabled(status != "ready")
+                Button("Start Calibration") { Task { await beginPlayback() } }
+                    .accessibilityIdentifier("AcousticCalibration-start")
+                    .disabled(status != "ready")
             }
         }
         .padding(48)
         .task {
             tonePlayer.prepareSessionIfNeeded()
-            engineSnapshot = tonePlayer.snapshot(audioSessionMode: audioSessionMode)
-            toneManifest = tonePlayer.manifestJSON()
-            sourceEvidence = tonePlayer.sourceEvidenceJSON()
-            runtimeTimeline = tonePlayer.runtimeTimelineJSON()
-            mixerTapEnvelope = tonePlayer.mixerTapEnvelopeJSON()
-            mixerTapEnvelopeHash = tonePlayer.mixerTapEnvelopeSHA256()
+            refreshSnapshots()
             guard manualStartEnabled == false else { return }
             if armingDelaySeconds > 0 {
-                do {
-                    try await Task.sleep(for: .seconds(armingDelaySeconds))
-                } catch {
-                    return
-                }
+                do { try await Task.sleep(for: .seconds(armingDelaySeconds)) } catch { return }
             }
             await beginPlayback()
         }
+    }
+
+    private func refreshSnapshots(error: Error? = nil) {
+        engineSnapshot = tonePlayer.snapshot(audioSessionMode: audioSessionMode, error: error)
+        toneManifest = tonePlayer.manifestJSON()
+        sourceEvidence = tonePlayer.sourceEvidenceJSON()
+        runtimeTimeline = tonePlayer.runtimeTimelineJSON()
+        mixerTapEnvelope = tonePlayer.mixerTapEnvelopeJSON()
+        mixerTapEnvelopeHash = tonePlayer.mixerTapEnvelopeSHA256()
     }
 
     private func beginPlayback() async {
@@ -99,23 +111,10 @@ struct AcousticCalibrationView: View {
         status = "playing"
         do {
             try await tonePlayer.play(audioSessionMode: audioSessionMode)
-            engineSnapshot = tonePlayer.snapshot(audioSessionMode: audioSessionMode)
-            toneManifest = tonePlayer.manifestJSON()
-            sourceEvidence = tonePlayer.sourceEvidenceJSON()
-            runtimeTimeline = tonePlayer.runtimeTimelineJSON()
-            mixerTapEnvelope = tonePlayer.mixerTapEnvelopeJSON()
-            mixerTapEnvelopeHash = tonePlayer.mixerTapEnvelopeSHA256()
+            refreshSnapshots()
             status = "finished"
         } catch {
-            engineSnapshot = tonePlayer.snapshot(
-                audioSessionMode: audioSessionMode,
-                error: error
-            )
-            toneManifest = tonePlayer.manifestJSON()
-            sourceEvidence = tonePlayer.sourceEvidenceJSON()
-            runtimeTimeline = tonePlayer.runtimeTimelineJSON()
-            mixerTapEnvelope = tonePlayer.mixerTapEnvelopeJSON()
-            mixerTapEnvelopeHash = tonePlayer.mixerTapEnvelopeSHA256()
+            refreshSnapshots(error: error)
             status = "failed:\(error.localizedDescription)"
         }
     }
@@ -133,9 +132,7 @@ private final class AcousticCalibrationTonePlayer {
     private let mixerTapRecorder = AcousticMixerTapRecorder()
 
     func prepareSessionIfNeeded() {
-        if calibrationSessionID == nil {
-            calibrationSessionID = UUID().uuidString
-        }
+        if calibrationSessionID == nil { calibrationSessionID = UUID().uuidString }
     }
 
     func play(audioSessionMode: AVAudioSession.Mode = .default) async throws {
@@ -151,71 +148,25 @@ private final class AcousticCalibrationTonePlayer {
             engine.stop()
             try? session.setActive(false, options: .notifyOthersOnDeactivation)
         }
-
         let sampleRate = 48_000.0
-        guard let format = AVAudioFormat(
-            standardFormatWithSampleRate: sampleRate,
-            channels: 1
-        ) else {
+        guard let format = AVAudioFormat(standardFormatWithSampleRate: sampleRate, channels: 1) else {
             throw AcousticCalibrationError.audioFormatUnavailable
         }
         let frameCount = AVAudioFrameCount(sampleRate * duration)
-        guard let buffer = AVAudioPCMBuffer(
-            pcmFormat: format,
-            frameCapacity: frameCount
-        ), let samples = buffer.floatChannelData?[0] else {
+        guard let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frameCount),
+              let samples = buffer.floatChannelData?[0] else {
             throw AcousticCalibrationError.audioBufferUnavailable
         }
         buffer.frameLength = frameCount
-
-        for frame in 0 ..< Int(frameCount) {
-            let time = Double(frame) / sampleRate
-            let positionInCycle = time.truncatingRemainder(dividingBy: 1.5)
-            let toneFrequency: Double?
-            switch positionInCycle {
-            case 0 ..< 0.5:
-                toneFrequency = 997
-            case 0.75 ..< 1.25:
-                toneFrequency = 1_499
-            default:
-                toneFrequency = nil
-            }
-            guard let toneFrequency else {
-                samples[frame] = 0
-                continue
-            }
-
-            let tonePosition = positionInCycle < 0.5
-                ? positionInCycle
-                : positionInCycle - 0.75
-            let ramp = min(1, tonePosition / 0.01, (0.5 - tonePosition) / 0.01)
-            samples[frame] = Float(
-                0.18 * ramp * sin(2 * .pi * toneFrequency * time)
-            )
-        }
-        scheduledBufferEvidence = makeScheduledBufferEvidence(
-            buffer: buffer,
-            samples: samples
-        )
+        acousticFillDualTone({ samples[$0] = $1 }, frameCount: Int(frameCount), sampleRate: sampleRate)
+        scheduledBufferEvidence = makeScheduledBufferEvidence(buffer: buffer, samples: samples)
 
         engine.attach(player)
         engine.connect(player, to: engine.mainMixerNode, format: format)
-        let tapFormat = engine.mainMixerNode.outputFormat(forBus: 0)
-        mixerTapRecorder.begin(
-            calibrationSessionID: calibrationSessionID ?? "notPrepared",
-            format: tapFormat
-        )
-        installAcousticMixerTap(
-            on: engine.mainMixerNode,
-            recorder: mixerTapRecorder
-        )
+        mixerTapRecorder.begin(calibrationSessionID: calibrationSessionID ?? "notPrepared", format: engine.mainMixerNode.outputFormat(forBus: 0))
+        installAcousticMixerTap(on: engine.mainMixerNode, recorder: mixerTapRecorder)
         try engine.start()
-        player.scheduleBuffer(
-            buffer,
-            at: nil,
-            options: [],
-            completionHandler: nil
-        )
+        player.scheduleBuffer(buffer, at: nil, options: [], completionHandler: nil)
         player.play()
         recordRuntimeSample()
         for _ in 0 ..< 33 {
@@ -224,10 +175,7 @@ private final class AcousticCalibrationTonePlayer {
         }
     }
 
-    func snapshot(
-        audioSessionMode: AVAudioSession.Mode,
-        error: Error? = nil
-    ) -> String {
+    func snapshot(audioSessionMode: AVAudioSession.Mode, error: Error? = nil) -> String {
         [
             "engineStatus=\(engine.isRunning ? "running" : "stopped")",
             "engineError=\(error?.localizedDescription ?? "none")",
@@ -246,9 +194,7 @@ private final class AcousticCalibrationTonePlayer {
         )
     }
 
-    func sourceEvidenceJSON() -> String {
-        encodeJSON(scheduledBufferEvidence)
-    }
+    func sourceEvidenceJSON() -> String { encodeJSON(scheduledBufferEvidence) }
 
     func runtimeTimelineJSON() -> String {
         encodeJSON(AcousticRuntimeTimeline(
@@ -260,17 +206,11 @@ private final class AcousticCalibrationTonePlayer {
         ))
     }
 
-    func mixerTapEnvelopeJSON() -> String {
-        mixerTapRecorder.json()
-    }
-
-    func mixerTapEnvelopeSHA256() -> String {
-        mixerTapRecorder.sha256()
-    }
+    func mixerTapEnvelopeJSON() -> String { mixerTapRecorder.json() }
+    func mixerTapEnvelopeSHA256() -> String { mixerTapRecorder.sha256() }
 
     private func recordRuntimeSample() {
-        let nodeTime = player.lastRenderTime
-        let playerTime = nodeTime.flatMap { player.playerTime(forNodeTime: $0) }
+        let playerTime = player.lastRenderTime.flatMap { player.playerTime(forNodeTime: $0) }
         if let sampleTime = playerTime?.sampleTime {
             maximumObservedSampleTime = max(maximumObservedSampleTime ?? sampleTime, sampleTime)
         }
@@ -285,81 +225,42 @@ private final class AcousticCalibrationTonePlayer {
         ))
     }
 
-    private func makeScheduledBufferEvidence(
-        buffer: AVAudioPCMBuffer,
-        samples: UnsafeMutablePointer<Float>
-    ) -> AcousticScheduledBufferEvidence {
+    private func makeScheduledBufferEvidence(buffer: AVAudioPCMBuffer, samples: UnsafeMutablePointer<Float>) -> AcousticScheduledBufferEvidence {
         let frameLength = Int(buffer.frameLength)
-        let bytes = UnsafeRawBufferPointer(
-            start: samples,
-            count: frameLength * MemoryLayout<Float>.size
-        )
-        let sourceHash = SHA256.hash(data: Data(bytes))
-            .map { String(format: "%02x", $0) }
-            .joined()
+        let bytes = UnsafeRawBufferPointer(start: samples, count: frameLength * MemoryLayout<Float>.size)
         return AcousticScheduledBufferEvidence(
             sourcePCMHashAlgorithm: "sha256-float32-native-bytes",
-            sourcePCMHash: sourceHash,
+            sourcePCMHash: acousticSHA256Hex(Data(bytes)),
             frameLength: frameLength,
             formatSampleRate: buffer.format.sampleRate,
             scannedBursts: scanBursts(samples: samples, frameLength: frameLength)
         )
     }
 
-    private func scanBursts(
-        samples: UnsafeMutablePointer<Float>,
-        frameLength: Int
-    ) -> [AcousticSourceBurst] {
-        let windowFrames = 480
+    private func scanBursts(samples: UnsafeMutablePointer<Float>, frameLength: Int) -> [AcousticSourceBurst] {
         var labels: [(startFrame: Int, frequencyHz: Int?)] = []
-        for startFrame in stride(from: 0, to: frameLength, by: windowFrames) {
-            let endFrame = min(frameLength, startFrame + windowFrames)
-            let values = UnsafeBufferPointer(
-                start: samples + startFrame,
-                count: endFrame - startFrame
-            )
+        for startFrame in stride(from: 0, to: frameLength, by: 480) {
+            let values = UnsafeBufferPointer(start: samples + startFrame, count: min(frameLength, startFrame + 480) - startFrame)
             let rms = sqrt(values.reduce(0.0) { $0 + Double($1 * $1) } / Double(values.count))
             guard rms > 0.005 else {
                 labels.append((startFrame, nil))
                 continue
             }
-            let energy997 = goertzelEnergy(values, frequencyHz: 997, sampleRate: 48_000)
-            let energy1499 = goertzelEnergy(values, frequencyHz: 1_499, sampleRate: 48_000)
-            labels.append((startFrame, energy997 >= energy1499 ? 997 : 1_499))
+            let e997 = acousticGoertzelEnergy(values, frequencyHz: 997, sampleRate: 48_000)
+            let e1499 = acousticGoertzelEnergy(values, frequencyHz: 1_499, sampleRate: 48_000)
+            labels.append((startFrame, e997 >= e1499 ? 997 : 1_499))
         }
         var bursts: [AcousticSourceBurst] = []
         var activeFrequency: Int?
         var activeStart = 0
-        for label in labels + [(frameLength, nil)] {
-            if label.frequencyHz == activeFrequency { continue }
+        for label in labels + [(frameLength, nil)] where label.frequencyHz != activeFrequency {
             if let activeFrequency {
-                bursts.append(AcousticSourceBurst(
-                    frequencyHz: activeFrequency,
-                    startFrame: activeStart,
-                    endFrame: label.startFrame
-                ))
+                bursts.append(AcousticSourceBurst(frequencyHz: activeFrequency, startFrame: activeStart, endFrame: label.startFrame))
             }
             activeFrequency = label.frequencyHz
             activeStart = label.startFrame
         }
         return bursts
-    }
-
-    private func goertzelEnergy(
-        _ samples: UnsafeBufferPointer<Float>,
-        frequencyHz: Double,
-        sampleRate: Double
-    ) -> Double {
-        let coefficient = 2 * cos(2 * .pi * frequencyHz / sampleRate)
-        var previous = 0.0
-        var previousPrevious = 0.0
-        for sample in samples {
-            let current = Double(sample) + coefficient * previous - previousPrevious
-            previousPrevious = previous
-            previous = current
-        }
-        return previousPrevious * previousPrevious + previous * previous
-            - coefficient * previous * previousPrevious
     }
 
     private func encodeJSON<T: Encodable>(_ value: T?) -> String {
@@ -376,10 +277,7 @@ private final class AcousticCalibrationTonePlayer {
     }
 }
 
-nonisolated private func installAcousticMixerTap(
-    on mixer: AVAudioMixerNode,
-    recorder: AcousticMixerTapRecorder
-) {
+nonisolated private func installAcousticMixerTap(on mixer: AVAudioMixerNode, recorder: AcousticMixerTapRecorder) {
     mixer.installTap(onBus: 0, bufferSize: 480, format: nil) { buffer, time in
         recorder.observe(buffer: buffer, time: time)
     }
@@ -408,18 +306,10 @@ nonisolated private final class AcousticMixerTapRecorder: @unchecked Sendable {
             self.calibrationSessionID = calibrationSessionID
             preStartBusSampleRate = format.sampleRate
             preStartBusChannelCount = Int(format.channelCount)
-            callbackCount = 0
-            totalFrames = 0
-            discontinuityCount = 0
-            overrunCount = 0
-            previousEndSampleTime = nil
-            firstSampleTime = nil
-            lastSampleTime = nil
-            firstHostTime = nil
-            lastHostTime = nil
-            windows = []
-            callbacks = []
-            isFinished = false
+            callbackCount = 0; totalFrames = 0; discontinuityCount = 0; overrunCount = 0
+            previousEndSampleTime = nil; firstSampleTime = nil; lastSampleTime = nil
+            firstHostTime = nil; lastHostTime = nil
+            windows = []; callbacks = []; isFinished = false
         }
     }
 
@@ -437,8 +327,7 @@ nonisolated private final class AcousticMixerTapRecorder: @unchecked Sendable {
         }
         let windowFrames = max(1, Int((rate * 0.01).rounded()))
         let elapsed = started.duration(to: .now)
-        let elapsedSeconds = Double(elapsed.components.seconds)
-            + Double(elapsed.components.attoseconds) / 1e18
+        let elapsedSeconds = Double(elapsed.components.seconds) + Double(elapsed.components.attoseconds) / 1e18
         let sampleTime = time.isSampleTimeValid ? time.sampleTime : nil
         let hostTime = time.isHostTimeValid ? time.hostTime : nil
         let hostTimeSeconds = hostTime.map(AVAudioTime.seconds(forHostTime:))
@@ -449,8 +338,7 @@ nonisolated private final class AcousticMixerTapRecorder: @unchecked Sendable {
             let rms = sqrt(values.reduce(0.0) { $0 + Double($1 * $1) } / Double(values.count))
             let peak997 = localPeak(values, around: 997, sampleRate: rate)
             let peak1499 = localPeak(values, around: 1_499, sampleRate: rate)
-            let label: Int? = if rms > 0.001
-                && max(peak997.energy, peak1499.energy) > 4 * min(peak997.energy, peak1499.energy) {
+            let label: Int? = if rms > 0.001 && max(peak997.energy, peak1499.energy) > 4 * min(peak997.energy, peak1499.energy) {
                 peak997.energy >= peak1499.energy ? 997 : 1_499
             } else {
                 nil
@@ -458,27 +346,18 @@ nonisolated private final class AcousticMixerTapRecorder: @unchecked Sendable {
             let offsetSeconds = Double(startFrame) / rate
             callbackWindows.append(AcousticMixerTapWindow(
                 sampleTime: sampleTime.map { $0 + AVAudioFramePosition(startFrame) },
-                hostTime: hostTime.map {
-                    $0 + AVAudioTime.hostTime(forSeconds: offsetSeconds)
-                },
+                hostTime: hostTime.map { $0 + AVAudioTime.hostTime(forSeconds: offsetSeconds) },
                 hostTimeSeconds: hostTimeSeconds.map { $0 + offsetSeconds },
-                frameCount: endFrame - startFrame,
-                sampleRate: rate,
+                frameCount: endFrame - startFrame, sampleRate: rate,
                 rmsDBFS: rms > 0 ? 20 * log10(rms) : -160,
-                energy997: peak997.energy,
-                energy1499: peak1499.energy,
-                localPeak997Hz: peak997.frequency,
-                localPeak1499Hz: peak1499.frequency,
-                labelHz: label
+                energy997: peak997.energy, energy1499: peak1499.energy,
+                localPeak997Hz: peak997.frequency, localPeak1499Hz: peak1499.frequency, labelHz: label
             ))
         }
         lock.withLock {
             callbackCount += 1
             totalFrames += frames
-            if let sampleTime, let previousEndSampleTime,
-               sampleTime != previousEndSampleTime {
-                discontinuityCount += 1
-            }
+            if let sampleTime, let previousEndSampleTime, sampleTime != previousEndSampleTime { discontinuityCount += 1 }
             if elapsedSeconds > Double(frames) / rate { overrunCount += 1 }
             if firstSampleTime == nil { firstSampleTime = sampleTime }
             if firstHostTime == nil { firstHostTime = hostTime }
@@ -486,13 +365,9 @@ nonisolated private final class AcousticMixerTapRecorder: @unchecked Sendable {
             lastHostTime = hostTime
             if let sampleTime { previousEndSampleTime = sampleTime + AVAudioFramePosition(frames) }
             callbacks.append(AcousticMixerTapCallback(
-                bufferSampleRate: rate,
-                bufferChannelCount: channelsCount,
-                bufferFrameLength: frames,
+                bufferSampleRate: rate, bufferChannelCount: channelsCount, bufferFrameLength: frames,
                 audioTimeSampleRate: time.isSampleTimeValid ? time.sampleRate : nil,
-                sampleTime: sampleTime,
-                hostTime: hostTime,
-                hostTimeSeconds: hostTimeSeconds
+                sampleTime: sampleTime, hostTime: hostTime, hostTimeSeconds: hostTimeSeconds
             ))
             windows.append(contentsOf: callbackWindows)
         }
@@ -508,31 +383,16 @@ nonisolated private final class AcousticMixerTapRecorder: @unchecked Sendable {
         return String(decoding: data, as: UTF8.self)
     }
 
-    func sha256() -> String {
-        SHA256.hash(data: Data(json().utf8))
-            .map { String(format: "%02x", $0) }
-            .joined()
-    }
+    func sha256() -> String { acousticSHA256Hex(Data(json().utf8)) }
 
     private func snapshot() -> AcousticMixerTapEnvelope {
         AcousticMixerTapEnvelope(
-            schemaVersion: 1,
-            calibrationSessionID: calibrationSessionID,
-            preStartBusFormat: AcousticMixerTapFormat(
-                sampleRate: preStartBusSampleRate,
-                channelCount: preStartBusChannelCount
-            ),
-            callbacks: callbacks,
-            callbackCount: callbackCount,
-            totalFrames: totalFrames,
-            discontinuityCount: discontinuityCount,
-            overrunCount: overrunCount,
-            firstSampleTime: firstSampleTime,
-            lastSampleTime: lastSampleTime,
-            firstHostTime: firstHostTime,
-            lastHostTime: lastHostTime,
-            finished: isFinished,
-            bursts: summarizedBursts()
+            schemaVersion: 1, calibrationSessionID: calibrationSessionID,
+            preStartBusFormat: AcousticMixerTapFormat(sampleRate: preStartBusSampleRate, channelCount: preStartBusChannelCount),
+            callbacks: callbacks, callbackCount: callbackCount, totalFrames: totalFrames,
+            discontinuityCount: discontinuityCount, overrunCount: overrunCount,
+            firstSampleTime: firstSampleTime, lastSampleTime: lastSampleTime,
+            firstHostTime: firstHostTime, lastHostTime: lastHostTime, finished: isFinished, bursts: summarizedBursts()
         )
     }
 
@@ -540,34 +400,20 @@ nonisolated private final class AcousticMixerTapRecorder: @unchecked Sendable {
         var result: [AcousticMixerTapBurst] = []
         var run: [AcousticMixerTapWindow] = []
         func appendRun() {
-            guard let label = run.first?.labelHz, let first = run.first, let last = run.last else {
-                run = []
-                return
-            }
-            let peaks = run.map {
-                label == 997 ? Double($0.localPeak997Hz) : Double($0.localPeak1499Hz)
-            }.sorted()
+            guard let label = run.first?.labelHz, let first = run.first, let last = run.last else { run = []; return }
+            let peaks = run.map { label == 997 ? Double($0.localPeak997Hz) : Double($0.localPeak1499Hz) }.sorted()
             result.append(AcousticMixerTapBurst(
                 frequencyHz: label,
-                startSampleTime: first.sampleTime,
-                endSampleTime: last.sampleTime.map { $0 + AVAudioFramePosition(last.frameCount) },
-                startHostTime: first.hostTime,
-                endHostTime: last.hostTime,
-                startHostTimeSeconds: first.hostTimeSeconds,
-                endHostTimeSeconds: last.hostTimeSeconds.map {
-                    $0 + Double(last.frameCount) / last.sampleRate
-                },
-                windowCount: run.count,
-                medianLocalPeakHz: peaks[peaks.count / 2],
+                startSampleTime: first.sampleTime, endSampleTime: last.sampleTime.map { $0 + AVAudioFramePosition(last.frameCount) },
+                startHostTime: first.hostTime, endHostTime: last.hostTime,
+                startHostTimeSeconds: first.hostTimeSeconds, endHostTimeSeconds: last.hostTimeSeconds.map { $0 + Double(last.frameCount) / last.sampleRate },
+                windowCount: run.count, medianLocalPeakHz: peaks[peaks.count / 2],
                 meanRMSDBFS: run.map(\.rmsDBFS).reduce(0, +) / Double(run.count)
             ))
             run = []
         }
         for window in windows {
-            guard window.labelHz != nil else {
-                appendRun()
-                continue
-            }
+            guard window.labelHz != nil else { appendRun(); continue }
             if let active = run.first?.labelHz, active != window.labelHz { appendRun() }
             run.append(window)
         }
@@ -575,160 +421,78 @@ nonisolated private final class AcousticMixerTapRecorder: @unchecked Sendable {
         return result
     }
 
-    private func localPeak(
-        _ samples: [Float],
-        around target: Int,
-        sampleRate: Double
-    ) -> (frequency: Int, energy: Double) {
-        (-20 ... 20).map { offset -> (Int, Double) in
-            let frequency = target + offset
-            let coefficient = 2 * cos(2 * .pi * Double(frequency) / sampleRate)
-            var previous = 0.0
-            var previousPrevious = 0.0
-            for sample in samples {
-                let current = Double(sample) + coefficient * previous - previousPrevious
-                previousPrevious = previous
-                previous = current
-            }
-            let energy = previousPrevious * previousPrevious + previous * previous
-                - coefficient * previous * previousPrevious
-            return (frequency, energy)
+    private func localPeak(_ samples: [Float], around target: Int, sampleRate: Double) -> (frequency: Int, energy: Double) {
+        (-20 ... 20).map { offset in
+            let freq = target + offset
+            return (freq, acousticGoertzelEnergy(samples, frequencyHz: Double(freq), sampleRate: sampleRate))
         }.max { $0.1 < $1.1 } ?? (target, 0)
     }
 }
 
 nonisolated private struct AcousticMixerTapWindow: Codable {
-    let sampleTime: AVAudioFramePosition?
-    let hostTime: UInt64?
-    let hostTimeSeconds: Double?
-    let frameCount: Int
-    let sampleRate: Double
-    let rmsDBFS: Double
-    let energy997: Double
-    let energy1499: Double
-    let localPeak997Hz: Int
-    let localPeak1499Hz: Int
-    let labelHz: Int?
+    let sampleTime: AVAudioFramePosition?; let hostTime: UInt64?; let hostTimeSeconds: Double?
+    let frameCount: Int; let sampleRate: Double; let rmsDBFS: Double
+    let energy997: Double; let energy1499: Double
+    let localPeak997Hz: Int; let localPeak1499Hz: Int; let labelHz: Int?
 }
 
 nonisolated private struct AcousticMixerTapEnvelope: Codable {
-    let schemaVersion: Int
-    let calibrationSessionID: String
-    let preStartBusFormat: AcousticMixerTapFormat
-    let callbacks: [AcousticMixerTapCallback]
-    let callbackCount: Int
-    let totalFrames: Int
-    let discontinuityCount: Int
-    let overrunCount: Int
-    let firstSampleTime: AVAudioFramePosition?
-    let lastSampleTime: AVAudioFramePosition?
-    let firstHostTime: UInt64?
-    let lastHostTime: UInt64?
-    let finished: Bool
-    let bursts: [AcousticMixerTapBurst]
+    let schemaVersion: Int; let calibrationSessionID: String; let preStartBusFormat: AcousticMixerTapFormat
+    let callbacks: [AcousticMixerTapCallback]; let callbackCount: Int; let totalFrames: Int
+    let discontinuityCount: Int; let overrunCount: Int
+    let firstSampleTime: AVAudioFramePosition?; let lastSampleTime: AVAudioFramePosition?
+    let firstHostTime: UInt64?; let lastHostTime: UInt64?; let finished: Bool; let bursts: [AcousticMixerTapBurst]
 }
 
 nonisolated private struct AcousticMixerTapBurst: Codable {
     let frequencyHz: Int
-    let startSampleTime: AVAudioFramePosition?
-    let endSampleTime: AVAudioFramePosition?
-    let startHostTime: UInt64?
-    let endHostTime: UInt64?
-    let startHostTimeSeconds: Double?
-    let endHostTimeSeconds: Double?
-    let windowCount: Int
-    let medianLocalPeakHz: Double
-    let meanRMSDBFS: Double
+    let startSampleTime: AVAudioFramePosition?; let endSampleTime: AVAudioFramePosition?
+    let startHostTime: UInt64?; let endHostTime: UInt64?
+    let startHostTimeSeconds: Double?; let endHostTimeSeconds: Double?
+    let windowCount: Int; let medianLocalPeakHz: Double; let meanRMSDBFS: Double
 }
 
-nonisolated private struct AcousticMixerTapFormat: Codable {
-    let sampleRate: Double
-    let channelCount: Int
-}
+nonisolated private struct AcousticMixerTapFormat: Codable { let sampleRate: Double; let channelCount: Int }
 
 nonisolated private struct AcousticMixerTapCallback: Codable {
-    let bufferSampleRate: Double
-    let bufferChannelCount: Int
-    let bufferFrameLength: Int
-    let audioTimeSampleRate: Double?
-    let sampleTime: AVAudioFramePosition?
-    let hostTime: UInt64?
-    let hostTimeSeconds: Double?
+    let bufferSampleRate: Double; let bufferChannelCount: Int; let bufferFrameLength: Int
+    let audioTimeSampleRate: Double?; let sampleTime: AVAudioFramePosition?; let hostTime: UInt64?; let hostTimeSeconds: Double?
 }
 
-private struct AcousticSourceBurst: Codable {
-    let frequencyHz: Int
-    let startFrame: Int
-    let endFrame: Int
-}
+private struct AcousticSourceBurst: Codable { let frequencyHz: Int; let startFrame: Int; let endFrame: Int }
 
 private struct AcousticScheduledBufferEvidence: Codable {
-    let sourcePCMHashAlgorithm: String
-    let sourcePCMHash: String
-    let frameLength: Int
-    let formatSampleRate: Double
-    let scannedBursts: [AcousticSourceBurst]
+    let sourcePCMHashAlgorithm: String; let sourcePCMHash: String; let frameLength: Int
+    let formatSampleRate: Double; let scannedBursts: [AcousticSourceBurst]
 }
 
 private struct AcousticRuntimeSample: Codable {
-    let wallClock: TimeInterval
-    let engineOutputSampleRate: Double
-    let mainMixerSampleRate: Double
-    let playerSampleTime: AVAudioFramePosition?
-    let playerSampleRate: Double?
-    let engineRunning: Bool
-    let playerPlaying: Bool
+    let wallClock: TimeInterval; let engineOutputSampleRate: Double; let mainMixerSampleRate: Double
+    let playerSampleTime: AVAudioFramePosition?; let playerSampleRate: Double?; let engineRunning: Bool; let playerPlaying: Bool
 }
 
 private struct AcousticRuntimeTimeline: Codable {
-    let calibrationSessionID: String
-    let samples: [AcousticRuntimeSample]
-    let maximumObservedSampleTime: AVAudioFramePosition?
-    let expectedFinalSampleTime: AVAudioFramePosition
-    let reachedExpectedFinalSampleTime: Bool
+    let calibrationSessionID: String; let samples: [AcousticRuntimeSample]
+    let maximumObservedSampleTime: AVAudioFramePosition?; let expectedFinalSampleTime: AVAudioFramePosition; let reachedExpectedFinalSampleTime: Bool
 }
 
 private enum AcousticToneManifest {
-    private struct Phase: Codable {
-        let frequencyHz: Int
-        let startFrame: Int
-        let endFrame: Int
-    }
-
+    private struct Phase: Codable { let frequencyHz: Int; let startFrame: Int; let endFrame: Int }
     private struct SourceContract: Codable {
         let schemaVersion = 1
         let generatorID = "com.enchron.acoustic.dual-tone-cycle.v1"
-        let sampleRate = 48_000
-        let totalFrames = 384_000
-        let cycleFrames = 72_000
-        let rampFrames = 480
-        let phases = [
-            Phase(frequencyHz: 997, startFrame: 0, endFrame: 24_000),
-            Phase(frequencyHz: 1_499, startFrame: 36_000, endFrame: 60_000)
-        ]
+        let sampleRate = 48_000; let totalFrames = 384_000; let cycleFrames = 72_000; let rampFrames = 480
+        let phases = [Phase(frequencyHz: 997, startFrame: 0, endFrame: 24_000), Phase(frequencyHz: 1_499, startFrame: 36_000, endFrame: 60_000)]
         let requestedPlaybackRate = "1.0"
     }
-
-    private struct Runtime: Codable {
-        let engineOutputSampleRate: Double
-        let mainMixerSampleRate: Double
-    }
-
-    private struct Manifest: Codable {
-        let sourceContract: SourceContract
-        let sourceHashAlgorithm: String
-        let sourceHash: String
-        let runtime: Runtime
-        let scheduledBufferEvidence: AcousticScheduledBufferEvidence?
-        let calibrationSessionID: String?
-        let nextCaptureChannelSelection: ChannelSelection
-    }
-
+    private struct Runtime: Codable { let engineOutputSampleRate: Double; let mainMixerSampleRate: Double }
     private struct ChannelSelection: Codable {
-        let selectedChannel: String
-        let selectionEvidencePath: String
-        let selectionEvidenceSHA256: String
-        let rationale: String
+        let selectedChannel: String; let selectionEvidencePath: String; let selectionEvidenceSHA256: String; let rationale: String
+    }
+    private struct Manifest: Codable {
+        let sourceContract: SourceContract; let sourceHashAlgorithm: String; let sourceHash: String
+        let runtime: Runtime; let scheduledBufferEvidence: AcousticScheduledBufferEvidence?
+        let calibrationSessionID: String?; let nextCaptureChannelSelection: ChannelSelection
     }
 
     static func make(
@@ -741,19 +505,10 @@ private enum AcousticToneManifest {
         encoder.outputFormatting = [.sortedKeys]
         let source = SourceContract()
         guard let sourceData = try? encoder.encode(source) else { return "" }
-        let sourceHash = SHA256.hash(data: sourceData)
-            .map { String(format: "%02x", $0) }
-            .joined()
         let manifest = Manifest(
-            sourceContract: source,
-            sourceHashAlgorithm: "sha256-json-sorted-keys",
-            sourceHash: sourceHash,
-            runtime: Runtime(
-                engineOutputSampleRate: engineOutputSampleRate,
-                mainMixerSampleRate: mainMixerSampleRate
-            ),
-            scheduledBufferEvidence: scheduledBufferEvidence,
-            calibrationSessionID: calibrationSessionID,
+            sourceContract: source, sourceHashAlgorithm: "sha256-json-sorted-keys", sourceHash: acousticSHA256Hex(sourceData),
+            runtime: Runtime(engineOutputSampleRate: engineOutputSampleRate, mainMixerSampleRate: mainMixerSampleRate),
+            scheduledBufferEvidence: scheduledBufferEvidence, calibrationSessionID: calibrationSessionID,
             nextCaptureChannelSelection: ChannelSelection(
                 selectedChannel: "channel-1",
                 selectionEvidencePath: "/private/tmp/enchron-validation-evidence/visionpro-acoustic-measurement-contract-engine-control-20260731/measurement-contract-analysis-offline-retry.json",
@@ -771,35 +526,17 @@ struct SampleBufferAcousticCalibrationView: View {
     @State private var rendererSnapshot = "rendererStatus=unknown;rendererError=none"
     @State private var tonePlayer = SampleBufferAcousticCalibrationTonePlayer()
 
-    private var armingDelaySeconds: Double {
-        guard let value = ProcessInfo.processInfo.environment[
-            "ENCHRON_SAMPLE_BUFFER_ACOUSTIC_ARMING_DELAY_SECONDS"
-        ].flatMap(Double.init), value.isFinite, value > 0 else {
-            return 0
-        }
-        return value
-    }
-
-    private var manualStartEnabled: Bool {
-        ProcessInfo.processInfo.environment[
-            "ENCHRON_SAMPLE_BUFFER_ACOUSTIC_MANUAL_START"
-        ] == "1"
-    }
-
+    private var armingDelaySeconds: Double { acousticEnvDelay("ENCHRON_SAMPLE_BUFFER_ACOUSTIC_ARMING_DELAY_SECONDS") }
+    private var manualStartEnabled: Bool { ProcessInfo.processInfo.environment["ENCHRON_SAMPLE_BUFFER_ACOUSTIC_MANUAL_START"] == "1" }
     private var audioSessionMode: AVAudioSession.Mode {
-        ProcessInfo.processInfo.environment[
-            "ENCHRON_SAMPLE_BUFFER_ACOUSTIC_SESSION_MODE"
-        ] == "default" ? .default : .moviePlayback
+        ProcessInfo.processInfo.environment["ENCHRON_SAMPLE_BUFFER_ACOUSTIC_SESSION_MODE"] == "default" ? .default : .moviePlayback
     }
 
     var body: some View {
         VStack(spacing: 18) {
-            Image(systemName: "waveform.badge.magnifyingglass")
-                .font(.system(size: 54))
-            Text("Sample Buffer Acoustic Calibration")
-                .font(.title)
-            Text("997 Hz / 1499 Hz")
-                .foregroundStyle(.secondary)
+            Image(systemName: "waveform.badge.magnifyingglass").font(DesignTokens.SymbolSize.display)
+            Text("Sample Buffer Acoustic Calibration").font(.title)
+            Text("997 Hz / 1499 Hz").foregroundStyle(.secondary)
             Text(status.capitalized)
                 .foregroundStyle(.secondary)
                 .accessibilityLabel("Sample Buffer Acoustic Calibration Status")
@@ -807,16 +544,12 @@ struct SampleBufferAcousticCalibrationView: View {
                 .accessibilityValue(status)
             Text("Renderer diagnostics")
                 .foregroundStyle(.secondary)
-                .accessibilityIdentifier(
-                    "SampleBufferAcousticCalibration-renderer-snapshot"
-                )
+                .accessibilityIdentifier("SampleBufferAcousticCalibration-renderer-snapshot")
                 .accessibilityValue(rendererSnapshot)
             if manualStartEnabled {
-                Button("Start Calibration") {
-                    Task { await beginPlayback() }
-                }
-                .accessibilityIdentifier("SampleBufferAcousticCalibration-start")
-                .disabled(status != "ready")
+                Button("Start Calibration") { Task { await beginPlayback() } }
+                    .accessibilityIdentifier("SampleBufferAcousticCalibration-start")
+                    .disabled(status != "ready")
             }
         }
         .padding(48)
@@ -824,11 +557,7 @@ struct SampleBufferAcousticCalibrationView: View {
             rendererSnapshot = tonePlayer.snapshot(audioSessionMode: audioSessionMode)
             guard manualStartEnabled == false else { return }
             if armingDelaySeconds > 0 {
-                do {
-                    try await Task.sleep(for: .seconds(armingDelaySeconds))
-                } catch {
-                    return
-                }
+                do { try await Task.sleep(for: .seconds(armingDelaySeconds)) } catch { return }
             }
             await beginPlayback()
         }
@@ -862,12 +591,8 @@ private final class SampleBufferAcousticCalibrationTonePlayer {
             synchronizer.rate = 0
             try? session.setActive(false, options: .notifyOthersOnDeactivation)
         }
-
         let receiver = synchronizer.sampleBufferReceiver(adding: renderer)
-        let sample = try makeToneSampleBuffer()
-        let readySample = CMReadySampleBuffer<CMSampleBuffer.DynamicContent>(
-            unsafeBuffer: sample
-        )
+        let readySample = CMReadySampleBuffer<CMSampleBuffer.DynamicContent>(unsafeBuffer: try makeToneSampleBuffer())
         renderer.volume = 1
         renderer.isMuted = false
         let enqueueResult = receiver.enqueueImmediately(readySample)
@@ -877,15 +602,12 @@ private final class SampleBufferAcousticCalibrationTonePlayer {
         synchronizer.setRate(1, time: .zero)
         try await Task.sleep(for: .seconds(duration + 0.25))
         if renderer.status == .failed {
-            throw AcousticCalibrationError.rendererFailed(
-                renderer.error?.localizedDescription ?? "unknown renderer error"
-            )
+            throw AcousticCalibrationError.rendererFailed(renderer.error?.localizedDescription ?? "unknown renderer error")
         }
     }
 
     func failureDescription(for error: Error) -> String {
-        "\(error.localizedDescription); "
-            + "rendererError=\(renderer.error?.localizedDescription ?? "none")"
+        "\(error.localizedDescription); rendererError=\(renderer.error?.localizedDescription ?? "none")"
     }
 
     func snapshot(audioSessionMode: AVAudioSession.Mode) -> String {
@@ -906,107 +628,48 @@ private final class SampleBufferAcousticCalibrationTonePlayer {
 
     private func makeToneSampleBuffer() throws -> CMSampleBuffer {
         let sampleRate = 48_000
-        let channelCount = 1
         let frameCount = Int(Double(sampleRate) * duration)
-        let bytesPerFrame = channelCount * MemoryLayout<Float>.size
+        let bytesPerFrame = MemoryLayout<Float>.size
         let byteCount = frameCount * bytesPerFrame
         var samples = [Float](repeating: 0, count: frameCount)
-        for frame in samples.indices {
-            let time = Double(frame) / Double(sampleRate)
-            let positionInCycle = time.truncatingRemainder(dividingBy: 1.5)
-            let toneFrequency: Double?
-            switch positionInCycle {
-            case 0 ..< 0.5:
-                toneFrequency = 997
-            case 0.75 ..< 1.25:
-                toneFrequency = 1_499
-            default:
-                toneFrequency = nil
-            }
-            guard let toneFrequency else { continue }
-            let tonePosition = positionInCycle < 0.5
-                ? positionInCycle
-                : positionInCycle - 0.75
-            let ramp = min(1, tonePosition / 0.01, (0.5 - tonePosition) / 0.01)
-            samples[frame] = Float(
-                0.18 * ramp * sin(2 * .pi * toneFrequency * time)
-            )
-        }
+        acousticFillDualTone({ samples[$0] = $1 }, frameCount: frameCount, sampleRate: Double(sampleRate))
 
         var streamDescription = AudioStreamBasicDescription(
-            mSampleRate: Double(sampleRate),
-            mFormatID: kAudioFormatLinearPCM,
+            mSampleRate: Double(sampleRate), mFormatID: kAudioFormatLinearPCM,
             mFormatFlags: kAudioFormatFlagIsFloat | kAudioFormatFlagIsPacked,
-            mBytesPerPacket: UInt32(bytesPerFrame),
-            mFramesPerPacket: 1,
-            mBytesPerFrame: UInt32(bytesPerFrame),
-            mChannelsPerFrame: UInt32(channelCount),
-            mBitsPerChannel: 32,
-            mReserved: 0
+            mBytesPerPacket: UInt32(bytesPerFrame), mFramesPerPacket: 1, mBytesPerFrame: UInt32(bytesPerFrame),
+            mChannelsPerFrame: 1, mBitsPerChannel: 32, mReserved: 0
         )
         var formatDescription: CMAudioFormatDescription?
         var status = CMAudioFormatDescriptionCreate(
-            allocator: kCFAllocatorDefault,
-            asbd: &streamDescription,
-            layoutSize: 0,
-            layout: nil,
-            magicCookieSize: 0,
-            magicCookie: nil,
-            extensions: nil,
-            formatDescriptionOut: &formatDescription
+            allocator: kCFAllocatorDefault, asbd: &streamDescription, layoutSize: 0, layout: nil,
+            magicCookieSize: 0, magicCookie: nil, extensions: nil, formatDescriptionOut: &formatDescription
         )
-        guard status == noErr, let formatDescription else {
-            throw AcousticCalibrationError.coreMedia(status)
-        }
+        guard status == noErr, let formatDescription else { throw AcousticCalibrationError.coreMedia(status) }
 
         var blockBuffer: CMBlockBuffer?
         status = CMBlockBufferCreateWithMemoryBlock(
-            allocator: kCFAllocatorDefault,
-            memoryBlock: nil,
-            blockLength: byteCount,
-            blockAllocator: kCFAllocatorDefault,
-            customBlockSource: nil,
-            offsetToData: 0,
-            dataLength: byteCount,
-            flags: 0,
-            blockBufferOut: &blockBuffer
+            allocator: kCFAllocatorDefault, memoryBlock: nil, blockLength: byteCount, blockAllocator: kCFAllocatorDefault,
+            customBlockSource: nil, offsetToData: 0, dataLength: byteCount, flags: 0, blockBufferOut: &blockBuffer
         )
-        guard status == noErr, let blockBuffer else {
-            throw AcousticCalibrationError.coreMedia(status)
-        }
+        guard status == noErr, let blockBuffer else { throw AcousticCalibrationError.coreMedia(status) }
         status = samples.withUnsafeBytes { bytes in
             CMBlockBufferReplaceDataBytes(
                 with: bytes.baseAddress!,
-                blockBuffer: blockBuffer,
-                offsetIntoDestination: 0,
-                dataLength: byteCount
+                blockBuffer: blockBuffer, offsetIntoDestination: 0, dataLength: byteCount
             )
         }
-        guard status == noErr else {
-            throw AcousticCalibrationError.coreMedia(status)
-        }
+        guard status == noErr else { throw AcousticCalibrationError.coreMedia(status) }
 
-        var timing = CMSampleTimingInfo(
-            duration: CMTime(value: 1, timescale: CMTimeScale(sampleRate)),
-            presentationTimeStamp: .zero,
-            decodeTimeStamp: .invalid
-        )
+        var timing = CMSampleTimingInfo(duration: CMTime(value: 1, timescale: CMTimeScale(sampleRate)), presentationTimeStamp: .zero, decodeTimeStamp: .invalid)
         var sampleSize = bytesPerFrame
         var sampleBuffer: CMSampleBuffer?
         status = CMSampleBufferCreateReady(
-            allocator: kCFAllocatorDefault,
-            dataBuffer: blockBuffer,
-            formatDescription: formatDescription,
-            sampleCount: frameCount,
-            sampleTimingEntryCount: 1,
-            sampleTimingArray: &timing,
-            sampleSizeEntryCount: 1,
-            sampleSizeArray: &sampleSize,
-            sampleBufferOut: &sampleBuffer
+            allocator: kCFAllocatorDefault, dataBuffer: blockBuffer, formatDescription: formatDescription,
+            sampleCount: frameCount, sampleTimingEntryCount: 1, sampleTimingArray: &timing,
+            sampleSizeEntryCount: 1, sampleSizeArray: &sampleSize, sampleBufferOut: &sampleBuffer
         )
-        guard status == noErr, let sampleBuffer else {
-            throw AcousticCalibrationError.coreMedia(status)
-        }
+        guard status == noErr, let sampleBuffer else { throw AcousticCalibrationError.coreMedia(status) }
         return sampleBuffer
     }
 
@@ -1017,12 +680,9 @@ private final class SampleBufferAcousticCalibrationTonePlayer {
 
         var errorDescription: String? {
             switch self {
-            case .coreMedia(let status):
-                "Core Media failed with status \(status)."
-            case .rendererRejected(let result):
-                "Audio renderer rejected the calibration sample: \(result)."
-            case .rendererFailed(let error):
-                "Audio renderer failed during calibration: \(error)."
+            case .coreMedia(let status): "Core Media failed with status \(status)."
+            case .rendererRejected(let result): "Audio renderer rejected the calibration sample: \(result)."
+            case .rendererFailed(let error): "Audio renderer failed during calibration: \(error)."
             }
         }
     }

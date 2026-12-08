@@ -5,248 +5,75 @@ import Testing
 
 @MainActor
 struct PlaybackDomainContractTests {
-    @Test("viewing state policy answers every session evidence shape")
-    func viewingStatePolicyAnswersEverySessionEvidenceShape() {
-        let unknownDuration = PlaybackSessionEvidence(
-            durationSeconds: 0,
-            positionSeconds: 0,
-            actualPlaybackSeconds: 30,
-            endedNaturally: false
-        )
-        #expect(
-            ViewingStatePolicy.mutation(for: unknownDuration) == .unchanged,
-            "evidence without a duration must leave the saved viewing state alone"
-        )
+    @Test("viewing state, end affordance, custom angle normalization, and playback accumulation contracts")
+    func domainPoliciesAndAccumulator() {
+        #expect(ViewingStatePolicy.mutation(for: .init(durationSeconds: 0, positionSeconds: 0, actualPlaybackSeconds: 30, endedNaturally: false)) == .unchanged)
+        #expect(ViewingStatePolicy.mutation(for: .init(durationSeconds: 3_600, positionSeconds: 120, actualPlaybackSeconds: 14.9, endedNaturally: false)) == .unchanged)
+        let resumeEv = PlaybackSessionEvidence(durationSeconds: 3_600, positionSeconds: 1_800, actualPlaybackSeconds: 30, endedNaturally: false)
+        #expect(ViewingStatePolicy.mutation(for: resumeEv) == .save(.resumable(positionSeconds: 1_800, durationSeconds: 3_600)))
+        #expect(ViewingStatePolicy.mutation(for: .init(durationSeconds: 3_600, positionSeconds: 3_300, actualPlaybackSeconds: 30, endedNaturally: false)) == .remove)
+        #expect(ViewingStatePolicy.mutation(for: .init(durationSeconds: 900, positionSeconds: 900, actualPlaybackSeconds: 15, endedNaturally: true)) == .save(.completed(durationSeconds: 900)))
 
-        let shortInteraction = PlaybackSessionEvidence(
-            durationSeconds: 3_600,
-            positionSeconds: 120,
-            actualPlaybackSeconds: 14.9,
-            endedNaturally: false
-        )
-        #expect(
-            ViewingStatePolicy.mutation(for: shortInteraction) == .unchanged,
-            "a short interaction must not overwrite viewing state"
-        )
+        #expect(PlaybackEndPolicy.affordance(for: .repeatOne, nextAvailable: false) == .replay)
+        #expect(PlaybackEndPolicy.affordance(for: .playNext, nextAvailable: true) == .playNext(available: true))
+        #expect(PlaybackEndPolicy.affordance(for: .playNext, nextAvailable: false) == .playNext(available: false))
 
-        let resume = PlaybackSessionEvidence(
-            durationSeconds: 3_600,
-            positionSeconds: 1_800,
-            actualPlaybackSeconds: 30,
-            endedNaturally: false
-        )
-        #expect(
-            ViewingStatePolicy.mutation(for: resume)
-                == .save(.resumable(positionSeconds: 1_800, durationSeconds: 3_600)),
-            "an eligible early exit must save a resume position"
-        )
+        let snapped = MediaFormatPolicy.normalized(MediaFormat(projection: .customAngle, horizontalFieldOfViewDegrees: 237, stereoLayout: .mono))
+        #expect(snapped.horizontalFieldOfViewDegrees == 240)
 
-        let nearEnd = PlaybackSessionEvidence(
-            durationSeconds: 3_600,
-            positionSeconds: 3_300,
-            actualPlaybackSeconds: 30,
-            endedNaturally: false
-        )
-        #expect(
-            ViewingStatePolicy.mutation(for: nearEnd) == .remove,
-            "an early exit inside the near-end boundary must not remain resumable"
-        )
-
-        let naturalEnd = PlaybackSessionEvidence(
-            durationSeconds: 900,
-            positionSeconds: 900,
-            actualPlaybackSeconds: 15,
-            endedNaturally: true
-        )
-        #expect(
-            ViewingStatePolicy.mutation(for: naturalEnd) == .save(.completed(durationSeconds: 900)),
-            "only a natural end may persist completed state"
-        )
-    }
-
-    @Test("end behaviour resolves the ended primary affordance")
-    func endBehaviourResolvesEndedAffordance() {
-        #expect(
-            PlaybackEndPolicy.affordance(for: .repeatOne, nextAvailable: false)
-                == .replay,
-            "Replay end behavior must expose the replay affordance"
-        )
-        #expect(
-            PlaybackEndPolicy.affordance(for: .playNext, nextAvailable: true)
-                == .playNext(available: true),
-            "Play Next end behavior must expose an enabled affordance when a successor exists"
-        )
-        #expect(
-            PlaybackEndPolicy.affordance(for: .playNext, nextAvailable: false)
-                == .playNext(available: false),
-            "Play Next end behavior must expose a disabled affordance without a successor"
-        )
-    }
-
-    @Test("custom angle normalization snaps its field of view")
-    func customAngleNormalizationSnapsItsFieldOfView() {
-        let normalizedCustomAngle = MediaFormatPolicy.normalized(
-            MediaFormat(
-                projection: .customAngle,
-                horizontalFieldOfViewDegrees: 237,
-                stereoLayout: .mono
-            )
-        )
-
-        #expect(
-            normalizedCustomAngle.horizontalFieldOfViewDegrees == 240,
-            "Custom Angle must snap to a supported ten-degree increment"
-        )
+        var acc = ActualPlaybackAccumulator()
+        let start = Date(timeIntervalSince1970: 100)
+        acc.record(positionSeconds: 10, at: start, isPlaying: true, playbackRate: 1)
+        acc.record(positionSeconds: 11, at: start.addingTimeInterval(1), isPlaying: true, playbackRate: 1)
+        acc.markDiscontinuity()
+        acc.record(positionSeconds: 3_000, at: start.addingTimeInterval(2), isPlaying: true, playbackRate: 1)
+        acc.record(positionSeconds: 3_001, at: start.addingTimeInterval(3), isPlaying: true, playbackRate: 1)
+        #expect(abs(acc.seconds - 2) < 0.001)
     }
 
     @Test("media state store keys viewing state and format by content revision")
     func mediaStateStoreKeysViewingStateAndFormatByContentRevision() async throws {
         let suiteName = "app.domain-checks.\(UUID().uuidString)"
         defer { UserDefaults.standard.removePersistentDomain(forName: suiteName) }
-        let panoramicFormat = MediaFormat(projection: .equirectangular360, stereoLayout: .mono)
-        let mediaIdentity = MediaIdentity.local(resourceIdentifier: Data([0x01]))
-        let originalVersion = VersionedMediaIdentity(
-            mediaIdentity: mediaIdentity,
-            contentRevision: .file(
-                resourceIdentifier: Data([0x01]),
-                sizeInBytes: 1_000,
-                modifiedAt: Date(timeIntervalSince1970: 100)
-            )
-        )
-        let replacementVersion = VersionedMediaIdentity(
-            mediaIdentity: mediaIdentity,
-            contentRevision: .file(
-                resourceIdentifier: Data([0x01]),
-                sizeInBytes: 2_000,
-                modifiedAt: Date(timeIntervalSince1970: 200)
-            )
-        )
-        let stateStore = MediaStateStore(suiteName: suiteName)
+        let panoramic = MediaFormat(projection: .equirectangular360, stereoLayout: .mono)
+        let id = MediaIdentity.local(resourceIdentifier: Data([0x01]))
+        let original = VersionedMediaIdentity(mediaIdentity: id, contentRevision: .file(resourceIdentifier: Data([0x01]), sizeInBytes: 1_000, modifiedAt: Date(timeIntervalSince1970: 100)))
+        let replacement = VersionedMediaIdentity(mediaIdentity: id, contentRevision: .file(resourceIdentifier: Data([0x01]), sizeInBytes: 2_000, modifiedAt: Date(timeIntervalSince1970: 200)))
+        let store = MediaStateStore(suiteName: suiteName)
 
-        await stateStore.applyViewingMutation(
-            .save(.resumable(positionSeconds: 120, durationSeconds: 3_600)),
-            for: originalVersion
-        )
-        await stateStore.saveFormat(panoramicFormat, for: originalVersion)
-        let storedOriginal = await stateStore.loadValidated(for: originalVersion)
-        #expect(
-            storedOriginal?.viewingStatus
-                == .resumable(positionSeconds: 120, durationSeconds: 3_600),
-            "viewing state and format must share the versioned media key"
-        )
+        await store.applyViewingMutation(.save(.resumable(positionSeconds: 120, durationSeconds: 3_600)), for: original)
+        await store.saveFormat(panoramic, for: original)
+        #expect(await store.loadValidated(for: original)?.viewingStatus == .resumable(positionSeconds: 120, durationSeconds: 3_600))
 
-        await stateStore.applyViewingMutation(.remove, for: originalVersion)
-        let stateAfterStartOver = await stateStore.loadValidated(for: originalVersion)
-        #expect(
-            stateAfterStartOver?.viewingStatus == nil
-                && stateAfterStartOver?.formatPreference == panoramicFormat,
-            "Start Over must clear viewing state without discarding media format"
-        )
+        await store.applyViewingMutation(.remove, for: original)
+        let afterStartOver = await store.loadValidated(for: original)
+        #expect(afterStartOver?.viewingStatus == nil && afterStartOver?.formatPreference == panoramic)
 
-        await stateStore.applyViewingMutation(
-            .save(.resumable(positionSeconds: 120, durationSeconds: 3_600)),
-            for: originalVersion
-        )
-        let browserProjection = await stateStore.viewingProjection(for: mediaIdentity)
-        #expect(
-            browserProjection == .resumable(positionSeconds: 120, durationSeconds: 3_600),
-            "browser projection must read last-known viewing state without revision validation"
-        )
+        await store.applyViewingMutation(.save(.resumable(positionSeconds: 120, durationSeconds: 3_600)), for: original)
+        #expect(await store.viewingProjection(for: id) == .resumable(positionSeconds: 120, durationSeconds: 3_600))
 
         #if DEBUG
-        let completedIdentity = MediaIdentity.local(resourceIdentifier: Data([0x02]))
-        let completedVersion = VersionedMediaIdentity(
-            mediaIdentity: completedIdentity,
-            contentRevision: .file(
-                resourceIdentifier: Data([0x02]),
-                sizeInBytes: 961,
-                modifiedAt: Date(timeIntervalSince1970: 300)
-            )
-        )
-        await stateStore.applyViewingMutation(
-            .save(.completed(durationSeconds: 961)),
-            for: completedVersion
-        )
-        let beforeClear = await stateStore.debugSnapshot()
-        #expect(beforeClear.schema == ViewingStateDiagnosticSnapshot.schemaValue)
-        #expect(beforeClear.persistedRecordCount == 2)
-        #expect(beforeClear.viewingRecordCount == 2)
-        #expect(beforeClear.resumableCount == 1)
-        #expect(beforeClear.completedCount == 1)
-        #expect(beforeClear.invalidRecordCount == 0)
-        #expect(beforeClear.entries.contains(
-            ViewingStateDiagnosticEntry(
-                mediaIdentity: "sha256:\(mediaIdentity.storageKey)",
-                contentRevision: "sha256:\(originalVersion.contentRevision.storageKey)",
-                status: .resumable,
-                positionSeconds: 120,
-                durationSeconds: 3_600,
-                completed: false
-            )
-        ))
-        #expect(beforeClear.entries.contains(
-            ViewingStateDiagnosticEntry(
-                mediaIdentity: "sha256:\(completedIdentity.storageKey)",
-                contentRevision: "sha256:\(completedVersion.contentRevision.storageKey)",
-                status: .completed,
-                positionSeconds: 961,
-                durationSeconds: 961,
-                completed: true
-            )
-        ))
-        #expect(beforeClear.protectedEntries.count == 1)
+        let compID = MediaIdentity.local(resourceIdentifier: Data([0x02]))
+        let compVer = VersionedMediaIdentity(mediaIdentity: compID, contentRevision: .file(resourceIdentifier: Data([0x02]), sizeInBytes: 961, modifiedAt: Date(timeIntervalSince1970: 300)))
+        await store.applyViewingMutation(.save(.completed(durationSeconds: 961)), for: compVer)
+        let before = await store.debugSnapshot()
+        #expect(before.schema == ViewingStateDiagnosticSnapshot.schemaValue && before.persistedRecordCount == 2 && before.viewingRecordCount == 2)
+        #expect(before.resumableCount == 1 && before.completedCount == 1 && before.invalidRecordCount == 0 && before.protectedEntries.count == 1)
+        #expect(before.entries.contains(ViewingStateDiagnosticEntry(
+            mediaIdentity: "sha256:\(id.storageKey)", contentRevision: "sha256:\(original.contentRevision.storageKey)",
+            status: .resumable, positionSeconds: 120, durationSeconds: 3_600, completed: false
+        )))
+        #expect(before.entries.contains(ViewingStateDiagnosticEntry(
+            mediaIdentity: "sha256:\(compID.storageKey)", contentRevision: "sha256:\(compVer.contentRevision.storageKey)",
+            status: .completed, positionSeconds: 961, durationSeconds: 961, completed: true
+        )))
 
-        await stateStore.clearViewingStates()
-        let afterClear = await stateStore.debugSnapshot()
-        #expect(afterClear.storeIdentity == beforeClear.storeIdentity)
-        #expect(afterClear.persistedRecordCount == 1)
-        #expect(afterClear.viewingRecordCount == 0)
-        #expect(afterClear.resumableCount == 0)
-        #expect(afterClear.completedCount == 0)
-        #expect(afterClear.protectedEntries == beforeClear.protectedEntries)
-        #expect(afterClear.protectedStateDigest == beforeClear.protectedStateDigest)
+        await store.clearViewingStates()
+        let after = await store.debugSnapshot()
+        #expect(after.storeIdentity == before.storeIdentity && after.persistedRecordCount == 1 && after.viewingRecordCount == 0)
+        #expect(after.resumableCount == 0 && after.completedCount == 0 && after.protectedEntries == before.protectedEntries && after.protectedStateDigest == before.protectedStateDigest)
         #endif
 
-        let storedReplacement = await stateStore.loadValidated(for: replacementVersion)
-        #expect(
-            storedReplacement == nil,
-            "a changed Content Revision must invalidate persisted media state"
-        )
-    }
-
-    @Test("actual playback accumulation discounts seek discontinuities")
-    func actualPlaybackAccumulationDiscountsSeekDiscontinuities() {
-        var accumulator = ActualPlaybackAccumulator()
-        let observationStart = Date(timeIntervalSince1970: 100)
-        accumulator.record(
-            positionSeconds: 10,
-            at: observationStart,
-            isPlaying: true,
-            playbackRate: 1
-        )
-        accumulator.record(
-            positionSeconds: 11,
-            at: observationStart.addingTimeInterval(1),
-            isPlaying: true,
-            playbackRate: 1
-        )
-        accumulator.markDiscontinuity()
-        accumulator.record(
-            positionSeconds: 3_000,
-            at: observationStart.addingTimeInterval(2),
-            isPlaying: true,
-            playbackRate: 1
-        )
-        accumulator.record(
-            positionSeconds: 3_001,
-            at: observationStart.addingTimeInterval(3),
-            isPlaying: true,
-            playbackRate: 1
-        )
-
-        #expect(
-            abs(accumulator.seconds - 2) < 0.001,
-            "a seek discontinuity must not count skipped media as actual playback"
-        )
+        #expect(await store.loadValidated(for: replacement) == nil)
     }
 }

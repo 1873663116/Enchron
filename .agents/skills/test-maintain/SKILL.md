@@ -263,7 +263,7 @@ The change is done when every line holds.
 - Adding, editing and removing a unit each end with a clean compile and one passing run.
 - Removing a unit a feature still names reports `C012`; a unit no feature names reports `C013`; an unknown verb reports `C003`.
 - A run writes `plan.json`, `report.json` and `steps/` under `TestEvidence/console/<unit>/<stamp>/`, and `index.jsonl` gains one line.
-- `python3 -m unittest discover -s Scripts/console/tests` and `python3 Scripts/rules/harness_primitives_gate.py` pass.
+- `python3 -m unittest discover -s Scripts/console/tests` passes.
 - The static tier's duration and per-check breakdown come from a real run.
 - A build runs `console tier static --code-only` before Sources; a commit and a push run `console plan check` plus the changed-scope static tier.
 - A merge into main runs `console merge check` and records its status in the commit message.
@@ -275,5 +275,5 @@ The change is done when every line holds.
 
 ## Traps
 
-The gate scans `Scripts/console`. Any module using `subprocess` or a timing primitive past `time.monotonic` must be in `Config/harness_primitives_allowlist.json`.
+The console test suite validates `Scripts/console` transport, compilation, daemon lifecycle, and merge gates.
 

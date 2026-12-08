@@ -10,13 +10,7 @@ public struct ServerCertificateInfo: Sendable, Equatable, Identifiable {
     public let validFrom: Date?
     public let validUntil: Date?
 
-    public init(
-        address: String,
-        certificateName: String,
-        sha256Fingerprint: String,
-        validFrom: Date?,
-        validUntil: Date?
-    ) {
+    public init(address: String, certificateName: String, sha256Fingerprint: String, validFrom: Date?, validUntil: Date?) {
         self.address = address
         self.certificateName = certificateName
         self.sha256Fingerprint = sha256Fingerprint
@@ -42,11 +36,7 @@ public struct ServerCertificateChange: Sendable, Equatable, Hashable {
     public let previousFingerprint: String
     public let currentFingerprint: String
 
-    public init(
-        address: String,
-        previousFingerprint: String,
-        currentFingerprint: String
-    ) {
+    public init(address: String, previousFingerprint: String, currentFingerprint: String) {
         self.address = address
         self.previousFingerprint = previousFingerprint
         self.currentFingerprint = currentFingerprint
@@ -55,8 +45,7 @@ public struct ServerCertificateChange: Sendable, Equatable, Hashable {
 
 public final class ServerTrustPolicy: NSObject, URLSessionDelegate, @unchecked Sendable {
     public typealias ApprovalHandler = @MainActor @Sendable (ServerCertificateApproval) async -> Bool
-    public typealias CertificateChangeHandler =
-        @MainActor @Sendable (ServerCertificateChange) -> Void
+    public typealias CertificateChangeHandler = @MainActor @Sendable (ServerCertificateChange) -> Void
 
     public static let shared = ServerTrustPolicy()
 
@@ -76,20 +65,16 @@ public final class ServerTrustPolicy: NSObject, URLSessionDelegate, @unchecked S
         set { lock.withLock { storedCertificateChangeHandler = newValue } }
     }
 
-    public init(defaults: UserDefaults = .standard) {
-        self.defaults = defaults
-    }
+    public init(defaults: UserDefaults = .standard) { self.defaults = defaults }
 
-    public func withConnectionApproval<T: Sendable>(
-        to url: URL,
-        operation: @Sendable () async throws -> T
-    ) async throws -> T {
-        let address = Self.address(for: url)
+    public func withConnectionApproval<T: Sendable>(to url: URL, operation: @Sendable () async throws -> T) async throws -> T {
+        let port = url.port ?? (url.scheme?.lowercased() == "http" ? 80 : 443)
+        let address = "\((url.host ?? "").lowercased()):\(port)"
         lock.withLock { connectionApprovalDepth[address, default: 0] += 1 }
         defer {
             lock.withLock {
                 let remaining = (connectionApprovalDepth[address] ?? 1) - 1
-                if remaining == 0 { connectionApprovalDepth.removeValue(forKey: address) } else { connectionApprovalDepth[address] = remaining }
+                connectionApprovalDepth[address] = remaining == 0 ? nil : remaining
             }
         }
         return try await operation()
@@ -110,26 +95,18 @@ public final class ServerTrustPolicy: NSObject, URLSessionDelegate, @unchecked S
             completionHandler(.performDefaultHandling, nil)
             return
         }
-
-        let address = Self.address(
-            host: challenge.protectionSpace.host,
-            port: challenge.protectionSpace.port
-        )
-        let fingerprint = Self.fingerprint(of: certificate)
-        let storedFingerprint = defaults.string(forKey: Self.fingerprintKey(address: address))
-        if storedFingerprint == fingerprint {
+        let address = "\(challenge.protectionSpace.host.lowercased()):\(challenge.protectionSpace.port)"
+        let fingerprint = SHA256.hash(data: SecCertificateCopyData(certificate) as Data).map { String(format: "%02X", $0) }.joined(separator: ":")
+        let key = "server-certificate-fingerprint.\(address)"
+        let stored = defaults.string(forKey: key)
+        if stored == fingerprint {
             completionHandler(.useCredential, URLCredential(trust: trust))
             return
         }
-        guard reportUntrustedCertificate(
-            address: address,
-            currentFingerprint: fingerprint,
-            previousFingerprint: storedFingerprint
-        ), let approvalHandler else {
+        guard reportUntrustedCertificate(address: address, currentFingerprint: fingerprint, previousFingerprint: stored), let approvalHandler else {
             completionHandler(.cancelAuthenticationChallenge, nil)
             return
         }
-
         let validity = Self.validity(of: certificate)
         let info = ServerCertificateInfo(
             address: address,
@@ -138,11 +115,10 @@ public final class ServerTrustPolicy: NSObject, URLSessionDelegate, @unchecked S
             validFrom: validity.from,
             validUntil: validity.until
         )
-        let approval: ServerCertificateApproval = storedFingerprint
-            .map { .replacement(info, previousFingerprint: $0) } ?? .firstContact(info)
+        let approval: ServerCertificateApproval = stored.map { .replacement(info, previousFingerprint: $0) } ?? .firstContact(info)
         Task { @MainActor [defaults] in
             if await approvalHandler(approval) {
-                defaults.set(fingerprint, forKey: Self.fingerprintKey(address: address))
+                defaults.set(fingerprint, forKey: key)
                 completionHandler(.useCredential, URLCredential(trust: trust))
             } else {
                 completionHandler(.cancelAuthenticationChallenge, nil)
@@ -151,27 +127,13 @@ public final class ServerTrustPolicy: NSObject, URLSessionDelegate, @unchecked S
     }
 
     @discardableResult
-    func reportUntrustedCertificate(
-        address: String,
-        currentFingerprint: String,
-        previousFingerprint: String?
-    ) -> Bool {
+    func reportUntrustedCertificate(address: String, currentFingerprint: String, previousFingerprint: String?) -> Bool {
         if let previousFingerprint {
-            let change = ServerCertificateChange(
-                address: address,
-                previousFingerprint: previousFingerprint,
-                currentFingerprint: currentFingerprint
-            )
+            let change = ServerCertificateChange(address: address, previousFingerprint: previousFingerprint, currentFingerprint: currentFingerprint)
             let handler = certificateChangeHandler
             Task { @MainActor in handler?(change) }
         }
         return lock.withLock { (connectionApprovalDepth[address] ?? 0) > 0 }
-    }
-
-    private static func fingerprint(of certificate: SecCertificate) -> String {
-        SHA256.hash(data: SecCertificateCopyData(certificate) as Data)
-            .map { String(format: "%02X", $0) }
-            .joined(separator: ":")
     }
 
     private struct DERElement {
@@ -181,14 +143,11 @@ public final class ServerTrustPolicy: NSObject, URLSessionDelegate, @unchecked S
 
     private static func validity(of certificate: SecCertificate) -> (from: Date?, until: Date?) {
         let data = SecCertificateCopyData(certificate) as Data
-        guard let certificateSequence = element(in: data, at: 0),
-              let tbsCertificate = children(of: certificateSequence, in: data).first else {
-            return (nil, nil)
-        }
-        let fields = children(of: tbsCertificate, in: data)
-        let validityIndex = fields.first?.tag == 0xA0 ? 4 : 3
-        guard fields.indices.contains(validityIndex) else { return (nil, nil) }
-        let dates = children(of: fields[validityIndex], in: data)
+        guard let seq = element(in: data, at: 0), let tbs = children(of: seq, in: data).first else { return (nil, nil) }
+        let fields = children(of: tbs, in: data)
+        let index = fields.first?.tag == 0xA0 ? 4 : 3
+        guard fields.indices.contains(index) else { return (nil, nil) }
+        let dates = children(of: fields[index], in: data)
         guard dates.count == 2 else { return (nil, nil) }
         return (date(from: dates[0], in: data), date(from: dates[1], in: data))
     }
@@ -206,19 +165,17 @@ public final class ServerTrustPolicy: NSObject, URLSessionDelegate, @unchecked S
     private static func element(in data: Data, at offset: Int) -> DERElement? {
         guard offset + 2 <= data.count else { return nil }
         let tag = data[offset]
-        let firstLength = Int(data[offset + 1])
+        let first = Int(data[offset + 1])
         let headerLength: Int
         let contentLength: Int
-        if firstLength & 0x80 == 0 {
+        if first & 0x80 == 0 {
             headerLength = 2
-            contentLength = firstLength
+            contentLength = first
         } else {
-            let byteCount = firstLength & 0x7F
-            guard byteCount > 0, byteCount <= 4, offset + 2 + byteCount <= data.count else { return nil }
-            headerLength = 2 + byteCount
-            contentLength = (0..<byteCount).reduce(0) { length, index in
-                (length << 8) | Int(data[offset + 2 + index])
-            }
+            let count = first & 0x7F
+            guard count > 0, count <= 4, offset + 2 + count <= data.count else { return nil }
+            headerLength = 2 + count
+            contentLength = (0..<count).reduce(0) { ($0 << 8) | Int(data[offset + 2 + $1]) }
         }
         let lower = offset + headerLength
         let upper = lower + contentLength
@@ -244,41 +201,17 @@ public final class ServerTrustPolicy: NSObject, URLSessionDelegate, @unchecked S
         formatter.dateFormat = "yyyyMMddHHmmss'Z'"
         return formatter.date(from: normalized)
     }
-
-    private static func address(for url: URL) -> String {
-        address(host: url.host ?? "", port: url.port ?? defaultPort(for: url.scheme))
-    }
-
-    private static func address(host: String, port: Int) -> String {
-        "\(host.lowercased()):\(port)"
-    }
-
-    private static func defaultPort(for scheme: String?) -> Int {
-        scheme?.lowercased() == "http" ? 80 : 443
-    }
-
-    private static func fingerprintKey(address: String) -> String {
-        "server-certificate-fingerprint.\(address)"
-    }
 }
 
 public final class MediaSourceNetwork: @unchecked Sendable {
     public static let shared = MediaSourceNetwork()
-
     public let session: URLSession
 
     public init(configuration: URLSessionConfiguration = .default) {
-        session = URLSession(
-            configuration: configuration,
-            delegate: ServerTrustPolicy.shared,
-            delegateQueue: nil
-        )
+        session = URLSession(configuration: configuration, delegate: ServerTrustPolicy.shared, delegateQueue: nil)
     }
 
-    public func withConnectionApproval<T: Sendable>(
-        to url: URL,
-        operation: @Sendable () async throws -> T
-    ) async throws -> T {
+    public func withConnectionApproval<T: Sendable>(to url: URL, operation: @Sendable () async throws -> T) async throws -> T {
         try await ServerTrustPolicy.shared.withConnectionApproval(to: url, operation: operation)
     }
 }

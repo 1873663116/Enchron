@@ -1,84 +1,38 @@
 import SwiftUI
 
 public enum EnchronPressSensoryFeedback {
-    case button
-    case iconOnly
-    case slider
-    case sliderRelease
-    case increase
-    case decrease
-    case selectionMinimum
-    case selectionMaximum
-    case selectionOn
+    case button, iconOnly, slider, sliderRelease, increase, decrease, selectionMinimum, selectionMaximum, selectionOn
+
+    var systemFeedback: SensoryFeedback {
+        switch self {
+        case .button: .press(.button)
+        case .iconOnly: .press(.buttonIconOnly)
+        case .slider: .press(.slider)
+        case .sliderRelease: .release(.slider)
+        case .increase: .increase
+        case .decrease: .decrease
+        case .selectionMinimum: .selection(.minimum)
+        case .selectionMaximum: .selection(.maximum)
+        case .selectionOn: .selection(.on)
+        }
+    }
 }
 
 public enum EnchronScrubBoundary: Equatable, Sendable {
-    case none
-    case minimum
-    case maximum
+    case none, minimum, maximum
 
     public static func from(normalized: Double) -> EnchronScrubBoundary {
-        if normalized <= 0 { return .minimum }
-        if normalized >= 1 { return .maximum }
-        return .none
+        normalized <= 0 ? .minimum : normalized >= 1 ? .maximum : .none
     }
 }
 
 public extension View {
-    @ViewBuilder
-    func enchronPressSensoryFeedback<T: Equatable>(
-        _ feedback: EnchronPressSensoryFeedback,
-        trigger: T
-    ) -> some View {
-        switch feedback {
-        case .button:
-            sensoryFeedback(.press(.button), trigger: trigger)
-        case .iconOnly:
-            sensoryFeedback(.press(.buttonIconOnly), trigger: trigger)
-        case .slider:
-            sensoryFeedback(.press(.slider), trigger: trigger)
-        case .sliderRelease:
-            sensoryFeedback(.release(.slider), trigger: trigger)
-        case .increase:
-            sensoryFeedback(.increase, trigger: trigger)
-        case .decrease:
-            sensoryFeedback(.decrease, trigger: trigger)
-        case .selectionMinimum:
-            sensoryFeedback(.selection(.minimum), trigger: trigger)
-        case .selectionMaximum:
-            sensoryFeedback(.selection(.maximum), trigger: trigger)
-        case .selectionOn:
-            sensoryFeedback(.selection(.on), trigger: trigger)
-        }
+    func enchronPressSensoryFeedback<T: Equatable>(_ feedback: EnchronPressSensoryFeedback, trigger: T) -> some View {
+        sensoryFeedback(feedback.systemFeedback, trigger: trigger)
     }
 
-    func enchronScrubSensoryFeedback(
-        pressTrigger: Int,
-        releaseTrigger: Int,
-        boundary: EnchronScrubBoundary,
-        boundariesEnabled: Bool
-    ) -> some View {
-        modifier(
-            EnchronScrubSensoryModifier(
-                pressTrigger: pressTrigger,
-                releaseTrigger: releaseTrigger,
-                boundary: boundary,
-                boundariesEnabled: boundariesEnabled
-            )
-        )
-    }
-}
-
-private struct EnchronScrubSensoryModifier: ViewModifier {
-    let pressTrigger: Int
-    let releaseTrigger: Int
-    let boundary: EnchronScrubBoundary
-    let boundariesEnabled: Bool
-
-    @ViewBuilder
-    func body(content: Content) -> some View {
-        content
-            .enchronPressSensoryFeedback(.slider, trigger: pressTrigger)
+    func enchronScrubSensoryFeedback(pressTrigger: Int, releaseTrigger: Int, boundary: EnchronScrubBoundary, boundariesEnabled: Bool) -> some View {
+        enchronPressSensoryFeedback(.slider, trigger: pressTrigger)
             .enchronPressSensoryFeedback(.sliderRelease, trigger: releaseTrigger)
             .sensoryFeedback(trigger: boundary) { old, new in
                 guard boundariesEnabled, new != old else { return nil }
@@ -92,57 +46,32 @@ private struct EnchronScrubSensoryModifier: ViewModifier {
 }
 
 public enum EnchronPressFeedbackStyle {
-    case card
-    case row
-    case control
-    case icon
+    case card, row, control, icon
 
     var spec: DesignTokens.PressFeedbackSpec {
         switch self {
-        case .card:
-            DesignTokens.PressFeedback.card
-        case .row:
-            DesignTokens.PressFeedback.row
-        case .control:
-            DesignTokens.PressFeedback.control
-        case .icon:
-            DesignTokens.PressFeedback.icon
+        case .card: DesignTokens.PressFeedback.card
+        case .row: DesignTokens.PressFeedback.row
+        case .control: DesignTokens.PressFeedback.control
+        case .icon: DesignTokens.PressFeedback.icon
         }
     }
 
-    var sensoryFeedback: EnchronPressSensoryFeedback {
-        switch self {
-        case .icon:
-            .iconOnly
-        case .card, .row, .control:
-            .button
-        }
-    }
+    var sensoryFeedback: EnchronPressSensoryFeedback { self == .icon ? .iconOnly : .button }
 }
 
 public struct EnchronPressFeedbackButtonStyle: ButtonStyle {
     let style: EnchronPressFeedbackStyle
     let playsSensoryFeedback: Bool
 
-    public init(
-        _ style: EnchronPressFeedbackStyle,
-        playsSensoryFeedback: Bool = false
-    ) {
-        self.style = style
-        self.playsSensoryFeedback = playsSensoryFeedback
+    public init(_ style: EnchronPressFeedbackStyle, playsSensoryFeedback: Bool = false) {
+        self.style = style; self.playsSensoryFeedback = playsSensoryFeedback
     }
 
-    public static func menuIcon() -> EnchronPressFeedbackButtonStyle {
-        EnchronPressFeedbackButtonStyle(.icon, playsSensoryFeedback: true)
-    }
+    public static func menuIcon() -> EnchronPressFeedbackButtonStyle { EnchronPressFeedbackButtonStyle(.icon, playsSensoryFeedback: true) }
 
     public func makeBody(configuration: Configuration) -> some View {
-        EnchronPressFeedbackButtonStyleBody(
-            label: configuration.label,
-            isPressed: configuration.isPressed,
-            style: style,
-            playsSensoryFeedback: playsSensoryFeedback
-        )
+        EnchronPressFeedbackButtonStyleBody(label: configuration.label, isPressed: configuration.isPressed, style: style, playsSensoryFeedback: playsSensoryFeedback)
     }
 }
 
@@ -160,71 +89,28 @@ private struct EnchronPressFeedbackButtonStyleBody<Label: View>: View {
 
     var body: some View {
         let spec = style.spec
-
         label
             .scaleEffect(isVisuallyPressed ? spec.effectivePressedScale(for: measuredSize) : 1.0)
-            .background {
-                GeometryReader { proxy in
-                    Color.clear
-                        .onAppear { measuredSize = proxy.size }
-                        .onChange(of: proxy.size) { _, newSize in
-                            measuredSize = newSize
-                        }
-                }
-            }
+            .onGeometryChange(for: CGSize.self) { $0.size } action: { measuredSize = $0 }
             .onChange(of: isPressed, initial: true) { _, newValue in
                 transitionGeneration += 1
                 let generation = transitionGeneration
                 let clock = ContinuousClock()
-
                 if newValue {
-                    if playsSensoryFeedback {
-                        sensoryTrigger += 1
-                    }
+                    if playsSensoryFeedback { sensoryTrigger += 1 }
                     pressStartedAt = clock.now
-                    withAnimation(spec.pressAnimation) {
-                        isVisuallyPressed = true
-                    }
+                    withAnimation(spec.pressAnimation) { isVisuallyPressed = true }
                 } else if isVisuallyPressed {
                     let elapsed = pressStartedAt?.duration(to: clock.now) ?? spec.holdDuration
-                    let remaining = elapsed < spec.holdDuration
-                        ? spec.holdDuration - elapsed
-                        : .zero
+                    let remaining = elapsed < spec.holdDuration ? spec.holdDuration - elapsed : .zero
                     pressStartedAt = nil
-
                     Task { @MainActor in
-                        if remaining > .zero {
-                            try? await Task.sleep(for: remaining)
-                        }
+                        if remaining > .zero { try? await Task.sleep(for: remaining) }
                         guard generation == transitionGeneration else { return }
-
-                        withAnimation(spec.releaseAnimation) {
-                            isVisuallyPressed = false
-                        }
+                        withAnimation(spec.releaseAnimation) { isVisuallyPressed = false }
                     }
                 }
             }
-            .modifier(
-                EnchronOptionalPressSensoryModifier(
-                    feedback: style.sensoryFeedback,
-                    trigger: sensoryTrigger,
-                    isEnabled: playsSensoryFeedback
-                )
-            )
-    }
-}
-
-private struct EnchronOptionalPressSensoryModifier<T: Equatable>: ViewModifier {
-    let feedback: EnchronPressSensoryFeedback
-    let trigger: T
-    let isEnabled: Bool
-
-    @ViewBuilder
-    func body(content: Content) -> some View {
-        if isEnabled {
-            content.enchronPressSensoryFeedback(feedback, trigger: trigger)
-        } else {
-            content
-        }
+            .sensoryFeedback(trigger: sensoryTrigger) { _, _ in playsSensoryFeedback ? style.sensoryFeedback.systemFeedback : nil }
     }
 }

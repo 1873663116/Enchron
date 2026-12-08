@@ -106,14 +106,14 @@
 
 ## 主窗口列在哪些呈现里还在
 
-- **window 与 portal 保留主窗口列，panorama 与 docked 不保留**。窗口 chrome 只能在这两种呈现里由表面点击召唤，格式菜单也只在召唤之后才接受点击；沉浸式呈现下窗口已经空了，表面点击没有落点。见 `Scripts/verification/playback_transition_stress.py`。
+- **window 与 portal 保留主窗口列，panorama 与 docked 不保留**。窗口 chrome 只能在这两种呈现里由表面点击召唤，格式菜单也只在召唤之后才接受点击；沉浸式呈现下窗口已经空了，表面点击没有落点。
 - **承载 portal RealityView 的视图不能在可见期间翻转 `allowsHitTesting`**。从 panorama 返回 portal 时，窗口带着视频随系统还原动画出现后约 0.2 s 视频整块消失、再花 0.7 s 淡回来，ornament 不动，暂停与播放中都一样；docked→window 看不出来。真机连拍（`screenshotBurst`，2026-09-07）把消失时刻钉在 transition 提交那一帧：提交延后 3 s 它就跟着延后 3 s，scene 变 active 时什么都不发生；把承载 RealityView 的 `windowPlayback` 上随 `windowPlaybackAcceptsInput` 翻转的 `.allowsHitTesting` 改成常量后，消失彻底不见。visionOS 在 `allowsHitTesting` 变化时重建该视图的合成层，flat 视频原样重画，portal 的沉浸渲染要重新淡入。现在 `allowsHitTesting` 只跟随 `windowPlaybackOpacity > 0`（沉浸态下窗口不可见时才关），转场期间的表面点击改由 `PlaybackSessionModel.toggleControlsFromPlaybackSurface` 在 `presentationTransition != nil` 时忽略。deck ornament 同理：它的 `allowsHitTesting` 只跟随自己的 opacity，不再在提交时随 transition 翻转。连拍还显示控件条在提交那一帧本身是连续的，它唯一的可见变化是播放键在 +2.3 s 从 ▶ 变 ⏸——播放意图原先要等主窗口回到前台才恢复，窗口出现完了才开始播。现在 executor 在播放窗口 dismiss、替换会话 rebase 完成（attach 之后、窗口还在淡入）就恢复播放意图，再等前台；窗口露出时已经在播。同一次排查排除的候选（都有连拍为证，均不改变现象）：还原前先在后台备好视频（后台 RealityView 不 attach）、portal viewport refresh、RealityKit 的 immersive viewing mode 过渡（不发事件）、push 前清空窗口让系统快照为空、提前退休离场渲染器图、提前摘掉全景实体的沉浸组件。
 - **浏览窗口的尺寸约束是它自己 scene 上的常量，播放不再读写它**。`MainView.body` 直接挂 `.browserWindowGeometry(onWindowSceneChange:)`（`WindowPlaybackRootView.swift:105-121`），对浏览窗口的 scene 请求 `BrowserWindowLayout.minimumSize`／`maximumSize`，与播放呈现或 residency 无关。播放页现在住在它自己的 `WindowGroup(id: "player")` 里，离场时随 scene 一起消失；原先"记下播放前尺寸、卸载时按 `BrowserWindowLayout.restoredSize(remembering:)` 恢复，否则回默认尺寸"的那一整套——连同判断沉浸空间是否已关闭的 `BrowserWindowGeometryPolicy.shouldRequestDefaultSize`——随 f1ccfd42 把播放单独开成一扇窗口一起删除。
 - **窗口的最小尺寸由内容撑住，不由几何偏好撑住**。主窗口声明 `.windowResizability(.contentSize)`，平台据此把窗口的最小与最大尺寸取自内容的最小与最大布局尺寸；`requestGeometryUpdate` 的 `minimumSize`／`maximumSize` 只是偏好（SDK 措辞为 "The preferred minimum size of the scene"），用户拖拽下限由内容决定。下限因此在主窗口内容上声明一次——`EnchronApp` 的 `Group` 用 `BrowserWindowLayout.minimumSize` 作为 `minWidth`／`minHeight`，与 `MainView` 挂的那份几何偏好共用同一个常量、同一个值，每个页签因此共用同一条下限，与当前显示哪个页面无关。内容里任何一处按窗口尺寸自缩放的版面（如环境页轮播）都不再参与下限。
 - **播放页在整个播放请求期间无条件挂载，沉浸态下只是 opacity 0**。原先 `showsWindowPlayback` 在主窗口内、落定为 panorama／docked 时为假，`WindowPlaybackRootView` 被卸载、浏览器（`Color.clear`）顶上；从空间返回时根视图重建，`@State` 归零，旧的 viewport refresh revision 被当作新请求再发一次同尺寸 `requestGeometryUpdate`，`onDisappear` 的 freeform 几何又在还原动画里被 aspect-lock 覆盖（2026-09-07 真机：还原期间 revision 4 重发）。播放页现在住在它自己的 `WindowGroup(id: "player")` 里：`PlayerView.primaryContent`（`Apps/Enchron/PlayerView.swift:216-241`）无条件挂载 `windowPlayback`，挂载与否只取决于这个 WindowGroup 有没有被 push，不再有 view 内部的布尔开关；打开失败的播放页带着重试弹窗留在原地（residency 是页，不是会话存活），`windowSceneHostOpacity` 在落定沉浸态下给 0，`allowsHitTesting` 与 `accessibilityHidden` 一起关掉，辅助功能树里没有 `PlayerUI-window-control-plane`，与卸载时一致。托管呈现取落定呈现所在家族的主窗口呈现（panorama→portal、docked→window），几何策略在进入空间时就切到返回后的那套，返回时不再改。`PlaybackPresentationRendererBindingPolicy.shouldBindRenderer` 多一个 `settledPresentation`：没有转换时只在托管呈现等于落定呈现才绑定，否则常驻的窗口表面会在 panorama 期间认领渲染器。
-- **投影只在主窗口列里改变，空间格子只有『退出』这一条边，退出可以跨内容族**。docked→portal 与 panorama→window 是合法的 `exitImmersive`，平台效应 `exitImmersivePlayback(family)` 按目标族落到主窗口的对应格子；window→panorama 与 portal→docked 仍然非法，进入空间永远是佩戴者在主窗口列里的显式动作。从 panorama 直接 apply-flat 是一条同时改投影与改呈现的对角边。见 `Scripts/verification/playback_transition_stress.py`。
+- **投影只在主窗口列里改变，空间格子只有『退出』这一条边，退出可以跨内容族**。docked→portal 与 panorama→window 是合法的 `exitImmersive`，平台效应 `exitImmersivePlayback(family)` 按目标族落到主窗口的对应格子；window→panorama 与 portal→docked 仍然非法，进入空间永远是佩戴者在主窗口列里的显式动作。从 panorama 直接 apply-flat 是一条同时改投影与改呈现的对角边。
 - **换片时由内容族决定去向，不替佩戴者重进空间**。`EffectiveMediaFormatPresentationResolver` 比较新片的内容族与当前呈现的内容族：同族原地换，docked 换平面片、panorama 换全景片都留在空间里；异族时请求该族的主窗口格子，在空间里就是一次跨族退出，在主窗口列里就是投影交换。自动连播走同一条规则。2026-09-08 真机：docked 内选 180 集黑屏有声，是旧 resolver 对空间呈现一律返回 `unchanged`、新片被塞进平面 dock 屏的结果。
-- **被来源信令标注为全景的内容，在有人请求 panorama 之前落在 portal**。只把 window 当作合法落点，集合里每一个空间片都会走到超时。见 `Scripts/verification/playback_open_sweep.py`。
+- **被来源信令标注为全景的内容，在有人请求 panorama 之前落在 portal**。只把 window 当作合法落点，集合里每一个空间片都会走到超时。
 
 ## 注视输入下的控件判定
 
@@ -128,7 +128,7 @@
 
 ## 窗口控件的自动隐藏
 
-- **窗口播放控件在一段空闲之后自动隐藏，这段窗口的长度由启动参数给定**。一个要证明"打开菜单会钉住控件"的场景必须把它压到自己的探测点之前，否则读到的 controls=shown 由启动参数保证，与产品无关。见 `Scripts/verification/regression_preparation_adapter.py`。
+- **窗口播放控件在一段空闲之后自动隐藏，这段窗口的长度由启动参数给定**。一个要证明"打开菜单会钉住控件"的场景必须把它压到自己的探测点之前，否则读到的 controls=shown 由启动参数保证，与产品无关。
 
 ## 探针文件的写入纪律
 
@@ -153,7 +153,7 @@
 - **ProRes 解码器可用性经 `VTDecompressionSessionCreate` 实测**，不从渲染器的错误文本推断。见 `Tests/EnchronApp/VideoDecoderAvailabilityTests.swift`（真机 lane 专有，模拟器上按构造失败）。
 - **旧构建暴露过一个 Apple 元数据专属的投影选项**，它已不再是用户可选的投影；解码时把它读成普通矩形视频，是为了保住那些偏好里带着旧值的媒体仍能播放。环境身份不再做偏好迁移：默认环境固定为 Quiet Room，不可配置，也没有黑夜模式（断言见 `EnvironmentSceneMappingTests`）。
 - **`ViewingStatePolicy.mutation` 删除时长低于 `minimumContentDurationSeconds = 15 * 60` 的条目的观看状态**（`Modules/Playback/Domain/ViewingState.swift:50-56`）。只有长过这个常数的条目，退出后才留下可续播的状态。
-- **local-aggregate 固件集里最长的一条是 120.064 s，整集都落在该常数之下**。`generated-viewing-storage-h264-16m01s-v1` 以 898 KB 承载 961.0 s，是集合里唯一在常数之上的条目，automatic-play-next-resume-policy 依赖它。见 `Scripts/verification/regression_preparation_adapter.py`。
+- **local-aggregate 固件集里最长的一条是 120.064 s，整集都落在该常数之下**。`generated-viewing-storage-h264-16m01s-v1` 以 898 KB 承载 961.0 s，是集合里唯一在常数之上的条目，automatic-play-next-resume-policy 依赖它。
 
 ## 面板的交叉淡变展开
 

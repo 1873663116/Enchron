@@ -56,21 +56,13 @@ extension SampleBufferPlaybackSession {
             providerProvenance: provider.info.providerKind
         )
         debugStore.recordMediaEvent(flushEvent)
-        debugStore.emit(
-            mediaSessionID: traceID,
-            node: .rendererInputCoordination,
-            kind: "renderer.flushedForSeek",
-            outcome: .succeeded,
-            details: [
-                "streamEpoch": String(streamEpoch),
-                "audioStreamEpoch": String(audioStreamEpoch),
-                "reason": reason,
-                "audioRendererStatus": audioRendererStatusLabel,
-                "audioRendererError": audioRenderer.error?.localizedDescription
-                    ?? currentAudioRendererError
-                    ?? "none"
-            ]
-        )
+        emit(.rendererInputCoordination, "renderer.flushedForSeek", [
+            "streamEpoch": String(streamEpoch),
+            "audioStreamEpoch": String(audioStreamEpoch),
+            "reason": reason,
+            "audioRendererStatus": audioRendererStatusLabel,
+            "audioRendererError": audioRenderer.error?.localizedDescription ?? currentAudioRendererError ?? "none"
+        ])
         let flushed = ContinuousClock.now
         return VideoLaneResetTimings(
             deliveryStoppedMilliseconds: Self.millisecondValue(from: started, to: deliveryStopped),

@@ -105,12 +105,7 @@ static void set_error(char *buffer, size_t size, const char *message) {
     if (buffer && size > 0) snprintf(buffer, size, "%s", message);
 }
 
-static void set_av_error(
-    char *buffer,
-    size_t size,
-    const char *operation,
-    int code
-) {
+static void set_av_error(char *buffer, size_t size, const char *operation, int code) {
     char detail[AV_ERROR_MAX_STRING_SIZE] = {0};
     av_strerror(code, detail, sizeof(detail));
     if (buffer && size > 0) {
@@ -132,10 +127,7 @@ static bool is_text_codec(enum AVCodecID codecID) {
         codecID == AV_CODEC_ID_MOV_TEXT;
 }
 
-static int64_t stream_start_timestamp(
-    const AVFormatContext *format,
-    const AVStream *stream
-) {
+static int64_t stream_start_timestamp(const AVFormatContext *format, const AVStream *stream) {
     bool accompaniesMedia = false;
     for (unsigned int index = 0; index < format->nb_streams; index++) {
         enum AVMediaType type = format->streams[index]->codecpar->codec_type;
@@ -147,11 +139,7 @@ static int64_t stream_start_timestamp(
     if (!accompaniesMedia) return 0;
     if (stream->start_time != AV_NOPTS_VALUE) return stream->start_time;
     if (format->start_time != AV_NOPTS_VALUE) {
-        return av_rescale_q(
-            format->start_time,
-            AV_TIME_BASE_Q,
-            stream->time_base
-        );
+        return av_rescale_q(format->start_time, AV_TIME_BASE_Q, stream->time_base);
     }
     return 0;
 }
@@ -257,10 +245,7 @@ static bool append_bitmap_entry(
     return true;
 }
 
-static void invalidate_bitmap_cache_from(
-    PBSubtitleFrameRenderer *renderer,
-    double seconds
-) {
+static void invalidate_bitmap_cache_from(PBSubtitleFrameRenderer *renderer, double seconds) {
     while (renderer->bitmapEntryCount > 0) {
         PBSubtitleBitmapEntry *entry =
             &renderer->bitmapEntries[renderer->bitmapEntryCount - 1];
@@ -284,10 +269,7 @@ static double bitmap_cache_covered_end(const PBSubtitleFrameRenderer *renderer) 
     return INFINITY;
 }
 
-static const PBSubtitleBitmapEntry *find_bitmap_entry(
-    const PBSubtitleFrameRenderer *renderer,
-    double seconds
-) {
+static const PBSubtitleBitmapEntry *find_bitmap_entry(const PBSubtitleFrameRenderer *renderer, double seconds) {
     size_t low = 0;
     size_t high = renderer->bitmapEntryCount;
     const PBSubtitleBitmapEntry *found = NULL;
@@ -303,11 +285,7 @@ static const PBSubtitleBitmapEntry *find_bitmap_entry(
     return found;
 }
 
-static bool append_cleared_display_set(
-    PBSubtitleFrameRenderer *renderer,
-    double startSeconds,
-    double endSeconds
-) {
+static bool append_cleared_display_set(PBSubtitleFrameRenderer *renderer, double startSeconds, double endSeconds) {
     return append_bitmap_entry(
         renderer,
         NULL,
@@ -406,15 +384,8 @@ static double subtitle_end_seconds(
     return startSeconds + 5.0;
 }
 
-static bool append_packet(
-    PBSubtitleFrameRenderer *renderer,
-    const AVPacket *packet,
-    double startSeconds
-) {
-    PBSubtitlePacket *packets = realloc(
-        renderer->packets,
-        (renderer->packetCount + 1) * sizeof(PBSubtitlePacket)
-    );
+static bool append_packet(PBSubtitleFrameRenderer *renderer, const AVPacket *packet, double startSeconds) {
+    PBSubtitlePacket *packets = realloc(renderer->packets, (renderer->packetCount + 1) * sizeof(PBSubtitlePacket));
     if (!packets) return false;
     renderer->packets = packets;
     AVPacket *copy = av_packet_clone(packet);
@@ -483,85 +454,15 @@ static bool remember_ingested_packet(
     return true;
 }
 
-static CFStringRef decoded_ass_plain_text(const char *ass) {
-    const char *body = ass;
-    int commas = 0;
-    while (*body && commas < 8) {
-        if (*body++ == ',') commas++;
-    }
-    size_t length = strlen(body);
-    char *plain = calloc(length + 1, 1);
-    if (!plain) return NULL;
-    size_t output = 0;
-    bool inOverride = false;
-    for (size_t index = 0; index < length; index++) {
-        char value = body[index];
-        if (value == '{') {
-            inOverride = true;
-            continue;
-        }
-        if (value == '}' && inOverride) {
-            inOverride = false;
-            continue;
-        }
-        if (inOverride) continue;
-        if (value == '\\' && index + 1 < length) {
-            char escaped = body[index + 1];
-            if (escaped == 'N' || escaped == 'n') {
-                plain[output++] = '\n';
-                index++;
-                continue;
-            }
-            if (escaped == 'h') {
-                plain[output++] = ' ';
-                index++;
-                continue;
-            }
-        }
-        plain[output++] = value;
-    }
-    CFStringRef text = CFStringCreateWithCString(
-        kCFAllocatorDefault,
-        plain,
-        kCFStringEncodingUTF8
-    );
-    free(plain);
-    return text;
-}
-
-static CFStringRef subtitle_plain_text(const AVSubtitle *subtitle) {
-    CFMutableStringRef text = CFStringCreateMutable(kCFAllocatorDefault, 0);
-    if (!text) return NULL;
-    for (unsigned int index = 0; index < subtitle->num_rects; index++) {
-        AVSubtitleRect *rect = subtitle->rects[index];
-        if (!rect) continue;
-        CFStringRef part = rect->text
-            ? CFStringCreateWithCString(
-                kCFAllocatorDefault,
-                rect->text,
-                kCFStringEncodingUTF8
-            )
-            : (rect->ass ? decoded_ass_plain_text(rect->ass) : NULL);
-        if (!part) continue;
-        if (CFStringGetLength(text) > 0) CFStringAppend(text, CFSTR("\n"));
-        CFStringAppend(text, part);
-        CFRelease(part);
-    }
-    return text;
-}
-
 static bool append_text_cue(
     PBSubtitleFrameRenderer *renderer,
     const AVSubtitle *subtitle,
     double startSeconds,
     double endSeconds
 ) {
-    CFStringRef text = subtitle_plain_text(subtitle);
+    CFStringRef text = PBFFmpegCopySubtitlePlainText(subtitle);
     if (!text) return false;
-    PBSubtitleTextCue *cues = realloc(
-        renderer->textCues,
-        (renderer->textCueCount + 1) * sizeof(*cues)
-    );
+    PBSubtitleTextCue *cues = realloc(renderer->textCues, (renderer->textCueCount + 1) * sizeof(*cues));
     if (!cues) {
         CFRelease(text);
         return false;
@@ -575,22 +476,14 @@ static bool append_text_cue(
     return true;
 }
 
-static bool process_text_packet(
-    PBSubtitleFrameRenderer *renderer,
-    AVPacket *packet,
-    double packetStartSeconds
-) {
+static bool process_text_packet(PBSubtitleFrameRenderer *renderer, AVPacket *packet, double packetStartSeconds) {
     AVSubtitle subtitle = {0};
     int produced = 0;
     int result = avcodec_decode_subtitle2(renderer->decoder, &subtitle, &produced, packet);
     if (result < 0) return false;
     if (!produced) return true;
     double startSeconds = packetStartSeconds + subtitle.start_display_time / 1000.0;
-    double endSeconds = subtitle_end_seconds(
-        renderer,
-        startSeconds,
-        subtitle.end_display_time
-    );
+    double endSeconds = subtitle_end_seconds(renderer, startSeconds, subtitle.end_display_time);
     long long startMilliseconds = llround(startSeconds * 1000.0);
     long long durationMilliseconds = llround((endSeconds - startSeconds) * 1000.0);
     for (unsigned int index = 0; index < subtitle.num_rects; index++) {
@@ -604,26 +497,12 @@ static bool process_text_packet(
             durationMilliseconds
         );
     }
-    bool storedCue = append_text_cue(
-        renderer,
-        &subtitle,
-        startSeconds,
-        endSeconds
-    );
+    bool storedCue = append_text_cue(renderer, &subtitle, startSeconds, endSeconds);
     avsubtitle_free(&subtitle);
     return storedCue;
 }
 
-static void reset_pgs_display_set(PBSubtitleFrameRenderer *renderer) {
-    renderer->displaySetSize = 0;
-    renderer->displaySetScanOffset = 0;
-    renderer->displaySetPTS = AV_NOPTS_VALUE;
-}
-
-static bool append_pgs_display_set(
-    PBSubtitleFrameRenderer *renderer,
-    size_t length
-) {
+static bool append_pgs_display_set(PBSubtitleFrameRenderer *renderer, size_t length) {
     AVPacket *assembled = av_packet_alloc();
     if (!assembled) return false;
     if (av_new_packet(assembled, (int)length) < 0) {
@@ -634,20 +513,12 @@ static bool append_pgs_display_set(
     assembled->pts = renderer->displaySetPTS;
     assembled->dts = renderer->displaySetPTS;
     assembled->stream_index = renderer->streamIndex;
-    bool appended = append_packet(
-        renderer,
-        assembled,
-        renderer->displaySetStartSeconds
-    );
+    bool appended = append_packet(renderer, assembled, renderer->displaySetStartSeconds);
     av_packet_free(&assembled);
     return appended;
 }
 
-static bool append_pgs_segments(
-    PBSubtitleFrameRenderer *renderer,
-    const AVPacket *packet,
-    double startSeconds
-) {
+static bool append_pgs_segments(PBSubtitleFrameRenderer *renderer, const AVPacket *packet, double startSeconds) {
     if (renderer->displaySetSize == 0) {
         renderer->displaySetStartSeconds = startSeconds;
         renderer->displaySetPTS = packet->pts != AV_NOPTS_VALUE
@@ -662,11 +533,7 @@ static bool append_pgs_segments(
         renderer->displaySet = buffer;
         renderer->displaySetCapacity = grown;
     }
-    memcpy(
-        renderer->displaySet + renderer->displaySetSize,
-        packet->data,
-        (size_t)packet->size
-    );
+    memcpy(renderer->displaySet + renderer->displaySetSize, packet->data, (size_t)packet->size);
     renderer->displaySetSize = required;
 
     while (renderer->displaySetScanOffset + 3 <= renderer->displaySetSize) {
@@ -694,10 +561,7 @@ static bool append_pgs_segments(
     return true;
 }
 
-static bool ingest_packet(
-    PBSubtitleFrameRenderer *renderer,
-    AVPacket *packet
-) {
+static bool ingest_packet(PBSubtitleFrameRenderer *renderer, AVPacket *packet) {
     if (packet->stream_index != renderer->streamIndex ||
         packet->size <= 0 || !packet->data) return true;
     int64_t timestamp = packet->pts != AV_NOPTS_VALUE ? packet->pts : packet->dts;
@@ -719,11 +583,7 @@ static bool ingest_packet(
     return remember_ingested_packet(renderer, timestamp, packet->size, checksum);
 }
 
-static int ingest_available_packets(
-    PBSubtitleFrameRenderer *renderer,
-    char *errorBuffer,
-    size_t errorBufferSize
-) {
+static int ingest_available_packets(PBSubtitleFrameRenderer *renderer, char *errorBuffer, size_t errorBufferSize) {
     if (!renderer->demuxSource || !renderer->ingestPacket) return 0;
     renderer->ingestPollCount++;
     int ingested = 0;
@@ -853,14 +713,7 @@ static PBSubtitleFrameRenderer *create_subtitle_frame_renderer(
             PBSubtitleFrameRendererDestroy(renderer);
             return NULL;
         }
-        ass_set_fonts(
-            renderer->assRenderer,
-            NULL,
-            "Helvetica Neue",
-            ASS_FONTPROVIDER_AUTODETECT,
-            NULL,
-            1
-        );
+        ass_set_fonts(renderer->assRenderer, NULL, "Helvetica Neue", ASS_FONTPROVIDER_AUTODETECT, NULL, 1);
         if (stream->codecpar->extradata && stream->codecpar->extradata_size > 0) {
             ass_process_codec_private(
                 renderer->assTrack,
@@ -868,11 +721,7 @@ static PBSubtitleFrameRenderer *create_subtitle_frame_renderer(
                 stream->codecpar->extradata_size
             );
         } else {
-            ass_process_data(
-                renderer->assTrack,
-                (char *)default_ass_header,
-                (int)strlen(default_ass_header)
-            );
+            ass_process_data(renderer->assTrack, (char *)default_ass_header, (int)strlen(default_ass_header));
         }
     }
 
@@ -1002,11 +851,7 @@ int PBSubtitleFrameRendererIngestAvailablePackets(
 void PBSubtitleFrameRendererDestroy(PBSubtitleFrameRenderer *renderer) {
     if (!renderer) return;
     if (renderer->demuxSource) {
-        PBFFmpegDemuxSourceReleaseStream(
-            renderer->demuxSource,
-            renderer->streamIndex,
-            renderer->subscriptionToken
-        );
+        PBFFmpegDemuxSourceReleaseStream(renderer->demuxSource, renderer->streamIndex, renderer->subscriptionToken);
     }
     av_parser_close(renderer->parser);
     renderer->parser = NULL;
@@ -1029,15 +874,11 @@ void PBSubtitleFrameRendererDestroy(PBSubtitleFrameRenderer *renderer) {
     free(renderer);
 }
 
-uint64_t PBSubtitleFrameRendererGetDecodedPacketCount(
-    const PBSubtitleFrameRenderer *renderer
-) {
+uint64_t PBSubtitleFrameRendererGetDecodedPacketCount(const PBSubtitleFrameRenderer *renderer) {
     return renderer ? renderer->decodedPacketCount : 0;
 }
 
-PBSubtitleFrameRendererState PBSubtitleFrameRendererCopyState(
-    const PBSubtitleFrameRenderer *renderer
-) {
+PBSubtitleFrameRendererState PBSubtitleFrameRendererCopyState(const PBSubtitleFrameRenderer *renderer) {
     PBSubtitleFrameRendererState state = {0};
     if (!renderer) return state;
     state.queueHasPackets = renderer->lastQueueHasPackets;
@@ -1073,9 +914,7 @@ PBSubtitleFrameRendererState PBSubtitleFrameRendererCopyState(
     return state;
 }
 
-int PBSubtitleFrameRendererGetTextCueCount(
-    const PBSubtitleFrameRenderer *renderer
-) {
+int PBSubtitleFrameRendererGetTextCueCount(const PBSubtitleFrameRenderer *renderer) {
     return renderer && renderer->textCueCount <= INT_MAX
         ? (int)renderer->textCueCount
         : 0;
@@ -1125,10 +964,7 @@ static PBSubtitleFrameResult copy_pixels(
     return PBSubtitleFrameResultFrame;
 }
 
-static PBSubtitleFrameResult copy_empty_frame(
-    PBSubtitleFrameRenderer *renderer,
-    PBSubtitleFrameInfo *infoOut
-) {
+static PBSubtitleFrameResult copy_empty_frame(PBSubtitleFrameRenderer *renderer, PBSubtitleFrameInfo *infoOut) {
     if (renderer->hadFrame) renderer->changeIdentifier++;
     renderer->hadFrame = false;
     memset(infoOut, 0, sizeof(*infoOut));
@@ -1317,12 +1153,7 @@ static PBSubtitleFrameResult copy_bitmap_frame(
         renderer->lastPacketSegmentLength = item->packet->size >= 3
             ? (item->packet->data[1] << 8) | item->packet->data[2]
             : -1;
-        int result = avcodec_decode_subtitle2(
-            renderer->decoder,
-            &subtitle,
-            &produced,
-            item->packet
-        );
+        int result = avcodec_decode_subtitle2(renderer->decoder, &subtitle, &produced, item->packet);
         renderer->lastDecodeResult = result;
         renderer->lastDecodeProduced = produced;
         renderer->lastSubtitleRectCount = produced ? subtitle.num_rects : 0;
@@ -1342,11 +1173,7 @@ static PBSubtitleFrameResult copy_bitmap_frame(
             clear_bitmap_cache(renderer);
         }
         double startSeconds = item->startSeconds + subtitle.start_display_time / 1000.0;
-        double endSeconds = subtitle_end_seconds(
-            renderer,
-            startSeconds,
-            subtitle.end_display_time
-        );
+        double endSeconds = subtitle_end_seconds(renderer, startSeconds, subtitle.end_display_time);
         bool succeeded = make_bitmap_frame(renderer, &subtitle, startSeconds, endSeconds);
         avsubtitle_free(&subtitle);
         if (!succeeded) {
@@ -1378,21 +1205,7 @@ PBSubtitleFrameResult PBSubtitleFrameRendererCopyFrame(
     }
     *bgraDataOut = NULL;
     if (is_bitmap_codec(renderer->codecID)) {
-        return copy_bitmap_frame(
-            renderer,
-            timeSeconds,
-            bgraDataOut,
-            infoOut,
-            errorBuffer,
-            errorBufferSize
-        );
+        return copy_bitmap_frame(renderer, timeSeconds, bgraDataOut, infoOut, errorBuffer, errorBufferSize);
     }
-    return copy_ass_frame(
-        renderer,
-        timeSeconds,
-        viewportWidth,
-        viewportHeight,
-        bgraDataOut,
-        infoOut
-    );
+    return copy_ass_frame(renderer, timeSeconds, viewportWidth, viewportHeight, bgraDataOut, infoOut);
 }

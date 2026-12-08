@@ -12,7 +12,6 @@ final class StreamGamepadRateProbe: @unchecked Sendable {
     private var stickEvents = 0
     private var maxMainThreadLag: TimeInterval = 0
     private var maxSourceLatency: TimeInterval = 0
-
     func start() {
         guard timer == nil else { return }
         deadline = Date().addingTimeInterval(1)
@@ -20,7 +19,6 @@ final class StreamGamepadRateProbe: @unchecked Sendable {
             self?.tick()
         }
     }
-
     func stop() {
         timer?.invalidate()
         timer = nil
@@ -32,21 +30,15 @@ final class StreamGamepadRateProbe: @unchecked Sendable {
         maxSourceLatency = 0
         lock.unlock()
     }
-
     func record(_ element: GCControllerElement) {
         lock.lock()
         events += 1
         if element is GCControllerButtonInput {
             buttonEvents += 1
-        } else {
-            stickEvents += 1
-        }
-        if let axis = element as? GCAxisInput {
-            maxSourceLatency = max(maxSourceLatency, axis.lastValueLatency)
-        }
+        } else { stickEvents += 1 }
+        if let axis = element as? GCAxisInput { maxSourceLatency = max(maxSourceLatency, axis.lastValueLatency) }
         lock.unlock()
     }
-
     private func tick() {
         let now = Date()
         lock.lock()
@@ -57,9 +49,7 @@ final class StreamGamepadRateProbe: @unchecked Sendable {
         let stickEvents = self.stickEvents
         let lag = maxMainThreadLag
         let sourceLatency = maxSourceLatency
-        self.events = 0
-        self.buttonEvents = 0
-        self.stickEvents = 0
+        self.events = 0; self.buttonEvents = 0; self.stickEvents = 0
         maxMainThreadLag = 0
         maxSourceLatency = 0
         lock.unlock()
@@ -71,19 +61,14 @@ final class StreamGamepadRateProbe: @unchecked Sendable {
             retention: .evidence
         )
     }
-
     @MainActor
     private static var mode: String {
         var hasImmersive = false
         var hasWindow = false
         for scene in UIApplication.shared.connectedScenes {
             guard let windowScene = scene as? UIWindowScene else { continue }
-            if windowScene.session.role == .immersiveSpaceApplication {
-                hasImmersive = true
-            }
-            if windowScene.session.role == .windowApplication {
-                hasWindow = true
-            }
+            if windowScene.session.role == .immersiveSpaceApplication { hasImmersive = true }
+            if windowScene.session.role == .windowApplication { hasWindow = true }
         }
         if hasImmersive { return "dock" }
         return hasWindow ? "window" : "none"

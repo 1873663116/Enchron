@@ -16,7 +16,7 @@
 
 ## 媒体受理与容器
 
-- **`FileFilter.playable` 按容器受理，`MediaDiscoveryAdmissionPolicy.mediaFiles` 不列任何基本流扩展名**。裸的 `.dts` 与 `.thd` 因此永远不会出现在库里，DTS 与 TrueHD 要被编码矩阵打开，只能以 Matroska 封装入库。`Scripts/verification/regression_preparation_adapter.py` 的 format-corpus 必需固件集据此选片。
+- **`FileFilter.playable` 按容器受理，`MediaDiscoveryAdmissionPolicy.mediaFiles` 不列任何基本流扩展名**。裸的 `.dts` 与 `.thd` 因此永远不会出现在库里，DTS 与 TrueHD 要被编码矩阵打开，只能以 Matroska 封装入库。
 
 ## Plex 账号授权
 
@@ -25,8 +25,8 @@
 
 ## 凭据表单与系统 Save-Password 面板
 
-- **Emby 连接表单声明 `textContentType(.username)` 与 `textContentType(.password)`，提交它会引出系统的 Save-Password 面板**。WebDAV 与 SMB 的连接表单同样如此：产品提交的每一个凭据表单都会引出这张面板。见 `Scripts/verification/regression_preparation_adapter.py` 与 `Scripts/rules/tests/test_regression_preparation_adapter.py`。
-- **这张面板在窗口层级之外**，同一个 Preparation 里后续的任何一步都清不掉它。每个连接分支因此在自己的连接按钮之后立刻关掉它，一次关闭只能顶一个分支。见 `Scripts/verification/regression_preparation_adapter.py`。
+- **Emby 连接表单声明 `textContentType(.username)` 与 `textContentType(.password)`，提交它会引出系统的 Save-Password 面板**。WebDAV 与 SMB 的连接表单同样如此：产品提交的每一个凭据表单都会引出这张面板。
+- **这张面板在窗口层级之外**，后续步骤无法自动清理它，每个连接分支在提交后必须主动关闭该面板。
 
 ## 服务器证书信任
 

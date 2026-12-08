@@ -20,20 +20,14 @@ public final class MediaSourcePreparation {
     }
 
     public func cancel() {
-        MediaSourceDebugTrace.event(
-            "preparation.cancel hadWork=\(currentID != nil) suspended=\(isSuspended)"
-        )
+        MediaSourceDebugTrace.event("preparation.cancel hadWork=\(currentID != nil) suspended=\(isSuspended)")
         currentID = nil
         cancelTask?()
         cancelTask = nil
     }
 
-    public func resolve<Value: Sendable>(
-        _ operation: @escaping @MainActor () async throws -> Value
-    ) async throws -> Value {
-        MediaSourceDebugTrace.event(
-            "preparation.resolve cancelledPrevious=\(currentID != nil) suspended=\(isSuspended)"
-        )
+    public func resolve<Value: Sendable>(_ operation: @escaping @MainActor () async throws -> Value) async throws -> Value {
+        MediaSourceDebugTrace.event("preparation.resolve cancelledPrevious=\(currentID != nil) suspended=\(isSuspended)")
         guard !isSuspended else { throw CancellationError() }
         cancel()
         let id = UUID()
@@ -64,9 +58,7 @@ public final class MediaSourcePreparation {
                 resources.cancel()
                 task.cancel()
             }
-            guard currentID == id, !task.isCancelled, !Task.isCancelled else {
-                throw CancellationError()
-            }
+            guard currentID == id, !task.isCancelled, !Task.isCancelled else { throw CancellationError() }
             resources.handOff()
             return value
         } catch {

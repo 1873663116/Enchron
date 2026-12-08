@@ -1,10 +1,9 @@
-import Foundation
 import CoreFoundation
+import Foundation
 import Playback
 
 public nonisolated final class UserDefaultsStore: PreferencesStoring, PlaybackPreferencesProviding, @unchecked Sendable {
     private let defaults: UserDefaults
-    private let playbackSpeedOverride: Double?
     private static let resumePolicyKey = "enchron.preferences.resumePolicy"
     private static let endBehaviorKey = "enchron.preferences.endBehavior"
     private static let defaultSpeedKey = "enchron.preferences.defaultSpeed"
@@ -16,47 +15,30 @@ public nonisolated final class UserDefaultsStore: PreferencesStoring, PlaybackPr
     private static let mediaLibraryTabsKey = "enchron.preferences.mediaLibraryTabs"
     private static let moonlightEnabledKey = "enchron.preferences.moonlightEnabled"
 
-    public init(defaults: UserDefaults = .standard, playbackSpeedOverride: Double? = nil) {
+    public init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
-        self.playbackSpeedOverride = playbackSpeedOverride
     }
 
     public func loadPreferences() -> UserPreferences {
-        let policyRaw = defaults.string(forKey: Self.resumePolicyKey) ?? "askEveryTime"
-        let policy: ResumePolicy
-        switch policyRaw {
-        case "alwaysResume":
-            policy = .alwaysResume
-        case "alwaysStartFromBeginning":
-            policy = .alwaysStartFromBeginning
-        default:
-            policy = .askEveryTime
+        let policy: ResumePolicy = switch defaults.string(forKey: Self.resumePolicyKey) ?? "askEveryTime" {
+        case "alwaysResume": .alwaysResume
+        case "alwaysStartFromBeginning": .alwaysStartFromBeginning
+        default: .askEveryTime
         }
-
-        let endBehavior: PlaybackEndBehavior
-        switch defaults.string(forKey: Self.endBehaviorKey) {
-        case "playNext":
-            endBehavior = .playNext
-        default:
-            endBehavior = .repeatOne
-        }
-
-        let defaultSpeed = defaults.object(forKey: Self.defaultSpeedKey) as? Double ?? 1.0
-        let controlsAutoHide = defaults.object(forKey: Self.controlsAutoHideKey) as? Int ?? 8
+        let endBehavior: PlaybackEndBehavior = defaults.string(forKey: Self.endBehaviorKey) == "playNext" ? .playNext : .repeatOne
 #if DEBUG
         let developerModeEnabled = defaults.bool(forKey: Self.developerModeKey)
 #else
         let developerModeEnabled = false
 #endif
-
         let storedTabs = defaults.dictionary(forKey: Self.mediaLibraryTabsKey)
         return UserPreferences(
             resumePolicy: policy,
             playbackEndBehavior: endBehavior,
-            defaultPlaybackSpeed: defaultSpeed,
+            defaultPlaybackSpeed: defaults.object(forKey: Self.defaultSpeedKey) as? Double ?? 1.0,
             playbackShortcutsEnabled: preferenceIsEnabled(defaults.object(forKey: Self.surfaceGesturesKey)),
             holdPlaybackSpeed: holdPlaybackSpeed(defaults.object(forKey: Self.holdSpeedKey)),
-            controlsAutoHideSeconds: controlsAutoHide,
+            controlsAutoHideSeconds: defaults.object(forKey: Self.controlsAutoHideKey) as? Int ?? 8,
             developerModeEnabled: developerModeEnabled,
             surroundingsDimmingEnabled: defaults.object(forKey: Self.surroundingsDimmingKey) as? Bool ?? true,
             mediaLibraryTabs: MediaLibraryTabVisibility(
@@ -69,25 +51,13 @@ public nonisolated final class UserDefaultsStore: PreferencesStoring, PlaybackPr
     }
 
     public func savePreferences(_ preferences: UserPreferences) {
-        let policyString: String
-        switch preferences.resumePolicy {
-        case .askEveryTime:
-            policyString = "askEveryTime"
-        case .alwaysResume:
-            policyString = "alwaysResume"
-        case .alwaysStartFromBeginning:
-            policyString = "alwaysStartFromBeginning"
+        let policyString = switch preferences.resumePolicy {
+        case .askEveryTime: "askEveryTime"
+        case .alwaysResume: "alwaysResume"
+        case .alwaysStartFromBeginning: "alwaysStartFromBeginning"
         }
         defaults.set(policyString, forKey: Self.resumePolicyKey)
-
-        let endBehaviorString: String
-        switch preferences.playbackEndBehavior {
-        case .repeatOne:
-            endBehaviorString = "repeatOne"
-        case .playNext:
-            endBehaviorString = "playNext"
-        }
-        defaults.set(endBehaviorString, forKey: Self.endBehaviorKey)
+        defaults.set(preferences.playbackEndBehavior == .playNext ? "playNext" : "repeatOne", forKey: Self.endBehaviorKey)
         defaults.set(preferences.defaultPlaybackSpeed, forKey: Self.defaultSpeedKey)
         defaults.set(preferences.playbackShortcutsEnabled, forKey: Self.surfaceGesturesKey)
         defaults.set(holdPlaybackSpeed(preferences.holdPlaybackSpeed), forKey: Self.holdSpeedKey)
@@ -106,15 +76,12 @@ public nonisolated final class UserDefaultsStore: PreferencesStoring, PlaybackPr
     }
 
     private func preferenceIsEnabled(_ value: Any?) -> Bool {
-        guard let number = value as? NSNumber,
-              CFGetTypeID(number) == CFBooleanGetTypeID() else { return true }
+        guard let number = value as? NSNumber, CFGetTypeID(number) == CFBooleanGetTypeID() else { return true }
         return number.boolValue
     }
 
     private func holdPlaybackSpeed(_ value: Any?) -> Double {
-        guard let number = value as? NSNumber,
-              CFGetTypeID(number) != CFBooleanGetTypeID(),
-              number.doubleValue.isFinite else { return 2.0 }
+        guard let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(), number.doubleValue.isFinite else { return 2.0 }
         return UserPreferences.normalizedHoldPlaybackSpeed(number.doubleValue)
     }
 
@@ -123,7 +90,7 @@ public nonisolated final class UserDefaultsStore: PreferencesStoring, PlaybackPr
         return PlaybackPreferences(
             resumePolicy: preferences.resumePolicy,
             endBehavior: preferences.playbackEndBehavior,
-            defaultSpeed: playbackSpeedOverride ?? preferences.defaultPlaybackSpeed
+            defaultSpeed: preferences.defaultPlaybackSpeed
         )
     }
 }

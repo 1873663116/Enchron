@@ -42,14 +42,22 @@ struct LazyGazeFollow: Equatable {
         )
     }
 
-    mutating func advance(head: Gaze, dock: Gaze?, deltaTime: Float) {
+    mutating func advance(
+        head: Gaze,
+        dock: Gaze?,
+        deltaTime: Float,
+        dockIsPinned: Bool = false
+    ) {
         guard hasTarget else {
             hasTarget = true
             yaw = head.yaw
             pitch = head.pitch
+            isDocked = dock != nil && dockIsPinned
             return
         }
-        if let dock {
+        if let dock, dockIsPinned {
+            isDocked = true
+        } else if let dock {
             let headToDock = abs(Self.wrapped(dock.yaw - head.yaw))
             if isDocked {
                 isDocked = headToDock < Self.dockReleaseRadians
@@ -201,7 +209,8 @@ final class PanoramaSubtitleFollower {
         follow.advance(
             head: LazyGazeFollow.Gaze(yaw: headGaze.yaw, pitch: headGaze.pitch),
             dock: dockGaze.map { LazyGazeFollow.Gaze(yaw: $0.yaw, pitch: headGaze.pitch) },
-            deltaTime: deltaTime
+            deltaTime: deltaTime,
+            dockIsPinned: dockTransform != nil
         )
         let target: Transform
         if follow.isDocked, let dockTransform {

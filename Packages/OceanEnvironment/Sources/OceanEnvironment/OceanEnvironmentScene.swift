@@ -4,12 +4,6 @@ import RealityKit
 import simd
 
 @MainActor
-enum OceanMaterialSyncEpoch {
-    static var value: UInt64 = 0
-    static func bump() { value &+= 1 }
-}
-
-@MainActor
 public final class OceanEnvironmentScene: EnvironmentScene {
     public static let resourceName = "ocean"
     public static let worldEntityName = "world"
@@ -32,14 +26,10 @@ public final class OceanEnvironmentScene: EnvironmentScene {
     public nonisolated static let descriptor = EnvironmentSceneDescriptor(
         identifier: "ocean",
         geometry: EnvironmentSceneGeometry(
-            ceilingHeightMeters: nil,
-            distanceStrategy: .movesViewer,
-            defaultDistanceMeters: 30,
-            distanceRangeMeters: 12...47,
-            defaultScreenHeightMeters: 20,
-            screenHeightRangeMeters: 20...20,
-            defaultViewerHeightMeters: 1,
-            viewerHeightRangeMeters: -3...5,
+            ceilingHeightMeters: nil, distanceStrategy: .movesViewer,
+            defaultDistanceMeters: 30, distanceRangeMeters: 12...47,
+            defaultScreenHeightMeters: 20, screenHeightRangeMeters: 20...20,
+            defaultViewerHeightMeters: 1, viewerHeightRangeMeters: -3...5,
             elevationRangeDegrees: 0...90
         ),
         supportsDarkAppearance: true,
@@ -50,45 +40,24 @@ public final class OceanEnvironmentScene: EnvironmentScene {
     )
 
     public static let authoredSimulation = OceanProbeComponent(
-        isEnabled: true,
-        seed: 28,
-        amplitude: 1.1,
-        timeScale: 0.5,
-        windSpeed: 5,
-        windDirectionDegrees: 180,
-        fetch: 8000,
-        windAlignment: 0.75,
-        crossSeaAmount: 0.5,
-        crossSeaAngleDegrees: 37.242256,
-        swellDirectionDegrees: 165,
-        swellWavelength: 120,
-        swellHeight: 0.4,
-        swellSpread: 15,
-        swellBandwidth: 0.18,
-        waterDepth: 50,
-        choppiness: 1.3,
-        repeatTime: 200,
-        foamBias: 0.2,
-        foamPower: 1,
-        foamAmount: 0.01,
-        foamDecay: 0.1,
-        lengthScale0: 1000,
-        lengthScale1: 97,
-        lengthScale2: 31,
-        lengthScale3: 10.5,
-        envelopeAmount: 0.35,
-        envelopeScaleMeters: 2500,
-        iblIntensityExponent: 0
+        isEnabled: true, seed: 28, amplitude: 1.1, timeScale: 0.5,
+        windSpeed: 5, windDirectionDegrees: 180, fetch: 8000, windAlignment: 0.75,
+        crossSeaAmount: 0.5, crossSeaAngleDegrees: 37.242256,
+        swellDirectionDegrees: 165, swellWavelength: 120, swellHeight: 0.4, swellSpread: 15, swellBandwidth: 0.18,
+        waterDepth: 50, choppiness: 1.3, repeatTime: 200,
+        foamBias: 0.2, foamPower: 1, foamAmount: 0.01, foamDecay: 0.1,
+        lengthScale0: 1000, lengthScale1: 97, lengthScale2: 31, lengthScale3: 10.5,
+        envelopeAmount: 0.35, envelopeScaleMeters: 2500, iblIntensityExponent: 0
     )
 
     private static var runtimeIsRegistered = false
     private static let authoredScreenHeightMeters: Float = 16
 
     private struct AuthoredLighting {
-        var skyGain: Float
-        var lightIntensity: Float
-        var reflectionStrength: Float
-        var areaLightStrength: Float
+        var skyGain: Float = 1
+        var lightIntensity: Float = 1200
+        var reflectionStrength: Float = 1
+        var areaLightStrength: Float = 1
     }
 
     private struct MaterialWriteSignature: Equatable {
@@ -106,30 +75,21 @@ public final class OceanEnvironmentScene: EnvironmentScene {
     private var authoredLighting: AuthoredLighting?
     private var lastMaterialWrite: MaterialWriteSignature?
     private var lastMaterialSource: ObjectIdentifier?
-
     public private(set) var restPose: EnvironmentScreenRestPose?
-    private let audio = OceanEnvironmentAudio(
-        swellWavelength: OceanEnvironmentScene.authoredSimulation.swellWavelength,
-        waterDepth: OceanEnvironmentScene.authoredSimulation.waterDepth
-    )
+    private let audio = OceanEnvironmentAudio()
 
     public init() {}
+    public var descriptor: EnvironmentSceneDescriptor { Self.descriptor }
 
     public static func prewarmBackground() {
-        Task.detached(priority: .utility) {
-            await OceanProbeRenderer.prewarmMetal()
-        }
+        Task.detached(priority: .utility) { await OceanProbeRenderer.prewarmMetal() }
         if let parameters = try? OceanProbeParameters(Self.authoredSimulation) {
-            Task { @MainActor in
-                _ = await SwellSpectrumCalibrationCache.shared.value(for: parameters)
-            }
+            Task { @MainActor in _ = await SwellSpectrumCalibrationCache.shared.value(for: parameters) }
         }
     }
 
-    public var descriptor: EnvironmentSceneDescriptor { Self.descriptor }
-
     public static func registerRuntimeIfNeeded() {
-        guard runtimeIsRegistered == false else { return }
+        guard !runtimeIsRegistered else { return }
         runtimeIsRegistered = true
         OceanProbeApplicationRuntime.register(environmentTextureBundle: .module)
         SkyRotationSystem.registerSystem()
@@ -144,10 +104,7 @@ public final class OceanEnvironmentScene: EnvironmentScene {
             throw EnvironmentSceneLoadingError.resourceMissing(Self.resourceName)
         }
         let root = try await Entity(contentsOf: url)
-        guard var pose = EnvironmentScreenRestPose.dockingRegion(
-            in: root,
-            screenHeight: Self.authoredScreenHeightMeters
-        ) else {
+        guard var pose = EnvironmentScreenRestPose.dockingRegion(in: root, screenHeight: Self.authoredScreenHeightMeters) else {
             throw EnvironmentSceneLoadingError.entityMissing(EnvironmentSceneEntityName.dockingRegion)
         }
         let halfHeight = Float(Self.descriptor.geometry.defaultScreenHeightMeters) / 2
@@ -159,9 +116,7 @@ public final class OceanEnvironmentScene: EnvironmentScene {
         guard root.findEntity(named: Self.materialSourceEntityName) != nil else {
             throw EnvironmentSceneLoadingError.entityMissing(Self.materialSourceEntityName)
         }
-        let world = root.name == Self.worldEntityName
-            ? root
-            : root.findEntity(named: Self.worldEntityName) ?? root
+        let world = root.name == Self.worldEntityName ? root : root.findEntity(named: Self.worldEntityName) ?? root
         world.components.set(Self.authoredSimulation)
         root.disableEnvironmentPreviewScreen()
         SkyRotation.install(in: root)
@@ -173,163 +128,121 @@ public final class OceanEnvironmentScene: EnvironmentScene {
     }
 
     public func apply(_ appearance: EnvironmentAppearance, to root: Entity) {
-        let authored = authoredLighting ?? captureAuthoredLighting(in: root)
-        authoredLighting = authored
+        let authored = resolvedAuthoredLighting(in: root)
         let brightness = max(0, appearance.brightness)
-        if let dome = root.findEntity(named: Self.skyDomeEntityName),
-           var model = dome.components[ModelComponent.self],
-           var sky = model.materials.first as? ShaderGraphMaterial {
-            try? sky.setParameter(name: Self.skyGainParameter, value: .float(authored.skyGain * brightness))
-            model.materials[0] = sky
-            dome.components.set(model)
+        modifyMaterial(named: Self.skyDomeEntityName, in: root) {
+            try? $0.setParameter(name: Self.skyGainParameter, value: .float(authored.skyGain * brightness))
         }
         if let light = root.findEntity(named: Self.softLightEntityName),
            var component = light.components[DirectionalLightComponent.self] {
             component.intensity = authored.lightIntensity * brightness
             light.components.set(component)
         }
-        OceanMaterialSyncEpoch.bump()
     }
 
     public func update(_ screen: EnvironmentScreenState?, in root: Entity) {
-        let authored = authoredLighting ?? captureAuthoredLighting(in: root)
-        authoredLighting = authored
+        let authored = resolvedAuthoredLighting(in: root)
         audio.startIfNeeded()
-        if let screen {
-            root.alignDockingRegion(to: screen)
+        if let screen { root.alignDockingRegion(to: screen) }
+        guard let source = root.findEntity(named: Self.materialSourceEntityName) else { return }
+        let normalizedRight: SIMD2<Float>? = screen.flatMap {
+            let h = SIMD2<Float>($0.right.x, $0.right.z)
+            return simd_length(h) > 1e-4 ? simd_normalize(h) : nil
         }
-        guard let source = root.findEntity(named: Self.materialSourceEntityName),
-              var model = source.components[ModelComponent.self],
-              var material = model.materials.first as? ShaderGraphMaterial else {
-            return
-        }
-        var signature = MaterialWriteSignature(
-            hasScreen: screen != nil,
-            center: screen?.center ?? .zero,
-            halfWidth: screen?.halfWidth ?? 0,
-            halfHeight: screen?.halfHeight ?? 0,
-            right: nil,
+        let signature = MaterialWriteSignature(
+            hasScreen: screen != nil, center: screen?.center ?? .zero,
+            halfWidth: screen?.halfWidth ?? 0, halfHeight: screen?.halfHeight ?? 0,
+            right: normalizedRight,
             reflectionStrength: screen != nil ? authored.reflectionStrength : 0,
             areaLightStrength: screen != nil ? authored.areaLightStrength : 0,
             lightSpillGamma: screen?.lightSpillGamma ?? 1,
-            videoTextureID: screen?.videoTexture.map { ObjectIdentifier($0) }
+            videoTextureID: screen?.videoTexture.map(ObjectIdentifier.init)
         )
-        var normalizedRight: SIMD2<Float>?
-        if let screen {
-            let horizontalRight = SIMD2<Float>(screen.right.x, screen.right.z)
-            if simd_length(horizontalRight) > 1e-4 {
-                normalizedRight = simd_normalize(horizontalRight)
-            }
-            signature.right = normalizedRight
-        }
-        guard lastMaterialWrite != signature
-            || lastMaterialSource != ObjectIdentifier(source) else {
-            return
-        }
-        if let screen {
-            try? material.setParameter(name: Self.screenCenterXParameter, value: .float(screen.center.x))
-            try? material.setParameter(name: Self.screenCenterYParameter, value: .float(screen.center.y))
-            try? material.setParameter(name: Self.screenCenterZParameter, value: .float(screen.center.z))
-            try? material.setParameter(name: Self.screenHalfWidthParameter, value: .float(screen.halfWidth))
-            try? material.setParameter(name: Self.screenHalfHeightParameter, value: .float(screen.halfHeight))
-            if let normalizedRight {
-                try? material.setParameter(name: Self.screenRightXParameter, value: .float(normalizedRight.x))
-                try? material.setParameter(name: Self.screenRightZParameter, value: .float(normalizedRight.y))
-            }
-            try? material.setParameter(name: Self.reflectionStrengthParameter, value: .float(authored.reflectionStrength))
-            try? material.setParameter(name: Self.areaLightStrengthParameter, value: .float(authored.areaLightStrength))
-            if material.parameterNames.contains(Self.lightSpillGammaParameter) {
-                try? material.setParameter(name: Self.lightSpillGammaParameter, value: .float(screen.lightSpillGamma))
-            }
-            if let texture = screen.videoTexture {
-                try? material.setParameter(name: Self.videoTextureParameter, value: .textureResource(texture))
-            }
-        } else {
-            try? material.setParameter(name: Self.reflectionStrengthParameter, value: .float(0))
-            try? material.setParameter(name: Self.areaLightStrengthParameter, value: .float(0))
-            if material.parameterNames.contains(Self.lightSpillGammaParameter) {
-                try? material.setParameter(name: Self.lightSpillGammaParameter, value: .float(1))
+        guard lastMaterialWrite != signature || lastMaterialSource != ObjectIdentifier(source) else { return }
+        modifyMaterial(on: source) { material in
+            if let screen {
+                for (name, val) in [
+                    (Self.screenCenterXParameter, screen.center.x), (Self.screenCenterYParameter, screen.center.y),
+                    (Self.screenCenterZParameter, screen.center.z), (Self.screenHalfWidthParameter, screen.halfWidth),
+                    (Self.screenHalfHeightParameter, screen.halfHeight),
+                    (Self.reflectionStrengthParameter, authored.reflectionStrength),
+                    (Self.areaLightStrengthParameter, authored.areaLightStrength)
+                ] { try? material.setParameter(name: name, value: .float(val)) }
+                if material.parameterNames.contains(Self.lightSpillGammaParameter) {
+                    try? material.setParameter(name: Self.lightSpillGammaParameter, value: .float(screen.lightSpillGamma))
+                }
+                if let normalizedRight {
+                    try? material.setParameter(name: Self.screenRightXParameter, value: .float(normalizedRight.x))
+                    try? material.setParameter(name: Self.screenRightZParameter, value: .float(normalizedRight.y))
+                }
+                if let texture = screen.videoTexture {
+                    try? material.setParameter(name: Self.videoTextureParameter, value: .textureResource(texture))
+                }
+            } else {
+                try? material.setParameter(name: Self.reflectionStrengthParameter, value: .float(0))
+                try? material.setParameter(name: Self.areaLightStrengthParameter, value: .float(0))
+                if material.parameterNames.contains(Self.lightSpillGammaParameter) {
+                    try? material.setParameter(name: Self.lightSpillGammaParameter, value: .float(1))
+                }
             }
         }
-        model.materials[0] = material
-        source.components.set(model)
         lastMaterialWrite = signature
         lastMaterialSource = ObjectIdentifier(source)
-        OceanMaterialSyncEpoch.bump()
     }
 
-    public func setVideoPlaying(_ isPlaying: Bool, in root: Entity) {
-        audio.setVideoPlaying(isPlaying)
-    }
+    public func setVideoPlaying(_ isPlaying: Bool, in root: Entity) { audio.setVideoPlaying(isPlaying) }
 
     public func prepareForReuse(in root: Entity) {
         audio.stop()
-        while let surface = root.findEntity(named: OceanProbeSystem.surfaceName) {
-            surface.removeFromParent()
-        }
-        while let light = root.findEntity(named: RuntimeEnvironmentLighting.lightEntityName) {
-            light.removeFromParent()
+        for name in [OceanProbeSystem.surfaceName, RuntimeEnvironmentLighting.lightEntityName] {
+            while let entity = root.findEntity(named: name) { entity.removeFromParent() }
         }
         lastMaterialWrite = nil
         lastMaterialSource = nil
-        if let source = root.findEntity(named: Self.materialSourceEntityName),
-           var model = source.components[ModelComponent.self],
-           var material = model.materials.first as? ShaderGraphMaterial {
-            try? material.setParameter(name: Self.reflectionStrengthParameter, value: .float(0))
-            try? material.setParameter(name: Self.areaLightStrengthParameter, value: .float(0))
-            if material.parameterNames.contains(Self.lightSpillGammaParameter) {
-                try? material.setParameter(name: Self.lightSpillGammaParameter, value: .float(1))
+        modifyMaterial(named: Self.materialSourceEntityName, in: root) {
+            try? $0.setParameter(name: Self.reflectionStrengthParameter, value: .float(0))
+            try? $0.setParameter(name: Self.areaLightStrengthParameter, value: .float(0))
+            if $0.parameterNames.contains(Self.lightSpillGammaParameter) {
+                try? $0.setParameter(name: Self.lightSpillGammaParameter, value: .float(1))
             }
-            model.materials[0] = material
-            source.components.set(model)
         }
-        OceanMaterialSyncEpoch.bump()
-    }
-
-    public func prewarmRuntime(in root: Entity) {
-        guard let dome = root.findEntity(named: Self.skyDomeEntityName),
-              let model = dome.components[ModelComponent.self],
-              let sky = model.materials.first as? ShaderGraphMaterial
-        else {
-            return
-        }
-        RuntimeEnvironmentLighting.prewarm(sky: SkyAppearance(material: sky))
     }
 
     public func prewarmRuntimeAsync(in root: Entity) async {
-        guard let dome = root.findEntity(named: Self.skyDomeEntityName),
-              let model = dome.components[ModelComponent.self],
-              let sky = model.materials.first as? ShaderGraphMaterial
-        else {
-            return
-        }
+        guard let sky = root.findEntity(named: Self.skyDomeEntityName)?
+            .components[ModelComponent.self]?.materials.first as? ShaderGraphMaterial else { return }
         await RuntimeEnvironmentLighting.prewarmAsync(sky: SkyAppearance(material: sky))
     }
 
+    private func resolvedAuthoredLighting(in root: Entity) -> AuthoredLighting {
+        if let authoredLighting { return authoredLighting }
+        let captured = captureAuthoredLighting(in: root)
+        authoredLighting = captured
+        return captured
+    }
+
+    private func modifyMaterial(named name: String, in root: Entity, edit: (inout ShaderGraphMaterial) -> Void) {
+        if let entity = root.findEntity(named: name) { modifyMaterial(on: entity, edit: edit) }
+    }
+
+    private func modifyMaterial(on entity: Entity, edit: (inout ShaderGraphMaterial) -> Void) {
+        guard var model = entity.components[ModelComponent.self],
+              var material = model.materials.first as? ShaderGraphMaterial else { return }
+        edit(&material)
+        model.materials[0] = material
+        entity.components.set(model)
+    }
+
     private func captureAuthoredLighting(in root: Entity) -> AuthoredLighting {
-        var lighting = AuthoredLighting(
-            skyGain: 1,
-            lightIntensity: 1200,
-            reflectionStrength: 1,
-            areaLightStrength: 1
-        )
-        if let dome = root.findEntity(named: Self.skyDomeEntityName),
-           let sky = dome.components[ModelComponent.self]?.materials.first as? ShaderGraphMaterial,
-           case .float(let gain)? = sky.getParameter(name: Self.skyGainParameter) {
-            lighting.skyGain = gain
-        }
-        if let light = root.findEntity(named: Self.softLightEntityName),
-           let component = light.components[DirectionalLightComponent.self] {
+        var lighting = AuthoredLighting()
+        if let sky = root.findEntity(named: Self.skyDomeEntityName)?.components[ModelComponent.self]?.materials.first as? ShaderGraphMaterial,
+           case .float(let gain)? = sky.getParameter(name: Self.skyGainParameter) { lighting.skyGain = gain }
+        if let component = root.findEntity(named: Self.softLightEntityName)?.components[DirectionalLightComponent.self] {
             lighting.lightIntensity = component.intensity
         }
-        if let source = root.findEntity(named: Self.materialSourceEntityName),
-           let material = source.components[ModelComponent.self]?.materials.first as? ShaderGraphMaterial {
-            if case .float(let strength)? = material.getParameter(name: Self.reflectionStrengthParameter) {
-                lighting.reflectionStrength = strength
-            }
-            if case .float(let strength)? = material.getParameter(name: Self.areaLightStrengthParameter) {
-                lighting.areaLightStrength = strength
-            }
+        if let material = root.findEntity(named: Self.materialSourceEntityName)?.components[ModelComponent.self]?.materials.first as? ShaderGraphMaterial {
+            if case .float(let s)? = material.getParameter(name: Self.reflectionStrengthParameter) { lighting.reflectionStrength = s }
+            if case .float(let s)? = material.getParameter(name: Self.areaLightStrengthParameter) { lighting.areaLightStrength = s }
         }
         return lighting
     }

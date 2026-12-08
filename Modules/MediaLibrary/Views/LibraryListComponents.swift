@@ -1,18 +1,11 @@
 import DesignSystem
-import MediaLibrary
 import SwiftUI
 
 public struct FileListGroup: View {
     public enum Kind {
-        case video
-        case folder
+        case video, folder
 
-        public var icon: String {
-            switch self {
-            case .video: "film"
-            case .folder: "folder"
-            }
-        }
+        public var icon: String { self == .video ? "film" : "folder" }
     }
 
     public struct Item: Identifiable {
@@ -23,12 +16,7 @@ public struct FileListGroup: View {
             public let action: () -> Void
             public var id: String { "\(title)-\(systemName)" }
 
-            public init(
-                title: String,
-                systemName: String,
-                role: ButtonRole? = nil,
-                action: @escaping () -> Void
-            ) {
+            public init(title: String, systemName: String, role: ButtonRole? = nil, action: @escaping () -> Void) {
                 self.title = title
                 self.systemName = systemName
                 self.role = role
@@ -59,15 +47,10 @@ public struct FileListGroup: View {
             action: @escaping () -> Void = {}
         ) -> Item {
             Item(
-                id: id ?? "video-\(title)",
-                kind: .video,
-                title: title,
+                id: id ?? "video-\(title)", kind: .video, title: title,
                 metadata: (badges + [fileSize, duration]).joined(separator: " · "),
-                accessibilityLabel: accessibilityLabel,
-                action: action,
-                contextActions: contextActions,
-                selectionEnabled: selectionEnabled,
-                isSelected: isSelected
+                accessibilityLabel: accessibilityLabel, action: action, contextActions: contextActions,
+                selectionEnabled: selectionEnabled, isSelected: isSelected
             )
         }
 
@@ -79,54 +62,33 @@ public struct FileListGroup: View {
             action: @escaping () -> Void = {}
         ) -> Item {
             Item(
-                id: id ?? "folder-\(title)",
-                kind: .folder,
-                title: title,
-                metadata: itemCount.map { "\($0) items" },
-                accessibilityLabel: nil,
-                action: action,
-                contextActions: contextActions
+                id: id ?? "folder-\(title)", kind: .folder, title: title,
+                metadata: itemCount.map { "\($0) items" }, accessibilityLabel: nil, action: action, contextActions: contextActions
             )
         }
 
-        var resolvedAccessibilityLabel: String {
-            accessibilityLabel ?? title
-        }
+        var resolvedAccessibilityLabel: String { accessibilityLabel ?? title }
     }
 
-    public var accessibilityIdentifier: String = "DesignSystem-FileListGroup"
+    public var accessibilityIdentifier: String
     public let items: [Item]
+    @Namespace private var hoverNamespace
 
-    public init(
-        accessibilityIdentifier: String = "DesignSystem-FileListGroup",
-        items: [Item]
-    ) {
+    public init(accessibilityIdentifier: String = "DesignSystem-FileListGroup", items: [Item]) {
         self.items = items
         self.accessibilityIdentifier = accessibilityIdentifier
     }
 
-    private var cornerRadius: CGFloat { DesignTokens.Radius.element }
-    private var groupShape: RoundedRectangle {
-        RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-    }
-
-    @Namespace private var hoverNamespace
-
     public var body: some View {
+        let radius = DesignTokens.Radius.element
         VStack(spacing: 0) {
             ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
-                FileListGroupRow(
-                    item: item,
-                    cornerRadius: cornerRadius,
-                    index: index,
-                    count: items.count,
-                    hoverNamespace: hoverNamespace
-                )
+                FileListGroupRow(item: item, cornerRadius: radius, index: index, count: items.count, hoverNamespace: hoverNamespace)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .enchronListGroupSurface(cornerRadius: cornerRadius)
-        .contentShape(groupShape)
+        .enchronListGroupSurface(cornerRadius: radius)
+        .contentShape(DesignTokens.ShapeToken.element)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier(accessibilityIdentifier)
     }
@@ -141,80 +103,41 @@ public struct FileListGroupRow: View {
 
     public var body: some View {
         ListGroupRowShell(
-            index: index,
-            count: count,
-            cornerRadius: cornerRadius,
-            hoverNamespace: hoverNamespace,
-            showsHighlight: true,
-            isInteractive: true,
-            accessibilityLabel: item.resolvedAccessibilityLabel,
-            action: item.action
+            index: index, count: count, cornerRadius: cornerRadius, hoverNamespace: hoverNamespace,
+            showsHighlight: true, isInteractive: true, accessibilityLabel: item.resolvedAccessibilityLabel, action: item.action
         ) { rowHoverGroup in
-            rowContent(reveal: rowHoverGroup)
+            HStack(spacing: DesignTokens.Spacing.md) {
+                Image(systemName: item.kind.icon)
+                    .font(DesignTokens.SymbolSize.selectionHeaderIcon)
+                    .foregroundStyle(DesignTokens.Surface.accessoryText)
+                    .frame(width: DesignTokens.Interactive.compact)
+                if item.isSelected {
+                    Image(systemName: "checkmark.circle.fill").foregroundStyle(DesignTokens.Theme.accent).accessibilityHidden(true)
+                }
+                Text(item.title)
+                    .font(DesignTokens.Typography.selectionHeader)
+                    .foregroundStyle(DesignTokens.Surface.selectionHeaderText)
+                Spacer(minLength: DesignTokens.Spacing.lg)
+                if let metadata = item.metadata {
+                    let label = Text(metadata).font(DesignTokens.Typography.metadata).foregroundStyle(DesignTokens.Surface.accessoryText).lineLimit(1)
+                    if let rowHoverGroup {
+                        label.enchronHoverOpacity(active: 1, inactive: 0, in: rowHoverGroup, animation: DesignTokens.AnimationToken.controlsTransition)
+                            .allowsHitTesting(false)
+                    } else {
+                        label.allowsHitTesting(false)
+                    }
+                }
+            }
+            .padding(.horizontal, DesignTokens.Spacing.lg)
+            .frame(maxWidth: .infinity, minHeight: DesignTokens.Interactive.rowHeight)
         }
         .contextMenu {
-            ForEach(item.contextActions) { contextAction in
-                Button(
-                    contextAction.title,
-                    systemImage: contextAction.systemName,
-                    role: contextAction.role,
-                    action: contextAction.action
-                )
+            ForEach(item.contextActions) { action in
+                Button(action.title, systemImage: action.systemName, role: action.role, action: action.action)
             }
         }
         .accessibilityIdentifier(item.id)
         .accessibilityAddTraits(item.isSelected ? .isSelected : [])
-        .accessibilityValue(
-            item.isSelected ? "Selected" : "Not selected",
-            isEnabled: item.selectionEnabled
-        )
-    }
-
-    private func rowContent(reveal rowHoverGroup: EnchronHoverGroup?) -> some View {
-        HStack(spacing: DesignTokens.Spacing.md) {
-            Image(systemName: item.kind.icon)
-                .font(DesignTokens.SymbolSize.selectionHeaderIcon)
-                .foregroundStyle(DesignTokens.Surface.accessoryText)
-                .frame(width: DesignTokens.Interactive.compact)
-
-            if item.isSelected {
-                Image(systemName: "checkmark.circle.fill")
-                    .foregroundStyle(DesignTokens.Theme.accent)
-                    .accessibilityHidden(true)
-            }
-
-            Text(item.title)
-                .font(DesignTokens.Typography.selectionHeader)
-                .foregroundStyle(DesignTokens.Surface.selectionHeaderText)
-
-            Spacer(minLength: DesignTokens.Spacing.lg)
-
-            metadataView(reveal: rowHoverGroup)
-        }
-        .padding(.horizontal, DesignTokens.Spacing.lg)
-        .frame(maxWidth: .infinity, minHeight: DesignTokens.Interactive.rowHeight)
-    }
-
-    @ViewBuilder
-    private func metadataView(reveal rowHoverGroup: EnchronHoverGroup?) -> some View {
-        if let metadata = item.metadata {
-            let label = Text(metadata)
-                .font(DesignTokens.Typography.metadata)
-                .foregroundStyle(DesignTokens.Surface.accessoryText)
-                .lineLimit(1)
-
-            if let rowHoverGroup {
-                label
-                    .enchronHoverOpacity(
-                        active: 1,
-                        inactive: 0,
-                        in: rowHoverGroup,
-                        animation: DesignTokens.AnimationToken.controlsTransition
-                    )
-                    .allowsHitTesting(false)
-            } else {
-                label.allowsHitTesting(false)
-            }
-        }
+        .accessibilityValue(item.isSelected ? "Selected" : "Not selected", isEnabled: item.selectionEnabled)
     }
 }

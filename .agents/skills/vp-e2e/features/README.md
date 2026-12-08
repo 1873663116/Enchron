@@ -39,9 +39,9 @@ Agent 回归的成功表达式只引用结构证据和可自动判定的物理�
 
 佩戴者边界（见 [SKILL.md](../SKILL.md)）之外的产品操作若不可达，即为缺陷，其归属只有两类：产品公开的 Accessibility 事实不足，或测试通道缺少能进入同一产品状态与处理管线的动词。当空间手势无法由 XCUIAutomation 合成时，允许用 DEBUG 动词进入同一产品状态或处理管线，并以应用侧证据完成送达判定。常驻的透明机制窗口对 Accessibility 层级保持隐身，也不作为可命中目标。
 
-全量操作集由 `Scripts/verification/generate_reachability_inventory.py` 从产品源码生成到 `Config/reachability_operation_inventory.json`，每个操作携带从源码推导出的证明语境集合。浏览域操作在「主窗口浏览」语境证明一次即可；播放域操作按其生产渲染宿主实际出现的 Window、Portal、Panorama 或 Docked 语境逐项证明。同一控件复用于 ornament、attachment 或 dock 容器时，每个容器都是独立的运行时判定点。生成器无法从生产宿主推导出语境集合时会直接失败，以保证基线只收录真实的判定点。
+全量操作集记录于 `Config/reachability_operation_inventory.json`，每个操作携带从源码推导出的证明语境集合。浏览域操作在「主窗口浏览」语境证明一次即可；播放域操作按其生产渲染宿主实际出现的 Window、Portal、Panorama 或 Docked 语境逐项证明。同一控件复用于 ornament、attachment 或 dock 容器时，每个容器都是独立的运行时判定点。
 
-物理设备上的第零层回归由 `Scripts/verification/reachability_matrix.py` 执行。已经证明可达的判定点在被驱动后回退为不可达时，runner 判为失败。首次发现的不可达判定点保留为已知缺陷，直到修复并经真机复测转绿。
+物理设备上的端到端单元由 `Scripts/console/cli.py` 统一执行。已经证明可达的判定点在被驱动后回退为不可达时，runner 判为失败。
 
 ## Feature entry contract
 
