@@ -60,6 +60,11 @@ public struct MediaServerHomeShelf: Identifiable, Equatable, Sendable {
     }
 }
 
+private struct IndexedLatestItems: Sendable {
+    let index: Int
+    let items: [MediaServerLibraryItem]
+}
+
 @MainActor
 @Observable
 public final class MediaServerHomeViewModel {
@@ -95,21 +100,45 @@ public final class MediaServerHomeViewModel {
         isLoading = true
         defer { isLoading = false }
         do {
-            let loadedLibraries = try await client.views(on: server)
-            let continueWatching = try await client.resumeItems(
+            let client = self.client
+            let supportsNextUp = client.capabilities.nextUp
+            async let viewsTask = client.views(on: server)
+            async let resumeTask = client.resumeItems(
                 on: server,
                 query: MediaServerItemQuery(
                     sortBy: [.datePlayed],
                     sortOrder: .descending,
                     limit: 20
                 )
-            ).items
-            let nextUp = client.capabilities.nextUp ? try await client.nextUp(
-                on: server,
-                seriesID: nil,
-                startIndex: nil,
-                limit: 20
-            ).items : []
+            )
+            async let nextUpTask: [MediaServerLibraryItem] = supportsNextUp
+                ? try await client.nextUp(
+                    on: server,
+                    seriesID: nil,
+                    startIndex: nil,
+                    limit: 20
+                ).items
+                : []
+            let loadedLibraries = try await viewsTask
+            let latestByLibrary = try await withThrowingTaskGroup(of: IndexedLatestItems.self) { group in
+                for (index, library) in loadedLibraries.enumerated() {
+                    group.addTask {
+                        let items = try await client.latestItems(
+                            in: library.id,
+                            on: server,
+                            limit: 20
+                        )
+                        return IndexedLatestItems(index: index, items: items)
+                    }
+                }
+                var results: [[MediaServerLibraryItem]] = Array(repeating: [], count: loadedLibraries.count)
+                for try await entry in group {
+                    results[entry.index] = entry.items
+                }
+                return results
+            }
+            let continueWatching = try await resumeTask.items
+            let nextUp = try await nextUpTask
             var loadedShelves: [MediaServerHomeShelf] = []
             if continueWatching.isEmpty == false {
                 loadedShelves.append(MediaServerHomeShelf(
@@ -125,12 +154,8 @@ public final class MediaServerHomeViewModel {
                     items: nextUp
                 ))
             }
-            for library in loadedLibraries {
-                let latest = try await client.latestItems(
-                    in: library.id,
-                    on: server,
-                    limit: 20
-                )
+            for (index, library) in loadedLibraries.enumerated() {
+                let latest = latestByLibrary[index]
                 if latest.isEmpty == false {
                     loadedShelves.append(MediaServerHomeShelf(
                         kind: .recentlyAdded(library.id),

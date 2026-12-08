@@ -3,7 +3,7 @@ import Foundation
 import RealityKit
 import simd
 
-struct SkyAppearance: Equatable, Sendable {
+struct SkyAppearance: Hashable, Sendable {
     var skyGain: Float = 1
 
     var profile: (
@@ -24,7 +24,19 @@ struct SkyAppearance: Equatable, Sendable {
             && a.seaColor == b.seaColor
     }
 
-    init(material: ShaderGraphMaterial? = nil) {
+    func hash(into hasher: inout Hasher) {
+        hasher.combine(skyGain)
+        hasher.combine(profile.0)
+        hasher.combine(profile.1)
+        hasher.combine(profile.2)
+        hasher.combine(seaColor)
+    }
+
+    init(skyGain: Float = 1) {
+        self.skyGain = skyGain
+    }
+
+    init(material: ShaderGraphMaterial?) {
         guard let material else { return }
         if case let .float(value)? = material.getParameter(name: "SkyGain") {
             skyGain = value

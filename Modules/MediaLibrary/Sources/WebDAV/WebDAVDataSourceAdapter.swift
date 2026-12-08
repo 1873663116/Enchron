@@ -29,6 +29,8 @@ nonisolated final class WebDAVDataSourceAdapter: DataSourceConnecting, FileProvi
     private let credentialStore: CredentialStoring?
     private let failureDiagnoser: RemoteConnectionFailureDiagnoser
     private let filter = FileBrowsingDomain.FileFilter.playable
+    private let stateLock = NSLock()
+    private var initialRootListing: (url: URL, responses: [PROPFINDParserDelegate.ResponseItem])?
 
     init(credentialStore: CredentialStoring? = nil, session: URLSession? = nil, failureDiagnoser: RemoteConnectionFailureDiagnoser = .live) {
         self.credentialStore = credentialStore
@@ -73,7 +75,49 @@ nonisolated final class WebDAVDataSourceAdapter: DataSourceConnecting, FileProvi
         baseURL = nil
         authHeader = nil
         connectionInfo = nil
+        stateLock.withLock { initialRootListing = nil }
         connectionStatus = .disconnected
+    }
+
+    public func listDirectory(at path: String) async throws -> (files: [FileBrowsingDomain.MediaFile], folders: [FileBrowsingDomain.MediaFolder]) {
+        guard let baseURL else { throw WebDAVError.notConnected }
+        let targetURL = try buildRequestURL(baseURL: baseURL, path: path, asCollection: true)
+        let cachedResponses: [PROPFINDParserDelegate.ResponseItem]? = stateLock.withLock {
+            guard let cached = initialRootListing, cached.url == targetURL else { return nil }
+            initialRootListing = nil
+            return cached.responses
+        }
+        let responses: [PROPFINDParserDelegate.ResponseItem]
+        if let cachedResponses {
+            responses = cachedResponses
+        } else {
+            responses = try await performPROPFIND(url: targetURL)
+        }
+        let targetPath = Self.normalizedComparablePath(targetURL.path)
+        var files: [FileBrowsingDomain.MediaFile] = []
+        var folders: [FileBrowsingDomain.MediaFolder] = []
+        for responseItem in responses {
+            guard let href = responseItem.href,
+                  let resolvedURL = Self.resolveFileURL(from: href, requestURL: targetURL),
+                  Self.normalizedComparablePath(resolvedURL.path) != targetPath else { continue }
+            let name = resolvedURL.lastPathComponent.removingPercentEncoding ?? resolvedURL.lastPathComponent
+            if isDirectory(responseItem) {
+                folders.append(FileBrowsingDomain.MediaFolder(
+                    name: name, dataSourceID: ownerDataSourceID, path: resolvedURL.path, url: resolvedURL,
+                    modifiedAt: parseHTTPDate(responseItem.lastModified)
+                ))
+            } else if filter.matches(fileURL: resolvedURL) {
+                files.append(FileBrowsingDomain.MediaFile(
+                    name: name,
+                    sizeInBytes: Int64(responseItem.contentLength ?? "") ?? 0,
+                    modifiedAt: parseHTTPDate(responseItem.lastModified) ?? .distantPast,
+                    fileExtension: resolvedURL.pathExtension,
+                    url: resolvedURL,
+                    remoteEntityTag: responseItem.entityTag
+                ))
+            }
+        }
+        return (files: files, folders: folders)
     }
 
     public func listContents(at path: String) async throws -> [FileBrowsingDomain.MediaFile] { try await listFiles(at: path, matching: filter) }
@@ -198,6 +242,12 @@ nonisolated final class WebDAVDataSourceAdapter: DataSourceConnecting, FileProvi
             do {
                 let result = try await Self.executePROPFIND(url: candidate, authHeader: authHeader, session: session)
                 logPROPFINDResult(url: candidate, result: result)
+                if candidate == directoryURL(for: candidate) {
+                    let cached = isSelfOnlyResponse(result.responses, requestURL: candidate) ? [] : result.responses
+                    stateLock.withLock { initialRootListing = (candidate, cached) }
+                } else {
+                    stateLock.withLock { initialRootListing = nil }
+                }
                 return candidate
             } catch {
                 lastError = error
@@ -261,7 +311,7 @@ nonisolated final class WebDAVDataSourceAdapter: DataSourceConnecting, FileProvi
 
     private func parseHTTPDate(_ value: String?) -> Date? {
         guard let value, !value.isEmpty else { return nil }
-        return Self.httpDateFormatter.date(from: value)
+        return Self.httpDateFormatterLock.withLock { Self.httpDateFormatter.date(from: value) }
     }
 
     private func isDirectory(_ item: PROPFINDParserDelegate.ResponseItem) -> Bool {
@@ -300,6 +350,7 @@ nonisolated final class WebDAVDataSourceAdapter: DataSourceConnecting, FileProvi
     </d:propfind>
     """
 
+    private static let httpDateFormatterLock = NSLock()
     private static let httpDateFormatter: DateFormatter = {
         let f = DateFormatter()
         f.locale = Locale(identifier: "en_US_POSIX")

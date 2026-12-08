@@ -778,21 +778,30 @@ extension View {
 nonisolated final class DebugTraceMirror: @unchecked Sendable {
     static let shared = DebugTraceMirror()
 
-    private let lock = NSLock()
-    private let handle: FileHandle?
+    private let queue = DispatchQueue(label: "app.enchron.debug-trace-mirror", qos: .utility)
+    private var handle: FileHandle?
+    private var didAttemptOpen = false
     private let formatter: ISO8601DateFormatter
 
     private init() {
         formatter = ISO8601DateFormatter()
         formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        let url = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("trace-probe.log")
-        FileManager.default.createFile(atPath: url.path, contents: nil)
-        handle = try? FileHandle(forWritingTo: url)
     }
 
     func append(_ line: String) {
-        let stamped = "\(formatter.string(from: Date())) \(line)\n"
-        lock.withLock { handle?.write(Data(stamped.utf8)) }
+        let timestamp = Date()
+        queue.async { [self] in
+            if didAttemptOpen == false {
+                didAttemptOpen = true
+                let url = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+                    .appendingPathComponent("trace-probe.log")
+                FileManager.default.createFile(atPath: url.path, contents: nil)
+                handle = try? FileHandle(forWritingTo: url)
+            }
+            guard let handle else { return }
+            let stamped = "\(formatter.string(from: timestamp)) \(line)\n"
+            try? handle.write(contentsOf: Data(stamped.utf8))
+        }
     }
 }
 #endif

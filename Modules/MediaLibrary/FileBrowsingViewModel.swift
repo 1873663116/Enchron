@@ -213,11 +213,10 @@ public final class FileBrowsingViewModel {
             try await adapter.connect(with: ds.connectionInfo)
             guard isCurrentSource(generation, dataSourceID: ds.id) else { adapter.disconnect(); return .connected }
             activeRemoteAdapter = adapter
-            let remoteFiles = try await adapter.listContents(at: rootPath)
-            let remoteFolders = try await adapter.listFolders(at: rootPath)
+            let listing = try await adapter.listDirectory(at: rootPath)
             guard isCurrentSource(generation, dataSourceID: ds.id) else { adapter.disconnect(); return .connected }
-            files = remoteFiles
-            folders = remoteFolders
+            files = listing.files
+            folders = listing.folders
             currentRootDisplayName = ds.name
             lastErrorMessage = nil
             isLoading = false
@@ -268,11 +267,10 @@ public final class FileBrowsingViewModel {
         if let remoteAdapter = activeRemoteAdapter {
             let dataSourceID = activeDataSource?.id
             do {
-                let newFiles = try await remoteAdapter.listContents(at: currentRemotePath)
-                let newFolders = try await remoteAdapter.listFolders(at: currentRemotePath)
+                let listing = try await remoteAdapter.listDirectory(at: currentRemotePath)
                 guard sourceGeneration == generation, activeDataSource?.id == dataSourceID else { return }
-                Self.mergeByID(&files, with: newFiles)
-                Self.mergeByID(&folders, with: newFolders)
+                Self.mergeByID(&files, with: listing.files)
+                Self.mergeByID(&folders, with: listing.folders)
                 lastErrorMessage = nil
             } catch {
                 guard sourceGeneration == generation, activeDataSource?.id == dataSourceID else { return }
@@ -295,11 +293,10 @@ public final class FileBrowsingViewModel {
         }
         let localPath = remotePathStack.isEmpty ? "." : currentRemotePath
         do {
-            let newFiles = try await localDataSource.listContents(at: localPath)
-            let newFolders = try await localDataSource.listFolders(at: localPath)
+            let listing = try await localDataSource.listDirectory(at: localPath)
             guard sourceGeneration == generation, activeDataSource == nil else { return }
-            Self.mergeByID(&files, with: newFiles)
-            Self.mergeByID(&folders, with: newFolders)
+            Self.mergeByID(&files, with: listing.files)
+            Self.mergeByID(&folders, with: listing.folders)
             lastErrorMessage = nil
         } catch {
             guard sourceGeneration == generation, activeDataSource == nil else { return }

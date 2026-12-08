@@ -283,7 +283,7 @@ public struct MediaServerScreen: View {
         }
         #if DEBUG
         .overlay(alignment: .bottomTrailing) {
-            if let server = session.server {
+            if Self.exposesAccessibilityEvidence, let server = session.server {
                 MediaServerAccessibilityEvidenceSurface(evidence: MediaServerAccessibilityEvidence(
                     server: server, navigation: navigation, libraries: home.libraries, shelves: home.shelves,
                     homeIsLoading: home.isLoading, homeErrorMessage: home.errorMessage, journal: session.evidenceJournal
@@ -307,6 +307,11 @@ public struct MediaServerScreen: View {
     }
 
     #if DEBUG
+    private static var exposesAccessibilityEvidence: Bool {
+        let environment = ProcessInfo.processInfo.environment
+        return environment["ENCHRON_AUTOMATION_PROBE"] == "1" || environment["ENCHRON_TEST_CHANNEL"] == "1"
+    }
+
     private func openLaunchRoute() async {
         guard let route = MediaServerLaunchRoute.current, route.kind == session.client.kind else { return }
         if session.server == nil, let address = URL(string: route.address) {

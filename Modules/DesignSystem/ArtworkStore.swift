@@ -70,15 +70,31 @@ public struct ArtworkStoreDebugSnapshot: Codable, Sendable, Equatable {
 public final class ArtworkStore: @unchecked Sendable {
     public enum StoreError: Error { case encodingFailed }
     public static let shared = ArtworkStore()
+    public static let memoryCostLimit = 64 * 1024 * 1024
+
+    struct RawPayload: Sendable {
+        let key: ArtworkKey
+        let data: Data
+        let typeIdentifier: String?
+        let orientation: Int
+    }
+
+    @TaskLocal static var pendingRawPayload: RawPayload?
 
     private final class ImageBox: NSObject {
         let image: CGImage
         init(_ image: CGImage) { self.image = image }
     }
 
-    private let memory = NSCache<NSString, ImageBox>()
+    private let memory: NSCache<NSString, ImageBox> = {
+        let cache = NSCache<NSString, ImageBox>()
+        cache.totalCostLimit = ArtworkStore.memoryCostLimit
+        return cache
+    }()
     private let rootURL: URL
-    private let queue = DispatchQueue(label: "app.enchron.artwork-store", qos: .utility)
+    private let queue = DispatchQueue(label: "app.enchron.artwork-store", qos: .utility, attributes: .concurrent)
+
+    var memoryTotalCostLimit: Int { memory.totalCostLimit }
 
     public init(fileManager: FileManager = .default) {
         let caches = fileManager.urls(for: .cachesDirectory, in: .userDomainMask).first
@@ -94,34 +110,179 @@ public final class ArtworkStore: @unchecked Sendable {
     }
     #endif
 
-    public func image(for key: ArtworkKey) -> CGImage? {
-        if let image = memory.object(forKey: key.storageKey as NSString)?.image { return image }
+    public func image(for key: ArtworkKey, maxPixelSize: Int? = nil) -> CGImage? {
+        if let cached = cachedMemoryImage(for: key, maxPixelSize: maxPixelSize) { return cached }
         let image = queue.sync { () -> CGImage? in
-            guard let data = try? Data(contentsOf: diskURL(for: key)),
-                  let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
-            return CGImageSourceCreateImageAtIndex(source, 0, nil)
+            guard let data = try? Data(contentsOf: diskURL(for: key)) else { return nil }
+            return Self.decode(data, maxPixelSize: maxPixelSize)
         }
-        if let image { memory.setObject(ImageBox(image), forKey: key.storageKey as NSString) }
+        if let image {
+            storeInMemory(image, for: key, maxPixelSize: maxPixelSize)
+        }
+        return image
+    }
+
+    public func loadImage(for key: ArtworkKey, maxPixelSize: Int? = nil) async -> CGImage? {
+        if let cached = cachedMemoryImage(for: key, maxPixelSize: maxPixelSize) { return cached }
+        let url = diskURL(for: key)
+        let image = await withCheckedContinuation { continuation in
+            queue.async {
+                let decoded: CGImage? = (try? Data(contentsOf: url)).flatMap { Self.decode($0, maxPixelSize: maxPixelSize) }
+                continuation.resume(returning: decoded)
+            }
+        }
+        if let image {
+            storeInMemory(image, for: key, maxPixelSize: maxPixelSize)
+        }
         return image
     }
 
     public func fileURL(for key: ArtworkKey) -> URL? {
         let url = diskURL(for: key)
         return queue.sync {
-            guard let modified = (try? FileManager.default.attributesOfItem(atPath: url.path))?[.modificationDate] as? Date else { return nil }
-            var components = URLComponents(url: url, resolvingAgainstBaseURL: false)
-            components?.fragment = String(Int(modified.timeIntervalSince1970 * 1000))
-            return components?.url ?? url
+            Self.stampedFileURL(url)
+        }
+    }
+
+    public func loadFileURL(for key: ArtworkKey) async -> URL? {
+        let url = diskURL(for: key)
+        return await withCheckedContinuation { continuation in
+            queue.async {
+                continuation.resume(returning: Self.stampedFileURL(url))
+            }
         }
     }
 
     public func store(_ image: CGImage, for key: ArtworkKey) throws {
-        let data = try Self.encodedData(image)
-        try queue.sync {
+        let data: Data
+        if let pending = Self.pendingRawPayload,
+           pending.key == key,
+           Self.rawDataMatchesContract(typeIdentifier: pending.typeIdentifier, orientation: pending.orientation, image: image) {
+            data = pending.data
+        } else {
+            data = try Self.encodedData(image)
+        }
+        try writeEncodedData(data, image: image, for: key)
+    }
+
+    public func store(_ image: CGImage, rawData: Data, for key: ArtworkKey) throws {
+        let data: Data
+        if let source = CGImageSourceCreateWithData(rawData as CFData, nil) {
+            let meta = Self.imageMetadata(from: source)
+            if Self.rawDataMatchesContract(typeIdentifier: meta.typeIdentifier, orientation: meta.orientation, image: image) {
+                data = rawData
+            } else {
+                data = try Self.encodedData(image)
+            }
+        } else {
+            data = try Self.encodedData(image)
+        }
+        try writeEncodedData(data, image: image, for: key)
+    }
+
+    public func persist(_ image: CGImage, rawData: Data? = nil, for key: ArtworkKey) async throws {
+        let data: Data
+        if let rawData,
+           let source = CGImageSourceCreateWithData(rawData as CFData, nil) {
+            let meta = Self.imageMetadata(from: source)
+            data = Self.rawDataMatchesContract(typeIdentifier: meta.typeIdentifier, orientation: meta.orientation, image: image)
+                ? rawData
+                : try Self.encodedData(image)
+        } else {
+            data = try Self.encodedData(image)
+        }
+        let targetURL = diskURL(for: key)
+        let root = rootURL
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            queue.async(flags: .barrier) {
+                do {
+                    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+                    try data.write(to: targetURL, options: .atomic)
+                    continuation.resume()
+                } catch {
+                    continuation.resume(throwing: error)
+                }
+            }
+        }
+        storeInMemory(image, for: key, maxPixelSize: nil)
+    }
+
+    private func writeEncodedData(_ data: Data, image: CGImage, for key: ArtworkKey) throws {
+        try queue.sync(flags: .barrier) {
             try FileManager.default.createDirectory(at: rootURL, withIntermediateDirectories: true)
             try data.write(to: diskURL(for: key), options: .atomic)
         }
-        memory.setObject(ImageBox(image), forKey: key.storageKey as NSString)
+        storeInMemory(image, for: key, maxPixelSize: nil)
+    }
+
+    private func cachedMemoryImage(for key: ArtworkKey, maxPixelSize: Int?) -> CGImage? {
+        if let maxPixelSize {
+            if let scaled = memory.object(forKey: Self.memoryKey(for: key, maxPixelSize: maxPixelSize))?.image {
+                return scaled
+            }
+            if let full = memory.object(forKey: key.storageKey as NSString)?.image,
+               max(full.width, full.height) <= maxPixelSize {
+                return full
+            }
+            return nil
+        }
+        return memory.object(forKey: key.storageKey as NSString)?.image
+    }
+
+    private func storeInMemory(_ image: CGImage, for key: ArtworkKey, maxPixelSize: Int?) {
+        memory.setObject(
+            ImageBox(image),
+            forKey: Self.memoryKey(for: key, maxPixelSize: maxPixelSize),
+            cost: Self.pixelCost(of: image)
+        )
+    }
+
+    private static func memoryKey(for key: ArtworkKey, maxPixelSize: Int?) -> NSString {
+        if let maxPixelSize {
+            return "\(key.storageKey)|\(maxPixelSize)" as NSString
+        }
+        return key.storageKey as NSString
+    }
+
+    static func pixelCost(of image: CGImage) -> Int {
+        max(1, image.width * image.height * 4)
+    }
+
+    static func decode(_ data: Data, maxPixelSize: Int?) -> CGImage? {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
+        if let maxPixelSize {
+            let options: [CFString: Any] = [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceShouldCacheImmediately: true,
+                kCGImageSourceThumbnailMaxPixelSize: maxPixelSize
+            ]
+            return CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
+        }
+        let options: [CFString: Any] = [
+            kCGImageSourceShouldCacheImmediately: true,
+            kCGImageSourceShouldCache: true
+        ]
+        return CGImageSourceCreateImageAtIndex(source, 0, options as CFDictionary)
+    }
+
+    static func imageMetadata(from source: CGImageSource) -> (typeIdentifier: String?, orientation: Int) {
+        let typeIdentifier = CGImageSourceGetType(source) as String?
+        let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]
+        let orientation = properties?[kCGImagePropertyOrientation] as? Int ?? 1
+        return (typeIdentifier, orientation)
+    }
+
+    static func rawDataMatchesContract(typeIdentifier: String?, orientation: Int, image: CGImage) -> Bool {
+        guard orientation == 1 else { return false }
+        return carriesAlpha(image) ? typeIdentifier == "public.png" : typeIdentifier == "public.jpeg"
+    }
+
+    private static func stampedFileURL(_ url: URL) -> URL? {
+        guard let modified = (try? FileManager.default.attributesOfItem(atPath: url.path))?[.modificationDate] as? Date else { return nil }
+        var components = URLComponents(url: url, resolvingAgainstBaseURL: false)
+        components?.fragment = String(Int(modified.timeIntervalSince1970 * 1000))
+        return components?.url ?? url
     }
 
     public static func carriesAlpha(_ image: CGImage) -> Bool {
@@ -203,7 +364,7 @@ public final class ArtworkStore: @unchecked Sendable {
     public func clear() async {
         memory.removeAllObjects()
         await withCheckedContinuation { continuation in
-            queue.async { [rootURL] in
+            queue.async(flags: .barrier) { [rootURL] in
                 try? FileManager.default.removeItem(at: rootURL)
                 try? FileManager.default.createDirectory(at: rootURL, withIntermediateDirectories: true)
                 continuation.resume()

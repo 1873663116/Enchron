@@ -31,4 +31,73 @@ nonisolated final class StreamGamepadMappingTests: XCTestCase {
         XCTAssertEqual(StreamGamepadMapping.combinedButtons(held, hasPhysicalOptions: true, hasPhysicalHome: true), held)
         XCTAssertEqual(StreamGamepadMapping.combinedButtons([.menu], hasPhysicalOptions: false, hasPhysicalHome: false), [.menu])
     }
+
+    func testButtonMaskParitySwapCombosAndZeroAllocSmoke() {
+        for button in StreamGamepadButton.allCases {
+            let mask = StreamGamepadButtonMask(button)
+            XCTAssertEqual(
+                StreamGamepadMapping.buttonFlags(mask: mask, swapABXYButtons: false),
+                StreamGamepadMapping.buttonFlags([button], swapABXYButtons: false)
+            )
+            XCTAssertEqual(
+                StreamGamepadMapping.buttonFlags(mask: mask, swapABXYButtons: true),
+                StreamGamepadMapping.buttonFlags([button], swapABXYButtons: true)
+            )
+            XCTAssertEqual(mask.buttons, [button])
+        }
+
+        let faceButtons: [StreamGamepadButton] = [.a, .b, .x, .y]
+        for subset in 0..<16 {
+            var set: Set<StreamGamepadButton> = []
+            var mask: StreamGamepadButtonMask = []
+            for bit in 0..<4 where (subset & (1 << bit)) != 0 {
+                let button = faceButtons[bit]
+                set.insert(button)
+                mask.insert(StreamGamepadButtonMask(button))
+            }
+            XCTAssertEqual(
+                StreamGamepadMapping.buttonFlags(mask: mask, swapABXYButtons: true),
+                StreamGamepadMapping.buttonFlags(set, swapABXYButtons: true)
+            )
+            XCTAssertEqual(
+                StreamGamepadMapping.buttonFlags(mask: mask, swapABXYButtons: false),
+                StreamGamepadMapping.buttonFlags(set, swapABXYButtons: false)
+            )
+        }
+
+        let comboCases: [Set<StreamGamepadButton>] = [
+            [.menu, .leftShoulder],
+            [.menu, .rightShoulder],
+            [.menu, .options],
+            [.menu, .options, .leftShoulder, .rightShoulder],
+            [.menu],
+            [.a, .dpadUp, .paddle1, .share, .touchpad]
+        ]
+        for combo in comboCases {
+            let mask = StreamGamepadButtonMask(combo)
+            for hasOptions in [false, true] {
+                for hasHome in [false, true] {
+                    let expected = StreamGamepadMapping.combinedButtons(combo, hasPhysicalOptions: hasOptions, hasPhysicalHome: hasHome)
+                    let actual = StreamGamepadMapping.combinedButtonMask(mask, hasPhysicalOptions: hasOptions, hasPhysicalHome: hasHome)
+                    XCTAssertEqual(actual.buttons, expected)
+                }
+            }
+        }
+
+        let viaSet = StreamGamepadState(buttons: [.a, .rightShoulder, .touchpad], leftTrigger: 128, rightTrigger: 255)
+        let viaMask = StreamGamepadState(buttonMask: [.a, .rightShoulder, .touchpad], leftTrigger: 128, rightTrigger: 255)
+        XCTAssertEqual(viaSet, viaMask)
+        XCTAssertEqual(viaMask.buttons, [.a, .rightShoulder, .touchpad])
+
+        var accumulator: Int32 = 0
+        for iteration in 0..<100_000 {
+            var mask: StreamGamepadButtonMask = [.a, .dpadUp]
+            if (iteration & 1) == 0 { mask.insert(.menu) }
+            if (iteration & 2) == 0 { mask.insert(.leftShoulder) }
+            let combined = StreamGamepadMapping.combinedButtonMask(mask, hasPhysicalOptions: false, hasPhysicalHome: false)
+            let state = StreamGamepadState(buttonMask: combined, leftTrigger: UInt8(iteration & 0xFF), rightTrigger: 0)
+            accumulator ^= StreamGamepadMapping.buttonFlags(mask: state.buttonMask, swapABXYButtons: (iteration & 4) != 0)
+        }
+        XCTAssertNotEqual(accumulator, Int32.min)
+    }
 }

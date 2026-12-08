@@ -4,7 +4,7 @@ import Foundation
 import AVFoundation
 import RealityKit
 import OceanEnvironment
-import QuietRoomEnvironment
+@testable import QuietRoomEnvironment
 import TidalEnvironment
 #if os(visionOS)
 import AVKit
@@ -184,6 +184,58 @@ struct EnvironmentSceneMappingTests {
         verify(quietRoom, root: try await quietRoom.load())
         let tidal = TidalEnvironmentScene()
         verify(tidal, root: try await tidal.load())
+    }
+
+    @Test("Quiet Room dirty check skips unchanged updates and writes on change or reuse")
+    func quietRoomDirtyCheckSkipsUnchangedUpdates() async throws {
+        let scene = QuietRoomEnvironmentScene()
+        let root = try await scene.load()
+        let pose = try #require(scene.restPose)
+        let screen = EnvironmentScreenState(
+            center: pose.center,
+            right: pose.right,
+            up: pose.up,
+            halfWidth: pose.halfWidth,
+            halfHeight: pose.halfHeight,
+            lightSpillGamma: 1.0
+        )
+
+        scene.update(screen, in: root)
+        #expect(scene.materialWriteCount > 0 && scene.dockingAlignmentCount == 1)
+
+        scene.resetWriteCounters()
+        let started = ContinuousClock.now
+        for _ in 0..<900 {
+            scene.update(screen, in: root)
+        }
+        let elapsed = started.duration(to: .now)
+        let msPerTick = (Double(elapsed.components.seconds) + Double(elapsed.components.attoseconds) / 1e18) * 1000.0 / 900.0
+        #expect(scene.materialWriteCount == 0 && scene.dockingAlignmentCount == 0)
+        #expect(msPerTick < 1.0)
+
+        var gammaScreen = screen
+        gammaScreen.lightSpillGamma = 2.2
+        scene.update(gammaScreen, in: root)
+        #expect(scene.materialWriteCount > 0 && scene.dockingAlignmentCount == 0)
+
+        scene.resetWriteCounters()
+        var movedScreen = gammaScreen
+        movedScreen.center.x += 0.25
+        scene.update(movedScreen, in: root)
+        #expect(scene.materialWriteCount > 0 && scene.dockingAlignmentCount == 1)
+
+        scene.resetWriteCounters()
+        scene.update(nil, in: root)
+        #expect(scene.materialWriteCount > 0)
+
+        scene.resetWriteCounters()
+        for _ in 0..<100 {
+            scene.update(nil, in: root)
+        }
+        #expect(scene.materialWriteCount == 0)
+
+        scene.prepareForReuse(in: root)
+        #expect(scene.materialWriteCount > 0)
     }
 
     @Test("Tidal locks translation while Quiet Room and Ocean use their displayed defaults and reset cleanly")

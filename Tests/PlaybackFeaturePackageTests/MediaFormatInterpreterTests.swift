@@ -1,3 +1,5 @@
+import Observation
+import PlaybackCore
 import Testing
 
 @testable import Playback
@@ -36,5 +38,78 @@ struct MediaFormatInterpreterTests {
         #expect(MediaFormatInterpreter.projection(from: "Unspecified") == nil && MediaFormatInterpreter.stereoLayout(from: "Unspecified") == nil)
         #expect(MediaFormatInterpreter.effectiveHorizontalFieldOfViewDegrees(for: .equirectangular360, explicitDegrees: nil) == 360)
         #expect(MediaFormatInterpreter.effectiveHorizontalFieldOfViewDegrees(for: .customAngle, explicitDegrees: 237) == 240)
+    }
+
+    @Test("steady diagnostics ticks produce zero displayMediaProfile and lightSpillGamma invalidations")
+    func steadyDiagnosticsDoNotInvalidateSlowProfileOrGamma() {
+        let runtime = PlaybackRuntime()
+        var initial = PlaybackDiagnostics()
+        initial.dimensions = "3840x2160"
+        initial.codecName = "hevc"
+        initial.transferFunction = "ITU_R_709_2"
+        initial.videoBitDepth = 10
+        initial.nominalFrameRate = 24
+        initial.durationSeconds = 120
+        initial.currentSeconds = 1
+        runtime.receive(initial)
+
+        #expect(runtime.displayMediaProfile?.resolution == .init(width: 3_840, height: 2_160))
+        #expect(runtime.resolvedLightSpillGamma == 2.2)
+
+        @MainActor
+        final class Invalidations {
+            var count = 0
+            private let read: @MainActor () -> Void
+
+            init(read: @escaping @MainActor () -> Void) {
+                self.read = read
+            }
+
+            func arm() {
+                withObservationTracking {
+                    read()
+                } onChange: { [weak self] in
+                    MainActor.assumeIsolated {
+                        guard let self else { return }
+                        self.count += 1
+                        self.arm()
+                    }
+                }
+            }
+        }
+
+        let profileTracker = Invalidations { _ = runtime.displayMediaProfile }
+        let gammaTracker = Invalidations { _ = runtime.resolvedLightSpillGamma }
+        let waitingTracker = Invalidations { _ = runtime.isWaitingForData }
+        let unmetTracker = Invalidations { _ = runtime.unmetCapabilities }
+
+        profileTracker.arm()
+        gammaTracker.arm()
+        waitingTracker.arm()
+        unmetTracker.arm()
+
+        for step in 2...101 {
+            var tick = initial
+            tick.currentSeconds = Double(step) * 0.25
+            runtime.receive(tick)
+        }
+
+        #expect(profileTracker.count == 0)
+        #expect(gammaTracker.count == 0)
+        #expect(waitingTracker.count == 0)
+        #expect(unmetTracker.count == 0)
+        #expect(runtime.playbackPosition.seconds == 25.25)
+
+        var changed = initial
+        changed.dimensions = "1920x1080"
+        changed.videoBitDepth = 8
+        changed.readinessState = "stalled"
+        runtime.receive(changed)
+
+        #expect(profileTracker.count == 1)
+        #expect(gammaTracker.count == 1)
+        #expect(waitingTracker.count == 1)
+        #expect(runtime.resolvedLightSpillGamma == 1)
+        #expect(runtime.isWaitingForData == true)
     }
 }

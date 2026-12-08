@@ -236,6 +236,37 @@ struct WebDAVDataSourceAdapterTests {
         #expect(try #require(folders.first { $0.name == "Season 2" }).modifiedAt == nil)
     }
 
+    @Test("WebDAV single-pass directory listing reuses connect PROPFIND and issues one request per folder")
+    func singlePassDirectoryListing() async throws {
+        let recorder = DomainRequestRecorder()
+        WebDAVStubProtocol.setHandler { request in
+            recorder.record(request)
+            return try domainHTTPResponse(request, status: 207, headers: ["Content-Type": "application/xml"], data: Data(Self.directoryListing.utf8))
+        }
+        defer { WebDAVStubProtocol.setHandler(nil) }
+        let adapter = WebDAVDataSourceAdapter(credentialStore: StubCredentialStore(defaultCredential: .init(username: "viewer", password: "secret")), session: WebDAVStubProtocol.session())
+        let ownerID = UUID()
+        adapter.ownerDataSourceID = ownerID
+        try await adapter.connect(with: try .remote(sourceType: .webDAV, address: "https://media.example.test/dav/library", username: "viewer"))
+        #expect(recorder.requests.count == 1)
+
+        let initial = try await adapter.listDirectory(at: "/")
+        #expect(recorder.requests.count == 1)
+        #expect(initial.files.map(\.name) == ["Movie One.mkv"])
+        #expect(initial.folders.map(\.name) == ["Season 1"])
+        #expect(initial.folders.first?.dataSourceID == ownerID)
+
+        let refreshed = try await adapter.listDirectory(at: "/")
+        #expect(recorder.requests.count == 2)
+        let separateFiles = try await adapter.listContents(at: "/")
+        let separateFolders = try await adapter.listFolders(at: "/")
+        #expect(recorder.requests.count == 4)
+        #expect(refreshed.files.map(\.name) == separateFiles.map(\.name))
+        #expect(refreshed.files.map(\.sizeInBytes) == separateFiles.map(\.sizeInBytes))
+        #expect(refreshed.files.map(\.remoteEntityTag) == separateFiles.map(\.remoteEntityTag))
+        #expect(refreshed.folders == separateFolders)
+    }
+
     private static func davMultistatus(_ items: [(href: String, isCollection: Bool, length: Int?, modified: String?, etag: String?)]) -> String {
         let body = items.map { item in
             let len = item.length.map { "<d:getcontentlength>\($0)</d:getcontentlength>" } ?? ""

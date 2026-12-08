@@ -609,6 +609,7 @@ public struct ImmersiveSpaceView: View {
     @State private var hasRecordedReflectionFailure = false
     @State private var hasRecordedReflectionTextureDelivery = false
     @State private var hasAppliedReflectionTexture = false
+    @State private var lastReflectionDispatchInstant: ContinuousClock.Instant?
     private let logger = Logger(subsystem: "app.enchron", category: "SpatialSurface")
 
     private var videoEntity: Entity {
@@ -897,6 +898,21 @@ public struct ImmersiveSpaceView: View {
                 self.handleReflectionTextureEvent(event)
             }
         }
+        guard hasAppliedReflectionTexture == false
+                || playbackRuntime.productLifecycle == .playing
+                || playbackRuntime.isStreamingPlayback else {
+            return
+        }
+        let now = ContinuousClock.now
+        if hasAppliedReflectionTexture, let last = lastReflectionDispatchInstant {
+            let sourceFPS = playbackRuntime.displayMediaProfile?.frameRate ?? 0
+            let targetFPS: Double = playbackRuntime.isStreamingPlayback
+                ? 60
+                : (sourceFPS > 0 ? min(sourceFPS, 60) : 30)
+            let minInterval = Duration.seconds(0.9 / targetFPS)
+            guard now - last >= minInterval else { return }
+        }
+        lastReflectionDispatchInstant = now
         reflectionTexture.refresh(from: renderer)
     }
 
@@ -905,8 +921,9 @@ public struct ImmersiveSpaceView: View {
         _ event: VideoReflectionTextureSource.Event
     ) {
         recordReflectionTextureProbes()
-        guard case .frameEncoded = event,
-              hasAppliedReflectionTexture == false,
+        guard case .frameEncoded = event else { return }
+        playbackRuntime.setObservedDisplayedPixelFormat(reflectionTexture.lastFormat)
+        guard hasAppliedReflectionTexture == false,
               let scene = world.scene,
               let root = world.entity,
               let pose = world.lastDockedPose else { return }
@@ -928,13 +945,7 @@ public struct ImmersiveSpaceView: View {
     }
 
     private var environmentLightSpillGamma: Float {
-        EnvironmentLightSpillGammaPolicy.resolve(
-            hdrType: playbackRuntime.displayMediaProfile?.hdrType,
-            videoBitDepth: playbackRuntime.diagnostics.videoBitDepth,
-            displayedPixelFormat: playbackRuntime.renderer?.displayedPixelBuffer().map {
-                CVPixelBufferGetPixelFormatType($0)
-            }
-        )
+        playbackRuntime.resolvedLightSpillGamma
     }
 
     private func updateEnvironmentScreen(
@@ -947,6 +958,7 @@ public struct ImmersiveSpaceView: View {
         case .dockingRegion:
             texture = nil
         case .displayedPixelBuffer:
+            reflectionTexture.prewarm()
             texture = reflectionTexture.textureResource
         }
         scene.update(

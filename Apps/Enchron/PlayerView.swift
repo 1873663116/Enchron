@@ -235,7 +235,8 @@ public struct PlayerView: View {
                 attachmentAnchor: .scene(.bottom)
             ) {
                 WindowPlayerDeckView(
-                    presentationOverride: hostedPlaybackPresentation
+                    presentationOverride: hostedPlaybackPresentation,
+                    tracksLiveTimeline: showsPlaybackChrome || playbackDeckOpacity > 0
                 )
                 .anchoredMenuDismissRegion(presentation: windowMenu)
                 .playbackIssueAlert(
@@ -364,7 +365,7 @@ public struct PlayerView: View {
     private var windowPlaybackCanvas: some View {
         ZStack {
             if playbackRuntime.mediaKind == .audioOnly {
-                AudioSpectrumSurface(frame: playbackRuntime.audioSpectrumFrame)
+                AudioSpectrumSurface(spectrumState: playbackRuntime.spectrumState)
                     .contentShape(.interaction, Rectangle())
                     .onTapGesture {
                         withAnimation(DesignTokens.AnimationToken.controlsTransition) {
@@ -665,13 +666,26 @@ private struct WindowControlPlaneStateModifier: ViewModifier {
 
     func body(content: Content) -> some View {
 #if DEBUG
-        content.accessibilityValue(stateValue)
+        if Self.isEnabled {
+            content.accessibilityValue(stateValue)
+        } else {
+            content
+        }
 #else
         content
 #endif
     }
 
 #if DEBUG
+    private static let isEnabled: Bool = {
+        let environment = ProcessInfo.processInfo.environment
+        return environment["ENCHRON_AUTOMATION_PROBE"] == "1"
+            || environment["ENCHRON_SPATIAL_ACCEPTANCE"] == "1"
+            || environment["ENCHRON_TEST_CHANNEL"] == "1"
+            || environment["ENCHRON_UI_TESTING"] == "1"
+            || environment["ENCHRON_VERIFY_SUFFICIENT_RATE_REAPPLY"] == "1"
+    }()
+
     private var stateValue: String {
         _ = reapplyVerificationSnapshotTick
         let position = playbackRuntime.playbackPosition

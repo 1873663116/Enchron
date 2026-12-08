@@ -5,6 +5,10 @@ enum OceanSimulationGrid {
     static let logResolution = 9
 }
 
+struct OceanMaterialRevisionComponent: Component, Equatable, Sendable {
+    var generation: UInt64 = 0
+}
+
 public struct OceanProbeComponent: Component, Codable {
     public var isEnabled: Bool
     public var seed: Int

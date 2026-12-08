@@ -39,16 +39,48 @@ public final class QuietRoomEnvironmentScene: EnvironmentScene {
         let authoredLightGain, authoredLodNear, authoredLodFar: Float
     }
 
+    private struct MaterialWriteSignature: Equatable {
+        var hasScreen: Bool
+        var center: SIMD3<Float>
+        var halfWidth: Float
+        var halfHeight: Float
+        var normal: SIMD3<Float>
+        var lightSpillGamma: Float
+        var videoTextureID: ObjectIdentifier?
+        var videoTextureWidth: Int?
+        var rootID: ObjectIdentifier
+    }
+
+    private struct DockingAlignmentSignature: Equatable {
+        var center: SIMD3<Float>
+        var right: SIMD3<Float>
+        var up: SIMD3<Float>
+        var normal: SIMD3<Float>
+        var halfWidth: Float
+        var rootPosition: SIMD3<Float>
+        var rootOrientationVector: SIMD4<Float>
+        var rootID: ObjectIdentifier
+    }
+
     private struct TileGroupKey: Hashable { let kind, variant: String }
     private struct TileMember { let entity: Entity; let model: ModelComponent; let matrix: simd_float4x4 }
 
     private var glowSurfaces: [GlowSurface] = []
+    private var lastMaterialWrite: MaterialWriteSignature?
+    private var lastDockingAlignment: DockingAlignmentSignature?
+    internal private(set) var materialWriteCount = 0
+    internal private(set) var dockingAlignmentCount = 0
     public private(set) var restPose: EnvironmentScreenRestPose?
     public private(set) var instancedTileCount = 0
     public private(set) var instancedTileGroupCount = 0
     public var descriptor: EnvironmentSceneDescriptor { Self.descriptor }
 
     public init() {}
+
+    internal func resetWriteCounters() {
+        materialWriteCount = 0
+        dockingAlignmentCount = 0
+    }
 
     public func load() async throws -> Entity {
         guard let url = Bundle.module.url(forResource: Self.resourceName, withExtension: "reality") else {
@@ -64,14 +96,54 @@ public final class QuietRoomEnvironmentScene: EnvironmentScene {
         root.disableEnvironmentPreviewScreen()
         (instancedTileCount, instancedTileGroupCount) = Self.instanceTiles(in: root)
         glowSurfaces = Self.collectGlowSurfaces(in: root)
+        lastMaterialWrite = nil
+        lastDockingAlignment = nil
         return root
     }
 
     public func apply(_ appearance: EnvironmentAppearance, to root: Entity) {}
-    public func prepareForReuse(in root: Entity) { update(nil, in: root) }
+
+    public func prepareForReuse(in root: Entity) {
+        lastMaterialWrite = nil
+        lastDockingAlignment = nil
+        update(nil, in: root)
+    }
 
     public func update(_ screen: EnvironmentScreenState?, in root: Entity) {
-        if let screen { root.alignDockingRegion(to: screen) }
+        let rootID = ObjectIdentifier(root)
+        if let screen {
+            let docking = DockingAlignmentSignature(
+                center: screen.center,
+                right: screen.right,
+                up: screen.up,
+                normal: screen.normal,
+                halfWidth: screen.halfWidth,
+                rootPosition: root.position(relativeTo: nil),
+                rootOrientationVector: root.orientation(relativeTo: nil).vector,
+                rootID: rootID
+            )
+            if lastDockingAlignment != docking {
+                root.alignDockingRegion(to: screen)
+                lastDockingAlignment = docking
+                dockingAlignmentCount += 1
+            }
+        } else {
+            lastDockingAlignment = nil
+        }
+
+        let signature = MaterialWriteSignature(
+            hasScreen: screen != nil,
+            center: screen?.center ?? .zero,
+            halfWidth: screen?.halfWidth ?? 0,
+            halfHeight: screen?.halfHeight ?? 0,
+            normal: screen?.normal ?? .zero,
+            lightSpillGamma: screen?.lightSpillGamma ?? 1,
+            videoTextureID: screen?.videoTexture.map(ObjectIdentifier.init),
+            videoTextureWidth: screen?.videoTexture?.width,
+            rootID: rootID
+        )
+        guard lastMaterialWrite != signature else { return }
+
         for surface in glowSurfaces {
             guard var model = surface.entity.components[ModelComponent.self],
                   surface.materialIndex < model.materials.count,
@@ -99,7 +171,9 @@ public final class QuietRoomEnvironmentScene: EnvironmentScene {
             }
             model.materials[surface.materialIndex] = material
             surface.entity.components.set(model)
+            materialWriteCount += 1
         }
+        lastMaterialWrite = signature
     }
 
     private static func tileKey(for name: String) -> TileGroupKey? {

@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 public enum DebugProbeRetention: Equatable {
@@ -39,19 +40,22 @@ public final class DebugProbeJournal {
         var diagnosticFloor: Int { compactionTarget / 4 }
         let now: () -> Date
         let retainsLoadedEvidence: Bool
+        let writesSynchronously: Bool
 
         public init(
             url: URL,
             byteLimit: Int,
             compactionTarget: Int,
             now: @escaping () -> Date,
-            retainsLoadedEvidence: Bool = true
+            retainsLoadedEvidence: Bool = true,
+            writesSynchronously: Bool = true
         ) {
             self.url = url
             self.byteLimit = byteLimit
             self.compactionTarget = compactionTarget
             self.now = now
             self.retainsLoadedEvidence = retainsLoadedEvidence
+            self.writesSynchronously = writesSynchronously
         }
 
         private static var underTestChannel: Bool {
@@ -64,7 +68,8 @@ public final class DebugProbeJournal {
             compactionTarget: underTestChannel ? 3 * 1_024 * 1_024 : 128 * 1_024,
             now: Date.init,
             retainsLoadedEvidence:
-                ProcessInfo.processInfo.environment["ENCHRON_TEST_CHANNEL"] == "1"
+                ProcessInfo.processInfo.environment["ENCHRON_TEST_CHANNEL"] == "1",
+            writesSynchronously: false
         )
     }
 
@@ -77,8 +82,64 @@ public final class DebugProbeJournal {
         public fileprivate(set) var writeFailed: Bool
     }
 
+    private nonisolated final class DiskWriter: @unchecked Sendable {
+        private let url: URL
+        private var directoryReady = false
+        private var handle: FileHandle?
+
+        init(url: URL) {
+            self.url = url
+        }
+
+        deinit {
+            try? handle?.close()
+        }
+
+        func append(_ data: Data) throws {
+            try ensureDirectory()
+            if let handle {
+                do {
+                    try handle.write(contentsOf: data)
+                    return
+                } catch {
+                    try? handle.close()
+                    self.handle = nil
+                }
+            }
+            if FileManager.default.fileExists(atPath: url.path) == false {
+                FileManager.default.createFile(atPath: url.path, contents: nil)
+            }
+            let opened = try FileHandle(forWritingTo: url)
+            try opened.seekToEnd()
+            try opened.write(contentsOf: data)
+            handle = opened
+        }
+
+        func rewrite(lines: [String], totalBytes: Int) throws {
+            try? handle?.close()
+            handle = nil
+            try ensureDirectory()
+            var data = Data()
+            data.reserveCapacity(totalBytes)
+            for line in lines {
+                data.append(contentsOf: line.utf8)
+            }
+            try data.write(to: url, options: .atomic)
+        }
+
+        private func ensureDirectory() throws {
+            guard directoryReady == false else { return }
+            try FileManager.default.createDirectory(
+                at: url.deletingLastPathComponent(),
+                withIntermediateDirectories: true
+            )
+            directoryReady = true
+        }
+    }
+
     private let configuration: Configuration
     private let writeQueue = DispatchQueue(label: "app.enchron.probe-journal")
+    private let diskWriter: DiskWriter
     private var records: [DebugProbeRecord]
     private var currentSession: String?
     private var nextSequence: UInt64
@@ -89,6 +150,7 @@ public final class DebugProbeJournal {
         precondition(configuration.compactionTarget > 0)
         precondition(configuration.compactionTarget <= configuration.byteLimit)
         self.configuration = configuration
+        self.diskWriter = DiskWriter(url: configuration.url)
 
         let loaded = Self.loadRecords(
             from: configuration.url,
@@ -169,7 +231,7 @@ public final class DebugProbeJournal {
             .replacingOccurrences(of: "\r", with: " ")
             .replacingOccurrences(of: "\n", with: " ")
         let sessionToken = session.map(Self.encodeSession) ?? "none"
-        let line = configuration.now().ISO8601Format()
+        let line = Self.formatISO8601UTC(configuration.now())
             + " probeSequence=\(sequence)"
             + " probeRetention=\(retention.rawValue)"
             + " probeSession=\(sessionToken)"
@@ -182,25 +244,41 @@ public final class DebugProbeJournal {
         )
     }
 
+    private static func formatISO8601UTC(_ date: Date) -> String {
+        var seconds = time_t(floor(date.timeIntervalSince1970))
+        var utc = tm()
+        gmtime_r(&seconds, &utc)
+        var buffer = [CChar](repeating: 0, count: 24)
+        let written = strftime(&buffer, buffer.count, "%Y-%m-%dT%H:%M:%SZ", &utc)
+        if written > 0,
+           let formatted = String(bytes: buffer.prefix(written).map { UInt8(bitPattern: $0) }, encoding: .utf8) {
+            return formatted
+        }
+        return date.ISO8601Format()
+    }
+
     private func append(_ record: DebugProbeRecord) {
         let data = Data(record.line.utf8)
         status.fileBytes += data.count
         status.peakFileBytes = max(status.peakFileBytes, status.fileBytes)
-        let url = configuration.url
+        let writer = diskWriter
+        if configuration.writesSynchronously {
+            var failed = false
+            writeQueue.sync {
+                do {
+                    try writer.append(data)
+                } catch {
+                    failed = true
+                }
+            }
+            if failed {
+                status.writeFailed = true
+            }
+            return
+        }
         writeQueue.async { [weak self] in
             do {
-                try FileManager.default.createDirectory(
-                    at: url.deletingLastPathComponent(),
-                    withIntermediateDirectories: true
-                )
-                if FileManager.default.fileExists(atPath: url.path) {
-                    let handle = try FileHandle(forWritingTo: url)
-                    defer { try? handle.close() }
-                    try handle.seekToEnd()
-                    try handle.write(contentsOf: data)
-                } else {
-                    try data.write(to: url, options: .atomic)
-                }
+                try writer.append(data)
             } catch {
                 DispatchQueue.main.async { self?.status.writeFailed = true }
             }
@@ -240,21 +318,37 @@ public final class DebugProbeJournal {
     }
 
     private func rewriteFile() {
-        let data = Data(records.flatMap { $0.line.utf8 })
-        guard data.count <= configuration.byteLimit else {
+        var totalBytes = 0
+        var lines: [String] = []
+        lines.reserveCapacity(records.count)
+        for record in records {
+            totalBytes += record.byteCount
+            lines.append(record.line)
+        }
+        guard totalBytes <= configuration.byteLimit else {
             status.evidenceOverflowed = true
             return
         }
-        status.fileBytes = data.count
-        status.peakFileBytes = max(status.peakFileBytes, data.count)
-        let url = configuration.url
+        status.fileBytes = totalBytes
+        status.peakFileBytes = max(status.peakFileBytes, totalBytes)
+        let writer = diskWriter
+        if configuration.writesSynchronously {
+            var failed = false
+            writeQueue.sync {
+                do {
+                    try writer.rewrite(lines: lines, totalBytes: totalBytes)
+                } catch {
+                    failed = true
+                }
+            }
+            if failed {
+                status.writeFailed = true
+            }
+            return
+        }
         writeQueue.async { [weak self] in
             do {
-                try FileManager.default.createDirectory(
-                    at: url.deletingLastPathComponent(),
-                    withIntermediateDirectories: true
-                )
-                try data.write(to: url, options: .atomic)
+                try writer.rewrite(lines: lines, totalBytes: totalBytes)
             } catch {
                 DispatchQueue.main.async { self?.status.writeFailed = true }
             }
