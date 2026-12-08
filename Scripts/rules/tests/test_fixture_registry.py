@@ -1,3 +1,4 @@
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
 from pathlib import Path, PurePosixPath
@@ -100,22 +101,20 @@ STILL_PLAYING_AT_THE_CONTROL_PLANE_READING_SECONDS = 60
 
 
 def sha256(path: Path) -> str:
-    digest = hashlib.sha256()
     with path.open("rb") as source:
-        while chunk := source.read(1024 * 1024):
-            digest.update(chunk)
-    return digest.hexdigest()
+        return hashlib.file_digest(source, "sha256").hexdigest()
 
 
 class FixtureRegistryTests(unittest.TestCase):
-    def setUp(self) -> None:
-        self.registry = json.loads(REGISTRY_PATH.read_text(encoding="utf-8"))
-        self.fixtures = self.registry["fixtures"]
-        self.stageable = [item for item in self.fixtures if "deviceImportPath" in item]
-        self.by_id = {item["id"]: item for item in self.fixtures}
-        self.eligible_generated = [
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.registry = json.loads(REGISTRY_PATH.read_text(encoding="utf-8"))
+        cls.fixtures = cls.registry["fixtures"]
+        cls.stageable = [item for item in cls.fixtures if "deviceImportPath" in item]
+        cls.by_id = {item["id"]: item for item in cls.fixtures}
+        cls.eligible_generated = [
             item
-            for item in self.fixtures
+            for item in cls.fixtures
             if item["acceptanceEligibility"] == "eligible-local-generated"
         ]
 
@@ -149,12 +148,24 @@ class FixtureRegistryTests(unittest.TestCase):
     def test_every_registered_stageable_digest_matches_workspace_bytes(self) -> None:
         if not TEST_MEDIA_ROOT.is_dir():
             self.skipTest("workspace TestMedia is not available")
+        resolved: list[tuple[dict[str, object], Path]] = []
         for fixture in self.stageable:
+            source = (TEST_MEDIA_ROOT / fixture["deviceImportPath"]).resolve()
+            resolved.append((fixture, source))
+        existing_paths = [
+            source
+            for _, source in resolved
+            if source.is_relative_to(TEST_MEDIA_ROOT) and source.is_file()
+        ]
+        digests: dict[Path, str] = {}
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            for source, digest in zip(existing_paths, pool.map(sha256, existing_paths)):
+                digests[source] = digest
+        for fixture, source in resolved:
             with self.subTest(fixture=fixture["id"]):
-                source = (TEST_MEDIA_ROOT / fixture["deviceImportPath"]).resolve()
                 self.assertTrue(source.is_relative_to(TEST_MEDIA_ROOT))
                 self.assertTrue(source.is_file(), source)
-                self.assertEqual(sha256(source), fixture["sha256"])
+                self.assertEqual(digests[source], fixture["sha256"])
 
     def test_regression_set_membership_is_closed_and_exact(self) -> None:
         self.assertNotIn("fixtureSets", self.registry)

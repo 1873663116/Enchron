@@ -512,7 +512,7 @@ def verify(findings: list[Finding], baseline: dict[tuple[str, str, str], int]) -
     return diagnostics
 
 
-def parse_arguments() -> argparse.Namespace:
+def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description="Enforce the DesignTokens and production-component source layers."
     )
@@ -549,11 +549,11 @@ def parse_arguments() -> argparse.Namespace:
             "project file"
         ),
     )
-    return parser.parse_args()
+    return parser.parse_args(argv)
 
 
-def main() -> int:
-    arguments = parse_arguments()
+def main(argv: list[str] | None = None) -> int:
+    arguments = parse_arguments(argv)
     root = arguments.root.resolve()
     baseline_path = arguments.baseline
     if not baseline_path.is_absolute():

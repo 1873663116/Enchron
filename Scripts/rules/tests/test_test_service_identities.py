@@ -118,22 +118,24 @@ class ScopeTests(unittest.TestCase):
 
 
 class RecordedRegistryTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.registry = identities.load_registry()
+        cls.texts = identities.scan_texts()
+
     def test_the_tree_carries_no_registered_value(self) -> None:
-        registry = identities.load_registry()
-        values = identities.environment_values(registry)
+        values = identities.environment_values(self.registry)
         if not values:
             self.skipTest("no identity is present in this environment")
         self.assertEqual(
-            identities.value_leaks(identities.scan_texts(), values, registry), []
+            identities.value_leaks(self.texts, values, self.registry), []
         )
 
     def test_the_tree_carries_no_credential_shape(self) -> None:
-        self.assertEqual(identities.shape_leaks(identities.scan_texts()), [])
+        self.assertEqual(identities.shape_leaks(self.texts), [])
 
     def test_every_identity_shaped_variable_is_classified(self) -> None:
-        registry = identities.load_registry()
-        texts = identities.scan_texts()
-        self.assertEqual(identities.unclassified_variables(texts, registry), [])
+        self.assertEqual(identities.unclassified_variables(self.texts, self.registry), [])
 
 
 if __name__ == "__main__":

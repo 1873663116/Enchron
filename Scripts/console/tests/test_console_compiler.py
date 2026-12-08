@@ -1,8 +1,12 @@
+import contextlib
+import io
 import json
 import subprocess
 import sys
 import tempfile
+import types
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 
@@ -10,17 +14,37 @@ CONSOLE_ROOT = Path(__file__).resolve().parents[1]
 REPOSITORY_ROOT = CONSOLE_ROOT.parents[1]
 sys.path.insert(0, str(CONSOLE_ROOT))
 
+import cli
 import compile as compile_module
 import loader
 import machine
 
 
-def run_console(*arguments: str) -> subprocess.CompletedProcess:
+def run_console_subprocess(*arguments: str) -> subprocess.CompletedProcess:
     return subprocess.run(
         [sys.executable, str(CONSOLE_ROOT / "cli.py"), *arguments],
         capture_output=True,
         text=True,
         cwd=str(REPOSITORY_ROOT),
+    )
+
+
+def run_console(*arguments: str) -> types.SimpleNamespace:
+    stdout = io.StringIO()
+    stderr = io.StringIO()
+    with (
+        patch.object(cli.machine_module, "probe", return_value=machine.synthetic("mac-daemon")),
+        contextlib.redirect_stdout(stdout),
+        contextlib.redirect_stderr(stderr),
+    ):
+        try:
+            returncode = cli.main(list(arguments))
+        except SystemExit as exit_signal:
+            returncode = exit_signal.code if isinstance(exit_signal.code, int) else 1
+    return types.SimpleNamespace(
+        returncode=returncode,
+        stdout=stdout.getvalue(),
+        stderr=stderr.getvalue(),
     )
 
 
@@ -327,7 +351,7 @@ class ConsoleCompilerTests(unittest.TestCase):
         self.assertEqual(len(payload["steps"]), 1)
 
     def test_run_rejects_a_second_unit(self) -> None:
-        result = run_console(
+        result = run_console_subprocess(
             "--root", str(self.root), "run", "unit:one@1", "unit:two@1"
         )
         self.assertEqual(result.returncode, 2)
