@@ -601,6 +601,7 @@ class RemoteSourceService:
             self._advance_state_locked("healthy")
             thread = threading.Thread(
                 target=server.serve_forever,
+                kwargs={"poll_interval": 0.005},
                 name="regression-webdav",
                 daemon=True,
             )
@@ -1180,7 +1181,9 @@ class RemoteSourceService:
             "req",
             "-x509",
             "-newkey",
-            "rsa:2048",
+            "ec",
+            "-pkeyopt",
+            "ec_paramgen_curve:prime256v1",
             "-sha256",
             "-nodes",
             "-days",
@@ -1323,6 +1326,7 @@ class _ControlHandler(socketserver.StreamRequestHandler):
                 response = {"ok": False, "error": "invalid control request"}
         self.wfile.write(_canonical_bytes(response) + b"\n")
         self.wfile.flush()
+        cast(_ControlServer, self.server).daemon_runtime.complete_stop_if_pending()
 
 
 class _RemoteSourceDaemon:
@@ -1332,7 +1336,12 @@ class _RemoteSourceDaemon:
         self.configuration = configuration
         self.service = RemoteSourceService(configuration, user, password)
         self.stop_event = threading.Event()
+        self._stop_pending = False
         self.control_server: _ControlServer | None = None
+
+    def complete_stop_if_pending(self) -> None:
+        if self._stop_pending:
+            self.stop_event.set()
 
     def dispatch(self, payload: Mapping[str, object]) -> dict[str, object]:
         command = payload.get("command")
@@ -1351,7 +1360,7 @@ class _RemoteSourceDaemon:
                 result = self.service.restore(receipt_id)
             elif command == "stop" and set(payload) == {"command"}:
                 result = {"stopped": True, "alreadyStopped": False}
-                threading.Timer(0.05, self.stop_event.set).start()
+                self._stop_pending = True
             else:
                 raise RemoteSourceConfigurationError("unknown closed control command")
             return {"ok": True, "result": result}
@@ -1367,6 +1376,7 @@ class _RemoteSourceDaemon:
         os.chmod(socket_path, 0o600)
         control_thread = threading.Thread(
             target=server.serve_forever,
+            kwargs={"poll_interval": 0.005},
             name="regression-remote-control",
             daemon=True,
         )
@@ -1488,7 +1498,7 @@ class RemoteSourceController:
                 status_value = self.status()
             except RemoteSourceError as error:
                 last_error = error
-                time.sleep(0.05)
+                time.sleep(0.005)
                 continue
             if status_value.get("configDigest") != self.configuration.digest:
                 raise RemoteSourceUnavailable("remote source daemon reported the wrong configuration")
@@ -1555,7 +1565,7 @@ class RemoteSourceController:
                     break
             elif not self.configuration.control_socket.exists():
                 break
-            time.sleep(0.05)
+            time.sleep(0.005)
         else:
             raise RemoteSourceUnavailable("remote source daemon did not stop cleanly")
         if pid is not None:
