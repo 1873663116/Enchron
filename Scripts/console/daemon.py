@@ -29,6 +29,8 @@ from vocab import VERBS
 IDLE_EXIT_SECONDS = 900.0
 START_DEADLINE_SECONDS = 15.0
 BUILD_PRODUCTS = Path(".scratch/build/Build/Products")
+DEVICE_BUILD_PRODUCTS = Path(".scratch/derived-data-device/Build/Products")
+DEVELOPER_DIR = "/Volumes/Cortisol/Applications/Xcode27.2RC.app/Contents/Developer"
 RUNNER_SPEC = "InteractiveDeviceSession"
 CHANNEL_ROOT = "Documents/EnchronInteractiveUI"
 RECOVERABLE_STAGES = frozenset({"runnerGone", "responseTimeout"})
@@ -74,8 +76,20 @@ class Channel:
             return None
         return found if isinstance(found, dict) else None
 
+    def _is_simulator(self) -> bool:
+        return transport.is_simulator(self.target)
+
+    def _lane(self) -> str:
+        return "simulator" if self._is_simulator() else "device"
+
     def scoped(self) -> list[int]:
-        return [pid for pid, _ in transport.scoped_processes()]
+        matched: list[int] = []
+        for pid, command in transport.scoped_processes():
+            if f"id={self.target}" in command or f"--device {self.target}" in command:
+                matched.append(pid)
+            elif "id=" not in command and "--device " not in command:
+                matched.append(pid)
+        return matched
 
     def _record_path(self) -> Path:
         return self.root / SESSION_RECORD.format(target=self.target)
@@ -164,6 +178,8 @@ class Channel:
         return terminated
 
     def _container(self) -> Path | None:
+        if not self._is_simulator():
+            return None
         return transport.simulator_container(self.target, RUNNER_BUNDLE)
 
     def ensure_session(self, lane: str) -> tuple[dict[str, Any], bool, str]:
@@ -200,32 +216,67 @@ class Channel:
         return {"lane": lane, "reused": False}, False, f"the runner published no session within {READY_TIMEOUT_SECONDS:.0f} s"
 
     def _runner_spec(self) -> Path | None:
-        products = self.root / BUILD_PRODUCTS
+        is_sim = self._is_simulator()
+        products = self.root / (BUILD_PRODUCTS if is_sim else DEVICE_BUILD_PRODUCTS)
         if not products.is_dir():
             return None
-        matches = sorted(products.glob(f"*{RUNNER_SPEC}*.xctestrun"))
+        platform_tag = "xrsimulator" if is_sim else "xros"
+        matches = sorted(products.glob(f"*{RUNNER_SPEC}*{platform_tag}*.xctestrun"))
+        if not matches:
+            matches = sorted(products.glob(f"*{RUNNER_SPEC}*.xctestrun"))
         return matches[0] if matches else None
 
     def _launch(self, spec: Path) -> subprocess.Popen:
-        log = self.root / ".console" / "runner.log"
+        log = self.root / ".console" / f"runner-{self.target}.log"
         log.parent.mkdir(parents=True, exist_ok=True)
         handle = log.open("a", encoding="utf-8")
+        is_sim = self._is_simulator()
+        destination = (
+            f"platform=visionOS Simulator,id={self.target}"
+            if is_sim
+            else f"platform=visionOS,id={self.target}"
+        )
+        command = [
+            "xcodebuild",
+            "test-without-building",
+            "-xctestrun",
+            str(spec),
+            "-destination",
+            destination,
+            "-parallel-testing-enabled",
+            "NO",
+        ]
+        if not is_sim:
+            command.append("-allowProvisioningUpdates")
+        env = dict(os.environ)
+        env.setdefault("DEVELOPER_DIR", DEVELOPER_DIR)
         return subprocess.Popen(
-            [
-                "xcodebuild",
-                "test-without-building",
-                "-xctestrun",
-                str(spec),
-                "-destination",
-                f"platform=visionOS Simulator,id={self.target}",
-                "-parallel-testing-enabled",
-                "NO",
-            ],
+            command,
             cwd=str(self.root),
+            env=env,
             stdout=handle,
             stderr=handle,
             start_new_session=True,
         )
+
+    def _relaunch_target(self) -> dict[str, Any]:
+        if self._is_simulator():
+            return transport.relaunch_by_simctl(self.target)
+        completed = transport.run_devicectl(
+            [
+                "device",
+                "process",
+                "launch",
+                "--device",
+                self.target,
+                "--terminate-existing",
+                transport.APP_BUNDLE_ID,
+            ]
+        )
+        return {
+            "success": completed.returncode == 0,
+            "message": (completed.stdout or completed.stderr).strip(),
+        }
 
     def invoke(
         self,
@@ -248,13 +299,13 @@ class Channel:
         normalized_y: float | None = None,
     ) -> tuple[dict[str, Any], bool, str]:
         if action == "relaunch":
-            answer = transport.relaunch_by_simctl(self.target)
+            answer = self._relaunch_target()
             if not answer.get("success"):
                 return {}, False, str(answer.get("message", "the app did not relaunch"))
-            payload, ok, detail = self.ensure_session("simulator")
+            payload, ok, detail = self.ensure_session(self._lane())
             return payload, ok, detail
         if not self.alive():
-            self.ensure_session("simulator")
+            self.ensure_session(self._lane())
             if not self.alive():
                 return {}, False, "the session is gone; ensure it again"
         extra: list[str] = []
@@ -312,7 +363,7 @@ class Channel:
                 answer = send(self._arguments(action, extra))
                 answer["recovery"] = {"relaunched": True}
         if not answer.get("success") and answer.get("message") == "the session is gone; ensure it again":
-            payload, ok, detail = self.ensure_session("simulator")
+            payload, ok, detail = self.ensure_session(self._lane())
             if ok:
                 answer = send(self._arguments(action, extra))
                 answer["recovery"] = {"session": payload}
@@ -321,15 +372,15 @@ class Channel:
         return answer, ok, detail
 
     def relaunch_app(self) -> bool:
-        answer = transport.relaunch_by_simctl(self.target)
+        answer = self._relaunch_target()
         if not answer.get("success"):
             return False
-        payload, ok, _ = self.ensure_session("simulator")
+        payload, ok, _ = self.ensure_session(self._lane())
         return bool(ok)
 
     def _recover(self) -> dict[str, Any] | None:
         self.halt()
-        payload, ok, detail = self.ensure_session("simulator")
+        payload, ok, detail = self.ensure_session(self._lane())
         if not ok:
             return None
         return {"restarted": True, "detail": detail, "payload": payload}

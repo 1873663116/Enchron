@@ -142,7 +142,7 @@ def _capture_device_logs(
     timeout_error: type[BaseException] | None = None,
 ) -> None:
     udid = _device_target()
-    if not udid:
+    if not udid or (runner is None and not _is_simulator_target(udid)):
         return
     command = [
         "xcrun",
@@ -446,15 +446,17 @@ def _safe_name(value: Any) -> str:
 
 def _run_directory(evidence_root: Path, unit: str) -> Path:
     stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
-    base = evidence_root / _safe_name(unit) / stamp
-    if not base.exists():
-        return base
-    index = 1
+    parent = evidence_root / _safe_name(unit)
+    parent.mkdir(parents=True, exist_ok=True)
+    base = parent / stamp
+    index = 0
     while True:
-        candidate = base.with_name(f"{base.name}-{index}")
-        if not candidate.exists():
+        candidate = base if index == 0 else base.with_name(f"{base.name}-{index}")
+        try:
+            candidate.mkdir(exist_ok=False)
             return candidate
-        index += 1
+        except FileExistsError:
+            index += 1
 
 
 def _plan_snapshot(plan: Plan) -> dict[str, Any]:
@@ -1333,6 +1335,8 @@ def _trust_certificate(
         )
         if answer.get("kind") == "result" and (answer.get("value") or {}).get("ok"):
             return
+    if not _is_simulator_target(device):
+        return
     if hosts and all(
         _certificate_already_trusted(device, host, fingerprint) for host in hosts
     ):
