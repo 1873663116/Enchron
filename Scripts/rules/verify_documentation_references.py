@@ -13,6 +13,7 @@ was written, so its dead paths are reported and not enforced.
 from __future__ import annotations
 
 import argparse
+from collections.abc import Iterable
 import json
 from pathlib import Path
 import re
@@ -51,12 +52,24 @@ RETIRED_DOCUMENTS_PATH = REPOSITORY_ROOT / "Config/retired_documents.json"
 CATALOG_SOURCE_ROOT = "Config/regression/catalog-root"
 CATALOG_MATERIALIZED_ROOT = "Regression"
 
-def repository_top_level_segments() -> frozenset[str]:
+_LISTING_CACHE: dict[Path, tuple[str, ...]] = {}
+
+
+def repository_listing() -> tuple[str, ...]:
+    cached = _LISTING_CACHE.get(REPOSITORY_ROOT)
+    if cached is not None:
+        return cached
     listing = subprocess.check_output(
         ["git", "-C", str(REPOSITORY_ROOT), "ls-files", "--cached", "--others", "--exclude-standard", "-z"],
         text=True,
     )
-    return frozenset(path.split("/", 1)[0] for path in listing.split("\0") if path) | {
+    entries = tuple(path for path in listing.split("\0") if path)
+    _LISTING_CACHE[REPOSITORY_ROOT] = entries
+    return entries
+
+
+def repository_top_level_segments() -> frozenset[str]:
+    return frozenset(path.split("/", 1)[0] for path in repository_listing()) | {
         ".agents", ".claude", ".github", ".githooks", ".audit", ".cursor"
     }
 
@@ -75,24 +88,9 @@ def retired_documents() -> dict[str, str]:
 
 
 def tracked_text_files() -> list[Path]:
-    listing = subprocess.run(
-        [
-            "git",
-            "-C",
-            str(REPOSITORY_ROOT),
-            "ls-files",
-            "--cached",
-            "--others",
-            "--exclude-standard",
-            "-z",
-        ],
-        capture_output=True,
-        text=True,
-        check=True,
-    )
     suffixes = {".md", ".mdc", ".json", ".py", ".sh", ".zsh", ".yml", ".yaml", ".swift", ".toml"}
     excluded_directories = {".git", ".scratch", "DerivedData"}
-    repository_paths = (Path(name) for name in listing.stdout.split("\0") if name)
+    repository_paths = (Path(name) for name in repository_listing())
     files = (
         REPOSITORY_ROOT / path
         for path in repository_paths
@@ -202,6 +200,22 @@ def is_provisioned_per_machine(candidate: str) -> bool:
     return completed.returncode == 0
 
 
+def provisioned_per_machine(candidates: Iterable[str]) -> frozenset[str]:
+    unique = tuple(dict.fromkeys(candidates))
+    if not unique:
+        return frozenset()
+    completed = subprocess.run(
+        ["git", "-C", str(REPOSITORY_ROOT), "check-ignore", "--stdin", "-z"],
+        input="\0".join(unique) + "\0",
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if completed.returncode in (0, 1):
+        return frozenset(name for name in completed.stdout.split("\0") if name)
+    return frozenset(candidate for candidate in unique if is_provisioned_per_machine(candidate))
+
+
 def reference_sections(document: Path, text: str, group: str) -> list[tuple[str, str]]:
     if document.relative_to(REPOSITORY_ROOT).as_posix() != "Config/reachability_matrix_baseline.json":
         return [(group, text)]
@@ -219,6 +233,10 @@ def unresolved_references() -> tuple[list[str], list[str]]:
     errors: list[str] = []
     notes: list[str] = []
     retired = retired_documents()
+    pending_sections: list[tuple[str, str, list[str], list[str]]] = []
+    missing_candidates: set[str] = set()
+    exists_cache: dict[str, bool] = {}
+
     for document in tracked_text_files():
         group = population(document)
         if group is None:
@@ -227,26 +245,41 @@ def unresolved_references() -> tuple[list[str], list[str]]:
         relative = document.relative_to(REPOSITORY_ROOT).as_posix()
         resolution_document = materialized_document(document)
         for section_group, section_text in reference_sections(document, text, group):
-            sink = errors if section_group == "instruction" else notes
+            pending_repo: list[str] = []
             for candidate in sorted(repository_candidates(section_text, resolution_document)):
-                if (REPOSITORY_ROOT / candidate).exists():
+                exists = exists_cache.get(candidate)
+                if exists is None:
+                    exists = (REPOSITORY_ROOT / candidate).exists()
+                    exists_cache[candidate] = exists
+                if exists:
                     continue
                 if is_unrun_generator_output(candidate):
                     continue
-                if is_provisioned_per_machine(candidate):
-                    continue
-                replacement = retired_replacement(candidate, retired)
-                if replacement is None:
-                    sink.append(f"{relative}: {candidate} does not exist")
-                else:
-                    sink.append(f"{relative}: {candidate} retired, now {replacement}")
+                pending_repo.append(candidate)
+                missing_candidates.add(candidate)
+            abs_messages: list[str] = []
             for candidate in sorted(absolute_candidates(section_text)):
                 if candidate.startswith(RETIRED_ARTIFACT_ROOT):
-                    sink.append(f"{relative}: {candidate} is the retired artifact root")
+                    abs_messages.append(f"{relative}: {candidate} is the retired artifact root")
                 elif is_generated_build_output(candidate):
                     continue
                 elif not Path(candidate).exists():
-                    sink.append(f"{relative}: {candidate} does not exist")
+                    abs_messages.append(f"{relative}: {candidate} does not exist")
+            if pending_repo or abs_messages:
+                pending_sections.append((section_group, relative, pending_repo, abs_messages))
+
+    ignored = provisioned_per_machine(missing_candidates)
+    for section_group, relative, pending_repo, abs_messages in pending_sections:
+        sink = errors if section_group == "instruction" else notes
+        for candidate in pending_repo:
+            if candidate in ignored:
+                continue
+            replacement = retired_replacement(candidate, retired)
+            if replacement is None:
+                sink.append(f"{relative}: {candidate} does not exist")
+            else:
+                sink.append(f"{relative}: {candidate} retired, now {replacement}")
+        sink.extend(abs_messages)
     return errors, notes
 
 
