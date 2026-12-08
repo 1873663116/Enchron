@@ -62,56 +62,82 @@ def is_doc_comment(source: str, index: int, marker: str) -> bool:
     return source.startswith("/**", index) and not source.startswith("/***", index)
 
 
+SWIFT_COMMENT_TOKEN = re.compile(
+    r'"""|(?P<hashes>#+)(?P<quotes>"""|")|"(?:\\[\s\S]|[^"\\])*(?:"|$)|//[^\n]*|/\*'
+)
+SWIFT_BLOCK_TOKEN = re.compile(r"/\*|\*/")
+C_COMMENT_TOKEN = re.compile(
+    r'"(?:\\[\s\S]|[^"\\])*(?:"|$)|\'(?:\\[\s\S]|[^\'\\])*(?:\'|$)|//[^\n]*|/\*[\s\S]*?(?:\*/|$)'
+)
+JSON_COMMENT_TOKEN = re.compile(
+    r'"(?:\\[\s\S]|[^"\\])*(?:"|$)|(?P<comment>//|/\*)'
+)
+
+
+def _line_and_column(source: str, offset: int, last_offset: int, last_line: int) -> tuple[int, int]:
+    line = last_line + source.count("\n", last_offset, offset)
+    newline = source.rfind("\n", 0, offset)
+    column = offset - newline
+    return line, column
+
+
 def swift_comments(source: str) -> tuple[Comment, ...]:
+    if "//" not in source and "/*" not in source:
+        return ()
     comments: list[Comment] = []
-    index = 0
-    line = 1
-    line_start = 0
-    while index < len(source):
-        start = string_start(source, index)
-        if start is not None:
-            end = skip_string(source, index, *start)
-            segment = source[index:end]
-            newlines = segment.count("\n")
-            if newlines:
-                line += newlines
-                line_start = index + segment.rfind("\n") + 1
-            index = end
+    cursor = 0
+    length = len(source)
+    last_offset = 0
+    last_line = 1
+    while cursor < length:
+        match = SWIFT_COMMENT_TOKEN.search(source, cursor)
+        if match is None:
+            break
+        start = match.start()
+        token = match.group(0)
+        if token.startswith("//"):
+            if start == 0 and source.startswith(TOOLS_VERSION):
+                cursor = match.end()
+                continue
+            if not is_doc_comment(source, start, "//"):
+                line, column = _line_and_column(source, start, last_offset, last_line)
+                last_offset = start
+                last_line = line
+                comments.append(Comment(line, column, "//"))
+            cursor = match.end()
             continue
-        if source.startswith("//", index):
-            directive = line == 1 and index == 0 and source.startswith(TOOLS_VERSION, index)
-            if not directive and not is_doc_comment(source, index, "//"):
-                comments.append(Comment(line, index - line_start + 1, "//"))
-            newline = source.find("\n", index + 2)
-            if newline < 0:
-                break
-            index = newline + 1
-            line += 1
-            line_start = index
-            continue
-        if source.startswith("/*", index):
-            if not is_doc_comment(source, index, "/*"):
-                comments.append(Comment(line, index - line_start + 1, "/*"))
+        if token == "/*":
+            if not is_doc_comment(source, start, "/*"):
+                line, column = _line_and_column(source, start, last_offset, last_line)
+                last_offset = start
+                last_line = line
+                comments.append(Comment(line, column, "/*"))
             depth = 1
-            cursor = index + 2
-            while cursor < len(source) and depth:
-                if source.startswith("/*", cursor):
+            pos = match.end()
+            while depth and pos < length:
+                bm = SWIFT_BLOCK_TOKEN.search(source, pos)
+                if bm is None:
+                    pos = length
+                    break
+                if bm.group(0) == "/*":
                     depth += 1
-                    cursor += 2
-                elif source.startswith("*/", cursor):
-                    depth -= 1
-                    cursor += 2
                 else:
-                    if source[cursor] == "\n":
-                        line += 1
-                        line_start = cursor + 1
-                    cursor += 1
-            index = cursor
+                    depth -= 1
+                pos = bm.end()
+            cursor = pos
             continue
-        if source[index] == "\n":
-            line += 1
-            line_start = index + 1
-        index += 1
+        if token == '"""':
+            close = source.find('"""', match.end())
+            cursor = length if close < 0 else close + 3
+            continue
+        hashes = match.group("hashes")
+        if hashes is not None:
+            quotes = match.group("quotes")
+            terminator = quotes + hashes
+            close = source.find(terminator, match.end())
+            cursor = length if close < 0 else close + len(terminator)
+            continue
+        cursor = match.end()
     return tuple(comments)
 
 
@@ -167,83 +193,87 @@ PRUNED_DIRECTORIES = frozenset(
 )
 
 
-def first_party_files() -> tuple[Path, ...]:
+def read_first_party_files() -> list[tuple[Path, str]]:
     prefixes = third_party_prefixes()
-    selected: list[Path] = []
-    for directory, subdirectories, names in os.walk(REPOSITORY_ROOT):
-        subdirectories[:] = [
-            name for name in subdirectories if name not in PRUNED_DIRECTORIES
-        ]
+    pruned_prefixes = tuple(
+        prefix.rstrip("/") for prefix in (*prefixes, *GENERATED_PREFIXES)
+    )
+    root_str = str(REPOSITORY_ROOT)
+    root_prefix_len = len(root_str) + 1
+    selected: list[tuple[Path, str]] = []
+    for directory, subdirectories, names in os.walk(root_str):
+        rel_dir = "" if directory == root_str else directory[root_prefix_len:].replace(os.sep, "/")
+        kept_dirs: list[str] = []
+        in_packages = rel_dir == "Packages" or rel_dir.startswith("Packages/")
+        for sub in subdirectories:
+            if sub in PRUNED_DIRECTORIES:
+                continue
+            if in_packages and sub == "build":
+                continue
+            rel_sub = f"{rel_dir}/{sub}" if rel_dir else sub
+            if any(
+                rel_sub == prefix or rel_sub.startswith(prefix + "/")
+                for prefix in pruned_prefixes
+            ):
+                continue
+            kept_dirs.append(sub)
+        subdirectories[:] = kept_dirs
         for name in names:
-            path = Path(directory) / name
-            relative = path.relative_to(REPOSITORY_ROOT).as_posix()
+            dot = name.rfind(".")
+            if dot <= 0:
+                continue
+            suffix = name[dot:]
+            if suffix in MACHINE_MANAGED_SUFFIXES or suffix not in SCANNED_SUFFIXES:
+                continue
+            relative = f"{rel_dir}/{name}" if rel_dir else name
             if relative in GENERATED_FILES:
                 continue
             if any(relative.startswith(prefix) for prefix in prefixes):
                 continue
             if any(relative.startswith(prefix) for prefix in GENERATED_PREFIXES):
                 continue
-            parts = Path(relative).parts
-            if parts and parts[0] == "Packages" and "build" in parts:
-                continue
-            if path.suffix in MACHINE_MANAGED_SUFFIXES or path.suffix not in SCANNED_SUFFIXES:
-                continue
+            path = Path(directory) / name
             try:
-                path.read_text(encoding="utf-8")
+                source = path.read_text(encoding="utf-8")
             except (UnicodeDecodeError, OSError):
                 continue
-            selected.append(path)
-    return tuple(sorted(selected))
+            selected.append((path, source))
+    selected.sort(key=lambda item: item[0])
+    return selected
+
+
+def first_party_files() -> tuple[Path, ...]:
+    return tuple(path for path, _ in read_first_party_files())
 
 
 def c_comments(source: str) -> tuple[Comment, ...]:
+    if "//" not in source and "/*" not in source:
+        return ()
     comments: list[Comment] = []
-    index = 0
-    line = 1
-    line_start = 0
-    while index < len(source):
-        character = source[index]
-        if character in ('"', "'"):
-            cursor = index + 1
-            while cursor < len(source) and source[cursor] != character:
-                if source[cursor] == "\\":
-                    cursor += 1
-                elif source[cursor] == "\n":
-                    line += 1
-                    line_start = cursor + 1
-                cursor += 1
-            index = cursor + 1
-            continue
-        if source.startswith("//", index):
-            if not is_doc_comment(source, index, "//"):
-                comments.append(Comment(line, index - line_start + 1, "//"))
-            newline = source.find("\n", index + 2)
-            if newline < 0:
-                break
-            index = newline + 1
-            line += 1
-            line_start = index
-            continue
-        if source.startswith("/*", index):
-            if not is_doc_comment(source, index, "/*"):
-                comments.append(Comment(line, index - line_start + 1, "/*"))
-            cursor = source.find("*/", index + 2)
-            cursor = len(source) if cursor < 0 else cursor + 2
-            segment = source[index:cursor]
-            newlines = segment.count("\n")
-            if newlines:
-                line += newlines
-                line_start = index + segment.rfind("\n") + 1
-            index = cursor
-            continue
-        if character == "\n":
-            line += 1
-            line_start = index + 1
-        index += 1
+    last_offset = 0
+    last_line = 1
+    for match in C_COMMENT_TOKEN.finditer(source):
+        token = match.group(0)
+        if token.startswith("//"):
+            start = match.start()
+            if not is_doc_comment(source, start, "//"):
+                line, column = _line_and_column(source, start, last_offset, last_line)
+                last_offset = start
+                last_line = line
+                comments.append(Comment(line, column, "//"))
+        elif token.startswith("/*"):
+            start = match.start()
+            if not is_doc_comment(source, start, "/*"):
+                line, column = _line_and_column(source, start, last_offset, last_line)
+                last_offset = start
+                last_line = line
+                comments.append(Comment(line, column, "/*"))
     return tuple(comments)
 
 
 def shell_comments(source: str) -> tuple[Comment, ...]:
+    if "#" not in source:
+        return ()
     comments: list[Comment] = []
     quote = ""
     escaped = False
@@ -282,6 +312,8 @@ def shell_comments(source: str) -> tuple[Comment, ...]:
 
 
 def yaml_comments(source: str) -> tuple[Comment, ...]:
+    if "#" not in source:
+        return ()
     comments: list[Comment] = []
     block_indent = -1
     for number, line in enumerate(source.splitlines(), start=1):
@@ -311,6 +343,8 @@ def yaml_comments(source: str) -> tuple[Comment, ...]:
 
 
 def xml_comments(source: str) -> tuple[Comment, ...]:
+    if "<!--" not in source:
+        return ()
     comments: list[Comment] = []
     index = 0
     while True:
@@ -325,38 +359,19 @@ def xml_comments(source: str) -> tuple[Comment, ...]:
 
 
 def json_comments(source: str) -> tuple[Comment, ...]:
-    comments: list[Comment] = []
-    in_string = False
-    escaped = False
-    index = 0
-    line = 1
-    column = 1
-    while index < len(source):
-        character = source[index]
-        if in_string:
-            if escaped:
-                escaped = False
-            elif character == "\\":
-                escaped = True
-            elif character == '"':
-                in_string = False
-        elif character == '"':
-            in_string = True
-        elif character == "/" and source[index : index + 2] in ("//", "/*"):
-            comments.append(Comment(line, column, source[index : index + 2]))
-            break
-        if character == "\n":
-            line += 1
-            column = 1
-        else:
-            column += 1
-        index += 1
-    return tuple(comments)
+    if "//" not in source and "/*" not in source:
+        return ()
+    for match in JSON_COMMENT_TOKEN.finditer(source):
+        marker = match.group("comment")
+        if marker is not None:
+            start = match.start()
+            line = source.count("\n", 0, start) + 1
+            column = start - source.rfind("\n", 0, start)
+            return (Comment(line, column, marker),)
+    return ()
 
 
-def comments_in(path: Path) -> tuple[Comment, ...]:
-    source = path.read_text(encoding="utf-8")
-    suffix = path.suffix
+def comments_for_source(suffix: str, source: str) -> tuple[Comment, ...]:
     if suffix == ".py":
         return python_comments(source)
     if suffix in (".c", ".h", ".m", ".mm"):
@@ -370,6 +385,10 @@ def comments_in(path: Path) -> tuple[Comment, ...]:
     if suffix == ".json":
         return json_comments(source)
     return swift_comments(source)
+
+
+def comments_in(path: Path) -> tuple[Comment, ...]:
+    return comments_for_source(path.suffix, path.read_text(encoding="utf-8"))
 
 
 def violations(paths: tuple[Path, ...]) -> list[str]:
@@ -389,19 +408,43 @@ LICENSE_HEADER = re.compile(
 )
 
 
+def _has_license_header(source: str) -> bool:
+    pos = 0
+    for _ in range(15):
+        nxt = source.find("\n", pos)
+        if nxt < 0:
+            pos = len(source)
+            break
+        pos = nxt + 1
+    return LICENSE_HEADER.search(source, 0, pos) is not None
+
+
 def unregistered_license_headers(paths: tuple[Path, ...]) -> list[str]:
     found: list[str] = []
     for path in paths:
-        head = "\n".join(path.read_text(encoding="utf-8").splitlines()[:15])
-        if LICENSE_HEADER.search(head):
+        if _has_license_header(path.read_text(encoding="utf-8")):
             relative = path.relative_to(REPOSITORY_ROOT)
             found.append(f"{relative}: carries a license header outside the registry")
     return found
 
 
 def main() -> int:
-    paths = first_party_files()
-    found = violations(paths) + unregistered_license_headers(paths)
+    entries = read_first_party_files()
+    comment_violations: list[str] = []
+    license_violations: list[str] = []
+    for path, source in entries:
+        found_comments = comments_for_source(path.suffix, source)
+        if found_comments:
+            relative = path.relative_to(REPOSITORY_ROOT)
+            for comment in found_comments:
+                comment_violations.append(
+                    f"{relative}:{comment.line}:{comment.column}: "
+                    f"source comment {comment.token} is forbidden"
+                )
+        if _has_license_header(source):
+            relative = path.relative_to(REPOSITORY_ROOT)
+            license_violations.append(f"{relative}: carries a license header outside the registry")
+    found = comment_violations + license_violations
     if found:
         for violation in found:
             print(f"error: {violation}", file=sys.stderr)
@@ -413,7 +456,7 @@ def main() -> int:
             file=sys.stderr,
         )
         return 1
-    print(f"{len(paths)} first-party text files carry no prose comments")
+    print(f"{len(entries)} first-party text files carry no prose comments")
     return 0
 
 

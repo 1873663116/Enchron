@@ -75,14 +75,7 @@ ARRAY_LABEL_PATTERN = re.compile(
 
 
 def source_without_comments(source: str) -> str:
-    masked = list(source)
-    noncode = swift_masking.mask_noncode(source)
-    for index, character in enumerate(noncode):
-        if character == " " and source[index] not in " \t\r\n":
-            masked[index] = " "
-    for match in STRING_VALUE_PATTERN.finditer(source):
-        masked[match.start():match.end()] = source[match.start():match.end()]
-    return "".join(masked)
+    return swift_masking.mask_comments_only(source)
 
 
 def type_regions(masked_source: str) -> tuple[TypeRegion, ...]:
@@ -115,10 +108,15 @@ def enclosing_type(offset: int, regions: tuple[TypeRegion, ...]) -> str | None:
 
 
 def string_arrays(path: Path, source: str) -> tuple[StringArray, ...]:
+    if '"' not in source or "[" not in source or "]" not in source:
+        return ()
     searchable = source_without_comments(source)
+    matches = list(STRING_ARRAY_PATTERN.finditer(searchable))
+    if not matches:
+        return ()
     regions = type_regions(swift_masking.mask_noncode(source))
     arrays: list[StringArray] = []
-    for match in STRING_ARRAY_PATTERN.finditer(searchable):
+    for match in matches:
         values: tuple[str, ...] = tuple(
             swift_string_value(value.group(0))
             for value in STRING_VALUE_PATTERN.finditer(match.group(0))

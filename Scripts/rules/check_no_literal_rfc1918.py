@@ -260,19 +260,23 @@ def reads_as_binary(path: Path) -> bool:
     except OSError:
         return True
 
-def identity_scan_paths() -> list[Path]:
-    """Every source and document file git would carry, found by walking.
+def _make_hex_boundary_table() -> bytes:
+    table = bytearray(b" " * 256)
+    for ch in b"0123456789abcdefABCDEF":
+        table[ch] = ord("h")
+    for ch in b"ghijklmnopqrstuvwxyzGHIJKLMNOPQRSTUVWXYZ":
+        table[ch] = ord("g")
+    return bytes(table)
 
-    `EXCLUDED_ROOTS` names the two trees under `.claude` that are not this
-    checkout's own material: the agent session state, and the sibling
-    worktrees whose contents belong to another checkout of this repository.
 
-    What to open is decided by a denylist, not by an allowlist of extensions.
-    An allowlist skips whatever extension nobody thought of, which is how
-    `.toml`, `.mdc`, `.usda`, `.tsv`, `.resolved`, `.log`, `.xcworkspacedata`
-    and every extensionless file went unopened. A denylist fails toward
-    scanning, and the binary sniff keeps the noise out.
-    """
+HEX_BOUNDARY_TABLE = _make_hex_boundary_table()
+EMBY_HEX32_NEEDLE = b" " + b"h" * 32 + b" "
+BYTES_IPV4_HINT = re.compile(rb"\.\d{1,3}\.\d{1,3}\.")
+BYTES_UUID_HINT = re.compile(rb"-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-")
+BYTES_APPLE_HINT = re.compile(rb"0000[0-9A-Fa-f]{4}-[0-9A-Fa-f]{16}")
+
+
+def identity_scan_raw_entries() -> list[tuple[Path, bytes]]:
     candidates: list[Path] = []
     for directory, subdirectories, filenames in os.walk(REPOSITORY_ROOT):
         here = Path(directory)
@@ -287,10 +291,34 @@ def identity_scan_paths() -> list[Path]:
                 continue
             candidates.append(path)
     ignored = ignored_paths(candidates)
-    return [
-        path for path in candidates
-        if path not in ignored and not reads_as_binary(path)
-    ]
+    entries: list[tuple[Path, bytes]] = []
+    for path in candidates:
+        if path in ignored:
+            continue
+        try:
+            raw = path.read_bytes()
+        except OSError:
+            continue
+        if b"\0" in raw[:BINARY_SNIFF_BYTES]:
+            continue
+        entries.append((path, raw))
+    return entries
+
+
+def identity_scan_paths() -> list[Path]:
+    """Every source and document file git would carry, found by walking.
+
+    `EXCLUDED_ROOTS` names the two trees under `.claude` that are not this
+    checkout's own material: the agent session state, and the sibling
+    worktrees whose contents belong to another checkout of this repository.
+
+    What to open is decided by a denylist, not by an allowlist of extensions.
+    An allowlist skips whatever extension nobody thought of, which is how
+    `.toml`, `.mdc`, `.usda`, `.tsv`, `.resolved`, `.log`, `.xcworkspacedata`
+    and every extensionless file went unopened. A denylist fails toward
+    scanning, and the binary sniff keeps the noise out.
+    """
+    return [path for path, _ in identity_scan_raw_entries()]
 
 def reads_as_a_version(line: str, start: int, end: int) -> bool:
     """Whether a dotted quad on this line is a version number, not an address.
@@ -402,68 +430,119 @@ IDENTITY_HINT = re.compile(
 )
 
 
-def identity_failures(paths: Sequence[Path] | None = None) -> list[str]:
+def _scan_identity_line(
+    relative: str,
+    index: int,
+    line: str,
+    account_patterns: tuple[re.Pattern[str], ...],
+    found: list[str],
+    *,
+    has_ipv4: bool = True,
+    has_tailnet: bool = True,
+    has_apple: bool = True,
+    has_uuid: bool = True,
+    has_emby: bool = True,
+    has_account: bool = True,
+) -> None:
+    if has_ipv4 and "." in line:
+        for match in IPV4_LITERAL.finditer(line):
+            literal = match.group(1)
+            try:
+                address = ipaddress.IPv4Address(literal)
+            except ValueError:
+                continue
+            if not address.is_global or address.is_multicast:
+                continue
+            if literal in BOUNDARY_ADDRESSES:
+                continue
+            if reads_as_a_version(line, match.start(1), match.end(1)):
+                continue
+            found.append(f"{relative}:{index}: contains a routable public IPv4 address")
+    if has_tailnet and "ts.net" in line and TAILNET_NAME.search(line):
+        found.append(f"{relative}:{index}: contains a Tailscale MagicDNS name")
+    if has_apple and "0000" in line:
+        for match in APPLE_DEVICE_ID.finditer(line):
+            if reads_as_a_placeholder(match.group(1)):
+                continue
+            found.append(f"{relative}:{index}: contains an Apple device identifier")
+    if has_uuid and "-" in line:
+        for match in CORE_DEVICE_UUID.finditer(line):
+            if not is_introduced_by(CORE_DEVICE_CONTEXT, line, match.start(1), match.end(1)):
+                continue
+            if reads_as_a_fixture_identifier(match.group(1).replace("-", "")):
+                continue
+            found.append(f"{relative}:{index}: contains a CoreDevice identifier")
+    if has_emby and len(line) >= 32:
+        for match in EMBY_IDENTIFIER.finditer(line):
+            if not is_introduced_by(EMBY_IDENTIFIER_CONTEXT, line, match.start(1), match.end(1)):
+                continue
+            if reads_as_a_fixture_identifier(match.group(1)):
+                continue
+            found.append(f"{relative}:{index}: contains an Emby server or user identifier")
+    if has_account:
+        for pattern in account_patterns:
+            for match in pattern.finditer(line):
+                start, stop = match.start(1), match.end(1)
+                window = line[max(start - CONTEXT_WINDOW, 0): stop + CONTEXT_WINDOW]
+                if not ACCOUNT_NAME_CONTEXT.search(window) and not stands_in_a_credential_position(line, start, stop):
+                    continue
+                found.append(
+                    f"{relative}:{index}: contains a test service account name"
+                )
+
+
+def identity_failures(
+    paths: Sequence[Path] | None = None,
+    raw_entries: Sequence[tuple[Path, bytes]] | None = None,
+) -> list[str]:
     found: list[str] = []
     account_patterns = bare_account_patterns()
     names = account_names()
-    hint = IDENTITY_HINT
-    if names:
-        hint = re.compile(
-            IDENTITY_HINT.pattern + "|" + "|".join(re.escape(name) for name in names)
-        )
-    scanned = identity_scan_paths() if paths is None else paths
-    for path in scanned:
-        try:
-            text = path.read_text(encoding="utf-8", errors="ignore")
-        except OSError:
+    encoded_names = tuple(name.encode("utf-8") for name in names)
+    if raw_entries is not None:
+        source_entries: Sequence[tuple[Path, bytes]] = raw_entries
+    elif paths is None:
+        source_entries = identity_scan_raw_entries()
+    else:
+        loaded: list[tuple[Path, bytes]] = []
+        for path in paths:
+            try:
+                loaded.append((path, path.read_bytes()))
+            except OSError:
+                continue
+        source_entries = loaded
+
+    for path, raw in source_entries:
+        has_ipv4 = BYTES_IPV4_HINT.search(raw) is not None
+        has_tailnet = b".ts.net" in raw
+        has_apple = BYTES_APPLE_HINT.search(raw) is not None
+        has_uuid = BYTES_UUID_HINT.search(raw) is not None
+        has_emby = EMBY_HEX32_NEEDLE in (b" " + raw.translate(HEX_BOUNDARY_TABLE) + b" ")
+        has_account = bool(encoded_names) and any(token in raw for token in encoded_names)
+        if not (has_ipv4 or has_tailnet or has_apple or has_uuid or has_emby or has_account):
             continue
+        text = raw.decode("utf-8", errors="ignore")
         relative = path.relative_to(REPOSITORY_ROOT).as_posix()
         for index, line in enumerate(text.splitlines(), start=1):
-            if not hint.search(line):
-                continue
-            for match in IPV4_LITERAL.finditer(line):
-                literal = match.group(1)
-                try:
-                    address = ipaddress.IPv4Address(literal)
-                except ValueError:
-                    continue
-                if not address.is_global or address.is_multicast:
-                    continue
-                if literal in BOUNDARY_ADDRESSES:
-                    continue
-                if reads_as_a_version(line, match.start(1), match.end(1)):
-                    continue
-                found.append(f"{relative}:{index}: contains a routable public IPv4 address")
-            if TAILNET_NAME.search(line):
-                found.append(f"{relative}:{index}: contains a Tailscale MagicDNS name")
-            for match in APPLE_DEVICE_ID.finditer(line):
-                if reads_as_a_placeholder(match.group(1)):
-                    continue
-                found.append(f"{relative}:{index}: contains an Apple device identifier")
-            for match in CORE_DEVICE_UUID.finditer(line):
-                if not is_introduced_by(CORE_DEVICE_CONTEXT, line, match.start(1), match.end(1)):
-                    continue
-                if reads_as_a_fixture_identifier(match.group(1).replace("-", "")):
-                    continue
-                found.append(f"{relative}:{index}: contains a CoreDevice identifier")
-            for match in EMBY_IDENTIFIER.finditer(line):
-                if not is_introduced_by(EMBY_IDENTIFIER_CONTEXT, line, match.start(1), match.end(1)):
-                    continue
-                if reads_as_a_fixture_identifier(match.group(1)):
-                    continue
-                found.append(f"{relative}:{index}: contains an Emby server or user identifier")
-            for pattern in account_patterns:
-                for match in pattern.finditer(line):
-                    start, stop = match.start(1), match.end(1)
-                    window = line[max(start - CONTEXT_WINDOW, 0): stop + CONTEXT_WINDOW]
-                    if not ACCOUNT_NAME_CONTEXT.search(window) and not stands_in_a_credential_position(line, start, stop):
-                        continue
-                    found.append(
-                        f"{relative}:{index}: contains a test service account name"
-                    )
+            _scan_identity_line(
+                relative,
+                index,
+                line,
+                account_patterns,
+                found,
+                has_ipv4=has_ipv4,
+                has_tailnet=has_tailnet,
+                has_apple=has_apple,
+                has_uuid=has_uuid,
+                has_emby=has_emby,
+                has_account=has_account,
+            )
     return found
 
-def failures(identity_paths: Sequence[Path] | None = None) -> list[str]:
+def failures(
+    identity_paths: Sequence[Path] | None = None,
+    identity_raw_entries: Sequence[tuple[Path, bytes]] | None = None,
+) -> list[str]:
     found: list[str] = []
     for root in scan_roots():
         if not root.is_dir():
@@ -477,9 +556,11 @@ def failures(identity_paths: Sequence[Path] | None = None) -> list[str]:
                 text = path.read_text(encoding="utf-8", errors="ignore")
             except OSError:
                 continue
+            if PATTERN.search(text) is None:
+                continue
+            relative = path.relative_to(REPOSITORY_ROOT).as_posix()
             for index, line in enumerate(text.splitlines(), start=1):
                 if PATTERN.search(line):
-                    relative = path.relative_to(REPOSITORY_ROOT).as_posix()
                     found.append(f"{relative}:{index}: contains literal RFC1918 address")
     for root in r5_scan_roots():
         if root.is_file():
@@ -497,6 +578,8 @@ def failures(identity_paths: Sequence[Path] | None = None) -> list[str]:
                 text = path.read_text(encoding="utf-8", errors="ignore")
             except OSError:
                 continue
+            if WALL_CLOCK_PATTERN.search(text) is None and ABSOLUTE_PATH_PATTERN.search(text) is None:
+                continue
             relative = path.relative_to(REPOSITORY_ROOT).as_posix()
             for index, line in enumerate(text.splitlines(), start=1):
                 if WALL_CLOCK_PATTERN.search(line):
@@ -510,12 +593,12 @@ def failures(identity_paths: Sequence[Path] | None = None) -> list[str]:
                     if '"/' in line and not stripped.startswith('"'):
                         if re.search(r'"/(?:Users|var|tmp|private|Volumes)/', line):
                             found.append(f"{relative}:{index}: contains absolute path literal")
-    found.extend(identity_failures(identity_paths))
+    found.extend(identity_failures(identity_paths, raw_entries=identity_raw_entries))
     return sorted(found)
 
 def main() -> int:
-    identity_paths = identity_scan_paths()
-    found = failures(identity_paths)
+    entries = identity_scan_raw_entries()
+    found = failures(identity_raw_entries=entries)
     for line in found:
         print(line)
     if found:
@@ -526,7 +609,7 @@ def main() -> int:
         if root.is_dir():
             count += sum(1 for _ in root.rglob("*") if _.is_file())
     print(f"no literal RFC1918 in {count} harness files")
-    print(f"no tracked identity in {len(identity_paths)} source and document files")
+    print(f"no tracked identity in {len(entries)} source and document files")
     return 0
 
 if __name__ == "__main__":

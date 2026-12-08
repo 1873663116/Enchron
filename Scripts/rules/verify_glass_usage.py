@@ -217,11 +217,17 @@ def enclosing_type(offset: int, regions: tuple[TypeRegion, ...]) -> str | None:
 
 
 def source_calls(path: Path, source: str) -> tuple[SourceCall, ...]:
+    if "GlassBackground" not in source and "glassBackgroundEffect" not in source:
+        return ()
     masked_source = mask_swift_noncode(source)
+    raw_matches = list(RAW_CALL_PATTERN.finditer(masked_source))
+    wrapper_matches = list(WRAPPER_CALL_PATTERN.finditer(masked_source))
+    if not raw_matches and not wrapper_matches:
+        return ()
     regions = type_regions(masked_source)
     calls: list[SourceCall] = []
 
-    for match in RAW_CALL_PATTERN.finditer(masked_source):
+    for match in raw_matches:
         calls.append(
             SourceCall(
                 path=path,
@@ -231,7 +237,7 @@ def source_calls(path: Path, source: str) -> tuple[SourceCall, ...]:
             )
         )
 
-    for match in WRAPPER_CALL_PATTERN.finditer(masked_source):
+    for match in wrapper_matches:
         calls.append(
             SourceCall(
                 path=path,

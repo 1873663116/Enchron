@@ -74,7 +74,7 @@ def load_registry(path: Path = REGISTRY_PATH) -> dict:
     return document["variables"]
 
 
-def tracked_paths() -> set[Path]:
+def tracked_relative_paths() -> set[str]:
     completed = subprocess.run(
         ["git", "ls-files", "-z"],
         cwd=REPOSITORY_ROOT,
@@ -84,9 +84,16 @@ def tracked_paths() -> set[Path]:
     if completed.returncode != 0:
         return set()
     return {
-        (REPOSITORY_ROOT / name).resolve()
+        name
         for name in completed.stdout.decode("utf-8").split("\0")
         if name
+    }
+
+
+def tracked_paths() -> set[Path]:
+    return {
+        (REPOSITORY_ROOT / name).resolve()
+        for name in tracked_relative_paths()
     }
 
 
@@ -94,13 +101,26 @@ ARCHIVED_PREFIX = "docs/archive/"
 
 
 def scan_texts() -> list[tuple[Path, str]]:
-    tracked = tracked_paths()
-    return [
-        (path, path.read_text(encoding="utf-8"))
-        for path in sources.first_party_files()
-        if (not tracked or path.resolve() in tracked)
-        and not path.relative_to(REPOSITORY_ROOT).as_posix().startswith(ARCHIVED_PREFIX)
-    ]
+    tracked = tracked_relative_paths()
+    result: list[tuple[Path, str]] = []
+    for path, text in sources.read_first_party_files():
+        relative = path.relative_to(REPOSITORY_ROOT).as_posix()
+        if relative.startswith(ARCHIVED_PREFIX):
+            continue
+        if tracked and relative not in tracked:
+            continue
+        result.append((path, text))
+    return result
+
+
+IDENTITY_NAME_SUFFIXES = (
+    "_USER",
+    "_PASSWORD",
+    "_ADDRESS",
+    "_HOST",
+    "_IDENTIFIER",
+    "_TOKEN",
+)
 
 
 def unclassified_variables(
@@ -109,6 +129,8 @@ def unclassified_variables(
     found: list[str] = []
     seen: set[str] = set()
     for path, text in texts:
+        if not any(suffix in text for suffix in IDENTITY_NAME_SUFFIXES):
+            continue
         for match in IDENTITY_NAME.finditer(text):
             name = match.group(1)
             if name in registry or name in seen:
@@ -172,13 +194,22 @@ def value_leaks(
         if registry is not None
         else None
     )
+    compiled = [
+        (
+            name,
+            value,
+            re.compile(rf"(?<![A-Za-z0-9]){re.escape(value)}(?![A-Za-z0-9])"),
+        )
+        for name, value in sorted(values.items())
+        if secret_names is None or name in secret_names
+    ]
+    if not compiled:
+        return found
     for path, text in texts:
-        for name, value in sorted(values.items()):
-            if secret_names is not None and name not in secret_names:
+        for name, value, pattern in compiled:
+            if value not in text:
                 continue
-            match = re.search(
-                rf"(?<![A-Za-z0-9]){re.escape(value)}(?![A-Za-z0-9])", text
-            )
+            match = pattern.search(text)
             if match is None:
                 continue
             start = match.start()
@@ -191,20 +222,35 @@ def value_leaks(
 
 def shape_leaks(texts: list[tuple[Path, str]]) -> list[str]:
     found: list[str] = []
-    rules = (
-        (PRIVATE_KEY_BLOCK, "private key block"),
-        (URL_USERINFO, "credential in a URL"),
-        (AUTHORIZATION_HEADER, "literal authorization header"),
-        (CERTIFICATE_FINGERPRINT, "certificate fingerprint"),
-    )
     for path, text in texts:
-        for pattern, category in rules:
-            for match in pattern.finditer(text):
+        if "-----BEGIN " in text:
+            for match in PRIVATE_KEY_BLOCK.finditer(text):
+                if is_placeholder(match.group(0)):
+                    continue
+                line = text.count("\n", 0, match.start()) + 1
+                found.append(f"{path.relative_to(REPOSITORY_ROOT)}:{line}: private key block")
+        if "://" in text and "@" in text:
+            for match in URL_USERINFO.finditer(text):
+                if is_placeholder(match.group(0)):
+                    continue
+                line = text.count("\n", 0, match.start()) + 1
+                found.append(f"{path.relative_to(REPOSITORY_ROOT)}:{line}: credential in a URL")
+        lowered = text.lower()
+        if "authorization" in lowered:
+            for match in AUTHORIZATION_HEADER.finditer(text):
                 if is_placeholder(match.group(0)):
                     continue
                 line = text.count("\n", 0, match.start()) + 1
                 found.append(
-                    f"{path.relative_to(REPOSITORY_ROOT)}:{line}: {category}"
+                    f"{path.relative_to(REPOSITORY_ROOT)}:{line}: literal authorization header"
+                )
+        if "certificate" in lowered or "fingerprint" in lowered:
+            for match in CERTIFICATE_FINGERPRINT.finditer(text):
+                if is_placeholder(match.group(0)):
+                    continue
+                line = text.count("\n", 0, match.start()) + 1
+                found.append(
+                    f"{path.relative_to(REPOSITORY_ROOT)}:{line}: certificate fingerprint"
                 )
     return found
 

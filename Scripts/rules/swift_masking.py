@@ -13,54 +13,117 @@ import re
 
 
 STRING_START_PATTERN = re.compile(r'(?P<hashes>#+)?(?P<quotes>"""|")')
+SIMPLE_MASK_PATTERN = re.compile(r'//[^\n]*|"[^"]*(?:"|$)')
+NONCODE_TOKEN_PATTERN = re.compile(r'//[^\n]*|/\*|(?P<hashes>#+)?(?P<quotes>"""|")')
+BLOCK_COMMENT_TOKEN_PATTERN = re.compile(r"/\*|\*/")
 
 
-@lru_cache(maxsize=64)
+def _mask_preserving_newlines(segment: str) -> str:
+    if "\n" not in segment:
+        return " " * len(segment)
+    return "\n".join(" " * len(line) for line in segment.split("\n"))
+
+
+def _sub_mask_preserving_newlines(match: re.Match[str]) -> str:
+    segment = match.group(0)
+    if "\n" not in segment:
+        return " " * len(segment)
+    return "\n".join(" " * len(line) for line in segment.split("\n"))
+
+
+def _advance_block_comment(source: str, position: int) -> int:
+    depth = 1
+    length = len(source)
+    while depth and position < length:
+        token = BLOCK_COMMENT_TOKEN_PATTERN.search(source, position)
+        if token is None:
+            return length
+        if token.group(0) == "/*":
+            depth += 1
+        else:
+            depth -= 1
+        position = token.end()
+    return position
+
+
+@lru_cache(maxsize=None)
 def mask_noncode(source: str) -> str:
-    characters = list(source)
-    index = 0
-    while index < len(source):
-        if source.startswith("//", index):
-            while index < len(source) and source[index] != "\n":
-                characters[index] = " "
-                index += 1
-            continue
-        if source.startswith("/*", index):
-            depth = 1
-            characters[index] = characters[index + 1] = " "
-            index += 2
-            while index < len(source) and depth:
-                if source.startswith("/*", index):
-                    characters[index] = characters[index + 1] = " "
-                    depth += 1
-                    index += 2
-                elif source.startswith("*/", index):
-                    characters[index] = characters[index + 1] = " "
-                    depth -= 1
-                    index += 2
-                else:
-                    if source[index] != "\n":
-                        characters[index] = " "
-                    index += 1
-            continue
-        opening = STRING_START_PATTERN.match(source, index)
-        if opening is not None:
-            hashes = opening.group("hashes") or ""
-            quotes = opening.group("quotes")
+    if "/*" not in source and '"""' not in source and '#"' not in source:
+        if "//" not in source and '"' not in source:
+            return source
+        return SIMPLE_MASK_PATTERN.sub(_sub_mask_preserving_newlines, source)
+    chunks: list[str] = []
+    cursor = 0
+    length = len(source)
+    while cursor < length:
+        match = NONCODE_TOKEN_PATTERN.search(source, cursor)
+        if match is None:
+            chunks.append(source[cursor:])
+            break
+        start = match.start()
+        if start > cursor:
+            chunks.append(source[cursor:start])
+        token = match.group(0)
+        if token.startswith("//"):
+            chunks.append(" " * len(token))
+            cursor = match.end()
+        elif token == "/*":
+            end = _advance_block_comment(source, match.end())
+            chunks.append(_mask_preserving_newlines(source[start:end]))
+            cursor = end
+        else:
+            hashes = match.group("hashes") or ""
+            quotes = match.group("quotes")
             closing = quotes + hashes
-            start_length = len(hashes) + len(quotes)
-            for masked in range(index, index + start_length):
-                characters[masked] = " "
-            index += start_length
-            while index < len(source):
-                if source.startswith(closing, index):
-                    for masked in range(index, index + len(closing)):
-                        characters[masked] = " "
-                    index += len(closing)
-                    break
-                if source[index] != "\n":
-                    characters[index] = " "
-                index += 1
-            continue
-        index += 1
-    return "".join(characters)
+            close_index = source.find(closing, match.end())
+            end = length if close_index < 0 else close_index + len(closing)
+            chunks.append(_mask_preserving_newlines(source[start:end]))
+            cursor = end
+    return "".join(chunks)
+
+
+@lru_cache(maxsize=None)
+def mask_comments_only(source: str) -> str:
+    if "//" not in source and "/*" not in source:
+        return source
+    chunks: list[str] = []
+    cursor = 0
+    length = len(source)
+    while cursor < length:
+        match = NONCODE_TOKEN_PATTERN.search(source, cursor)
+        if match is None:
+            chunks.append(source[cursor:])
+            break
+        start = match.start()
+        if start > cursor:
+            chunks.append(source[cursor:start])
+        token = match.group(0)
+        if token.startswith("//"):
+            chunks.append(" " * len(token))
+            cursor = match.end()
+        elif token == "/*":
+            end = _advance_block_comment(source, match.end())
+            chunks.append(_mask_preserving_newlines(source[start:end]))
+            cursor = end
+        else:
+            hashes = match.group("hashes") or ""
+            quotes = match.group("quotes")
+            closing = quotes + hashes
+            pos = match.end()
+            if not hashes and quotes == '"':
+                while pos < length:
+                    ch = source[pos]
+                    if ch == "\\":
+                        pos += 2
+                        continue
+                    if ch == '"':
+                        pos += 1
+                        break
+                    pos += 1
+                end = min(pos, length)
+            else:
+                close_index = source.find(closing, pos)
+                end = length if close_index < 0 else close_index + len(closing)
+            chunks.append(source[start:end])
+            cursor = end
+    return "".join(chunks)

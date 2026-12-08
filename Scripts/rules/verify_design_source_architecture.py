@@ -11,6 +11,7 @@ import re
 import sys
 
 sys.dont_write_bytecode = True
+import swift_masking
 from check_hover_region_clipping import (
     audit_sources,
     call_arguments,
@@ -116,57 +117,7 @@ def code_line(line: str) -> str:
 
 
 def mask_swift_comments(source: str) -> str:
-    characters = list(source)
-    index = 0
-    block_depth = 0
-    in_string = False
-    escaped = False
-    while index < len(characters):
-        current = characters[index]
-        following = characters[index + 1] if index + 1 < len(characters) else ""
-
-        if block_depth:
-            if current == "/" and following == "*":
-                characters[index] = characters[index + 1] = " "
-                block_depth += 1
-                index += 2
-                continue
-            if current == "*" and following == "/":
-                characters[index] = characters[index + 1] = " "
-                block_depth -= 1
-                index += 2
-                continue
-            if current != "\n":
-                characters[index] = " "
-            index += 1
-            continue
-
-        if in_string:
-            if escaped:
-                escaped = False
-            elif current == "\\":
-                escaped = True
-            elif current == '"':
-                in_string = False
-            index += 1
-            continue
-
-        if current == '"':
-            in_string = True
-            index += 1
-            continue
-        if current == "/" and following == "/":
-            while index < len(characters) and characters[index] != "\n":
-                characters[index] = " "
-                index += 1
-            continue
-        if current == "/" and following == "*":
-            characters[index] = characters[index + 1] = " "
-            block_depth = 1
-            index += 2
-            continue
-        index += 1
-    return "".join(characters)
+    return swift_masking.mask_comments_only(source)
 
 
 def finding_line(source: str, offset: int) -> int:
