@@ -287,12 +287,10 @@ final class CoreTextSubtitleFrameRenderer: SubtitleFrameRendering, @unchecked Se
             for y in 0..<height {
                 let rowOffset = y * width
                 var rowHasInk = false
-                for x in 0..<width {
-                    if (words[rowOffset + x] & 0xFF00_0000) != 0 {
-                        if x < minX { minX = x }
-                        if x > maxX { maxX = x }
-                        rowHasInk = true
-                    }
+                for x in 0..<width where (words[rowOffset + x] & 0xFF00_0000) != 0 {
+                    if x < minX { minX = x }
+                    if x > maxX { maxX = x }
+                    rowHasInk = true
                 }
                 if rowHasInk {
                     if y < minY { minY = y }
