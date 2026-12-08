@@ -190,9 +190,7 @@ final class FFmpegDemuxSession: @unchecked Sendable {
 
     func bufferDiagnostics() -> PlaybackDemuxBufferDiagnostics? {
         guard let source = sourceLock.withLock({ source }) else { return nil }
-        var raw = PBFFmpegDemuxBufferDiagnostics()
-        guard PBFFmpegDemuxSourceCopyBufferDiagnostics(source, &raw) else { return nil }
-        let mode = switch raw.mode {
+        let mode = switch PBFFmpegDemuxSourceGetBufferMode(source) {
         case PBFFmpegDemuxBufferModeAutomatic:
             PlaybackDemuxBufferDiagnostics.Mode.automatic
         case PBFFmpegDemuxBufferModeBytes:
@@ -202,16 +200,17 @@ final class FFmpegDemuxSession: @unchecked Sendable {
         }
         return PlaybackDemuxBufferDiagnostics(
             mode: mode,
-            bufferedDurationSeconds: raw.bufferedDurationSeconds,
-            targetDurationSeconds: raw.targetDurationSeconds,
-            forwardBufferedBytes: raw.forwardBufferedBytes,
-            forwardLimitBytes: raw.forwardLimitBytes,
-            auxiliaryBufferedBytes: raw.auxiliaryBufferedBytes,
-            backwardBufferedBytes: raw.backwardBufferedBytes,
-            backwardLimitBytes: raw.backwardLimitBytes,
-            reconnectAttemptCount: raw.reconnectAttemptCount,
-            subscriberCount: raw.subscriberCount,
-            readFrameCount: raw.readFrameCount
+            bufferedDurationSeconds: PBFFmpegDemuxSourceGetBufferedDurationSeconds(source),
+            targetDurationSeconds: PBFFmpegDemuxSourceGetBufferTargetDurationSeconds(source),
+            forwardBufferedBytes: PBFFmpegDemuxSourceGetForwardBufferedByteCount(source),
+            forwardLimitBytes: PBFFmpegDemuxSourceGetForwardBufferByteLimit(source),
+            auxiliaryBufferedBytes:
+                PBFFmpegDemuxSourceGetAuxiliaryBufferedByteCount(source),
+            backwardBufferedBytes: PBFFmpegDemuxSourceGetRetainedByteCount(source),
+            backwardLimitBytes: PBFFmpegDemuxSourceGetBackwardBufferByteLimit(source),
+            reconnectAttemptCount: PBFFmpegDemuxSourceGetReconnectAttemptCount(source),
+            subscriberCount: PBFFmpegDemuxSourceGetSubscriberCount(source),
+            readFrameCount: PBFFmpegDemuxSourceGetReadFrameCount(source)
         )
     }
 }

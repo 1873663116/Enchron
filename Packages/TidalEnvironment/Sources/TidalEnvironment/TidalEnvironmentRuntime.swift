@@ -18,19 +18,6 @@ struct TidalMotionSystem: System {
 }
 
 final class TidalEnvironmentRuntime {
-    static let settledSkyYawThreshold: Float = 1e-3
-
-    private struct ScreenWriteSignature: Equatable {
-        var rootPosition: SIMD3<Float>
-        var rootOrientationVector: SIMD4<Float>
-        var hasScreen: Bool
-        var center: SIMD3<Float>
-        var normal: SIMD3<Float>
-        var halfWidth: Float
-        var halfHeight: Float
-        var lightSpillGamma: Float
-    }
-
     private final class Surface {
         weak var entity: Entity?
         let index: Int
@@ -62,20 +49,7 @@ final class TidalEnvironmentRuntime {
     private var skyBaseOrientation = simd_quatf(angle: 0, axis: [0, 1, 0])
     private var timeline = TidalMotionTimeline()
     private var lastMix: Float?
-    private var lastWrittenSkyYaw: Float?
-    private var lastScreenWrite: ScreenWriteSignature?
-    private(set) var skyWriteTickCount = 0
-    private(set) var materialWriteCount = 0
     private let logger = Logger(subsystem: "com.xiongzhipeng.Enchron", category: "TidalMotion")
-
-    var skySurfaceCount: Int {
-        surfaces.reduce(0) { $0 + ($1.hasSky ? 1 : 0) }
-    }
-
-    func resetWriteCounters() {
-        skyWriteTickCount = 0
-        materialWriteCount = 0
-    }
 
     private init(surfaces: [Surface], orbit: DebrisOrbit, skyDome: Entity, skyBaseOrientation: simd_quatf) {
         self.surfaces = surfaces
@@ -153,34 +127,18 @@ final class TidalEnvironmentRuntime {
     }
 
     private func write(_ sample: TidalMotionTimeline.Sample) {
-        let mixChanged = lastMix != sample.darkMix
-        let skyChanged: Bool
-        if timeline.isTransitioning || mixChanged || lastWrittenSkyYaw == nil {
-            skyChanged = true
-        } else if let lastWrittenSkyYaw {
-            skyChanged = abs(sample.skyYaw - lastWrittenSkyYaw) >= Self.settledSkyYawThreshold
-        } else {
-            skyChanged = true
-        }
-        guard mixChanged || skyChanged else { return }
         let sky = simd_quatf(angle: sample.skyYaw, axis: [0, 1, 0]) * skyBaseOrientation
-        if skyChanged {
-            skyDome?.orientation = sky
-            lastWrittenSkyYaw = sample.skyYaw
-            skyWriteTickCount += 1
-        }
-        for surface in surfaces {
-            let writesMix = mixChanged && (surface.hasDarkMix || !surface.highlights.isEmpty)
-            let writesSky = skyChanged && surface.hasSky
-            guard writesMix || writesSky else { continue }
+        skyDome?.orientation = sky
+        let changed = lastMix != sample.darkMix
+        for surface in surfaces where surface.hasSky || changed {
             modify(surface) { material in
-                if writesMix {
+                if changed {
                     if surface.hasDarkMix { try material.setParameter(name: "DarkMix", value: .float(sample.darkMix)) }
                     for (name, gain) in surface.highlights {
                         try material.setParameter(name: name, value: .float(gain * (1 - sample.darkMix + 0.15 * sample.darkMix)))
                     }
                 }
-                if writesSky {
+                if surface.hasSky {
                     try material.setParameter(name: "SkyOrientationAxis", value: .simd3Float(sky.imag))
                     try material.setParameter(name: "SkyOrientationW", value: .float(sky.real))
                 }
@@ -192,17 +150,6 @@ final class TidalEnvironmentRuntime {
     func updateScreen(_ screen: EnvironmentScreenState?, in root: Entity) {
         let orientation = root.orientation(relativeTo: nil)
         let position = root.position(relativeTo: nil)
-        let signature = ScreenWriteSignature(
-            rootPosition: position,
-            rootOrientationVector: orientation.vector,
-            hasScreen: screen != nil,
-            center: screen?.center ?? .zero,
-            normal: screen?.normal ?? .zero,
-            halfWidth: screen?.halfWidth ?? 0,
-            halfHeight: screen?.halfHeight ?? 0,
-            lightSpillGamma: screen?.lightSpillGamma ?? 1
-        )
-        guard lastScreenWrite != signature else { return }
         for surface in surfaces where surface.hasSceneFrame || surface.reflectionGain != nil || surface.hasLightSpillGamma {
             modify(surface) { material in
                 if surface.hasSceneFrame {
@@ -224,15 +171,12 @@ final class TidalEnvironmentRuntime {
                 try material.setParameter(name: "ScreenHalfHeight", value: .float(screen.halfHeight))
             }
         }
-        lastScreenWrite = signature
     }
 
     func prepareForReuse(in root: Entity) {
-        lastScreenWrite = nil
         updateScreen(nil, in: root)
         timeline.prepareForReuse()
         lastMix = nil
-        lastWrittenSkyYaw = nil
         write(timeline.sample)
     }
 
@@ -243,7 +187,6 @@ final class TidalEnvironmentRuntime {
             try edit(&material)
             model.materials[surface.index] = material
             entity.components.set(model)
-            materialWriteCount += 1
         } catch { logger.error("Material update failed: \(error.localizedDescription, privacy: .public)") }
     }
 }

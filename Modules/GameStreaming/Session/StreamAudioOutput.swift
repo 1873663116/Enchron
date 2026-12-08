@@ -68,9 +68,6 @@ final class StreamAudioOutput: @unchecked Sendable {
             self.startEngine(reason: "framesWithoutEngine")
         }
     }
-    func takePeakAbs() -> Int32 {
-        ring.takePeakAbs()
-    }
     func stats() -> Stats {
         let snapshot = ring.snapshot()
         return Stats(
@@ -173,259 +170,97 @@ final class StreamAudioRing: @unchecked Sendable {
         var overflowFrames: Int64
         var trimmedFrames: Int64
     }
-    private final class BufferSlot: @unchecked Sendable {
-        let sampleRate: Int
-        let channels: Int
-        let logicalCapacity: Int
-        let storageCapacity: Int
-        let mask: Int
-        let primeFrames: Int
-        let trimAboveFrames: Int
-        let trimToFrames: Int
-        let storage: UnsafeMutablePointer<Float>
-        let writeIndex = Atomic<Int>(0)
-        let readIndex = Atomic<Int>(0)
-        let priming = Atomic<Bool>(true)
-        let underruns = Atomic<Int64>(0)
-        let overflowFrames = Atomic<Int64>(0)
-        let trimmedFrames = Atomic<Int64>(0)
-        let peakAbs = Atomic<Int32>(0)
-
-        init(sampleRate: Int, channels: Int, capacityFrames: Int, primeFrames: Int, trimAboveFrames: Int, trimToFrames: Int) {
-            let logical = max(capacityFrames, 1)
-            let storageCap = Self.nextPowerOfTwo(logical)
-            self.sampleRate = sampleRate
-            self.channels = channels
-            self.logicalCapacity = logical
-            self.storageCapacity = storageCap
-            self.mask = storageCap - 1
-            self.primeFrames = min(max(primeFrames, 0), logical)
-            self.trimAboveFrames = min(max(trimAboveFrames, 0), logical)
-            self.trimToFrames = min(max(trimToFrames, 0), self.trimAboveFrames)
-            let totalFloats = max(storageCap * max(channels, 1), 1)
-            self.storage = UnsafeMutablePointer<Float>.allocate(capacity: totalFloats)
-            self.storage.initialize(repeating: 0, count: totalFloats)
+    private struct State {
+        var storage: [Float] = []
+        var sampleRate = 0
+        var channels = 0
+        var capacityFrames = 0
+        var primeFrames = 0
+        var readFrame = 0
+        var bufferedFrames = 0
+        var priming = true
+        var trimAboveFrames = 0
+        var trimToFrames = 0
+        var underruns: Int64 = 0
+        var overflowFrames: Int64 = 0
+        var trimmedFrames: Int64 = 0
+    }
+    private let state = Mutex(State())
+    var format: (Int, Int) {
+        state.withLock { ($0.sampleRate, $0.channels) }
+    }
+    func configure(sampleRate: Int, channels: Int, capacityFrames: Int, primeFrames: Int, trimAboveFrames: Int, trimToFrames: Int) {
+        state.withLock { value in
+            value = State()
+            value.sampleRate = sampleRate
+            value.channels = channels
+            value.capacityFrames = max(capacityFrames, 1)
+            value.primeFrames = min(primeFrames, value.capacityFrames)
+            value.trimAboveFrames = min(trimAboveFrames, value.capacityFrames)
+            value.trimToFrames = min(trimToFrames, value.trimAboveFrames)
+            value.storage = [Float](repeating: 0, count: value.capacityFrames * channels)
         }
-
-        deinit {
-            storage.deinitialize(count: max(storageCapacity * max(channels, 1), 1))
-            storage.deallocate()
-        }
-
-        private static func nextPowerOfTwo(_ value: Int) -> Int {
-            var power = 1
-            while power < value { power <<= 1 }
-            return power
-        }
-
-        private func recordPeak(_ candidate: Int32) {
-            var current = peakAbs.load(ordering: .relaxed)
-            while candidate > current {
-                let (exchanged, original) = peakAbs.compareExchange(
-                    expected: current,
-                    desired: candidate,
-                    ordering: .relaxed
-                )
-                if exchanged { return }
-                current = original
-            }
-        }
-
-        func write(_ samples: UnsafeBufferPointer<Int16>, frames: Int) {
-            guard channels > 0, frames > 0, samples.count >= frames * channels else { return }
-            let readPos = readIndex.load(ordering: .acquiring)
-            let writePos = writeIndex.load(ordering: .relaxed)
-            let buffered = writePos - readPos
-            let free = max(0, logicalCapacity - buffered)
+    }
+    func write(_ samples: UnsafeBufferPointer<Int16>, frames: Int) {
+        state.withLock { value in
+            let channels = value.channels
+            guard channels > 0, samples.count >= frames * channels else { return }
+            let free = value.capacityFrames - value.bufferedFrames
             let accepted = min(frames, free)
-            if accepted < frames {
-                overflowFrames.wrappingAdd(Int64(frames - accepted), ordering: .relaxed)
-            }
-            let scale: Float = 1.0 / 32768.0
-            var localPeak: Int32 = 0
-            if accepted > 0 {
-                let cap = storageCapacity
-                let mask = self.mask
-                if channels == 2 {
-                    let left = storage
-                    let right = storage.advanced(by: cap)
-                    var pos = writePos
-                    for frame in 0..<accepted {
-                        let src = frame &* 2
-                        let s0 = Int32(samples[src])
-                        let s1 = Int32(samples[src &+ 1])
-                        let m0 = s0 < 0 ? -s0 : s0
-                        let m1 = s1 < 0 ? -s1 : s1
-                        if m0 > localPeak { localPeak = m0 }
-                        if m1 > localPeak { localPeak = m1 }
-                        let slotIndex = pos & mask
-                        left[slotIndex] = Float(s0) * scale
-                        right[slotIndex] = Float(s1) * scale
-                        pos &+= 1
-                    }
-                } else {
-                    var pos = writePos
-                    for frame in 0..<accepted {
-                        let src = frame &* channels
-                        let slotIndex = pos & mask
-                        for channel in 0..<channels {
-                            let sample = Int32(samples[src &+ channel])
-                            let magnitude = sample < 0 ? -sample : sample
-                            if magnitude > localPeak { localPeak = magnitude }
-                            storage[channel &* cap &+ slotIndex] = Float(sample) * scale
-                        }
-                        pos &+= 1
-                    }
-                }
-                writeIndex.store(writePos &+ accepted, ordering: .releasing)
-            }
-            if accepted < frames {
-                let start = accepted &* channels
-                let end = frames &* channels
-                for index in start..<end {
-                    let sample = Int32(samples[index])
-                    let magnitude = sample < 0 ? -sample : sample
-                    if magnitude > localPeak { localPeak = magnitude }
+            if accepted < frames { value.overflowFrames += Int64(frames - accepted) }
+            guard accepted > 0 else { return }
+            var writeFrame = (value.readFrame + value.bufferedFrames) % value.capacityFrames
+            value.storage.withUnsafeMutableBufferPointer { storage in
+                for frame in 0..<accepted {
+                    let source = frame * channels
+                    let destination = writeFrame * channels
+                    for channel in 0..<channels { storage[destination + channel] = Float(samples[source + channel]) / 32768 }
+                    writeFrame += 1
+                    if writeFrame == value.capacityFrames { writeFrame = 0 }
                 }
             }
-            recordPeak(localPeak)
+            value.bufferedFrames += accepted
+            if value.bufferedFrames > value.trimAboveFrames {
+                let excess = value.bufferedFrames - value.trimToFrames
+                value.readFrame = (value.readFrame + excess) % value.capacityFrames
+                value.bufferedFrames = value.trimToFrames
+                value.trimmedFrames += Int64(excess)
+            }
+            if value.priming, value.bufferedFrames >= value.primeFrames { value.priming = false }
         }
-
-        func read(into buffers: UnsafeMutableAudioBufferListPointer, frames: Int, isSilence: UnsafeMutablePointer<ObjCBool>) {
-            guard frames > 0 else {
-                isSilence.pointee = ObjCBool(true)
-                return
-            }
-            let writePos = writeIndex.load(ordering: .acquiring)
-            var readPos = readIndex.load(ordering: .relaxed)
-            var buffered = writePos - readPos
-            if priming.load(ordering: .relaxed) {
-                if buffered >= max(primeFrames, 1) {
-                    priming.store(false, ordering: .relaxed)
-                } else {
-                    StreamAudioRing.fillSilence(buffers: buffers, frames: frames)
-                    isSilence.pointee = ObjCBool(true)
-                    return
-                }
-            }
-            var didAdvance = false
-            if buffered > trimAboveFrames {
-                let excess = buffered - trimToFrames
-                readPos &+= excess
-                buffered = trimToFrames
-                trimmedFrames.wrappingAdd(Int64(excess), ordering: .relaxed)
-                didAdvance = true
-            }
-            let available = min(frames, buffered)
-            if available < frames, channels > 0 {
-                underruns.wrappingAdd(1, ordering: .relaxed)
-                priming.store(true, ordering: .relaxed)
-            }
-            if available > 0 {
-                let cap = storageCapacity
-                let startSlot = readPos & mask
-                let firstSpan = min(available, cap - startSlot)
-                let secondSpan = available - firstSpan
-                let tailSilence = frames - available
-                let floatStride = MemoryLayout<Float>.stride
+    }
+    func read(into buffers: UnsafeMutableAudioBufferListPointer, frames: Int, isSilence: UnsafeMutablePointer<ObjCBool>) {
+        state.withLock { value in
+            let channels = value.channels
+            let available = value.priming ? 0 : min(frames, value.bufferedFrames)
+            if available < frames, !value.priming, channels > 0 { value.underruns += 1; value.priming = true }
+            value.storage.withUnsafeBufferPointer { storage in
                 for (channel, buffer) in buffers.enumerated() {
-                    guard let rawData = buffer.mData else { continue }
-                    if channel < channels {
-                        let channelStorage = storage.advanced(by: channel &* cap)
-                        rawData.copyMemory(from: UnsafeRawPointer(channelStorage.advanced(by: startSlot)), byteCount: firstSpan &* floatStride)
-                        if secondSpan > 0 {
-                            rawData.advanced(by: firstSpan &* floatStride).copyMemory(from: UnsafeRawPointer(channelStorage), byteCount: secondSpan &* floatStride)
-                        }
-                        if tailSilence > 0 {
-                            rawData.advanced(by: available &* floatStride).assumingMemoryBound(to: Float.self).initialize(repeating: 0, count: tailSilence)
-                        }
-                    } else {
-                        rawData.assumingMemoryBound(to: Float.self).initialize(repeating: 0, count: frames)
+                    guard let data = buffer.mData?.assumingMemoryBound(to: Float.self) else { continue }
+                    var readFrame = value.readFrame
+                    for frame in 0..<frames {
+                        if frame < available, channel < channels {
+                            data[frame] = storage[readFrame * channels + channel]
+                            readFrame += 1
+                            if readFrame == value.capacityFrames { readFrame = 0 }
+                        } else { data[frame] = 0 }
                     }
                 }
-                readPos &+= available
-                didAdvance = true
-            } else {
-                StreamAudioRing.fillSilence(buffers: buffers, frames: frames)
             }
-            if didAdvance {
-                readIndex.store(readPos, ordering: .releasing)
-            }
+            if available > 0 { value.readFrame = (value.readFrame + available) % value.capacityFrames; value.bufferedFrames -= available }
             isSilence.pointee = ObjCBool(available == 0)
         }
-
-        func snapshot() -> Snapshot {
-            let writePos = writeIndex.load(ordering: .relaxed)
-            let readPos = readIndex.load(ordering: .relaxed)
-            let bufferedFrames = max(0, writePos - readPos)
-            return Snapshot(
-                bufferedMilliseconds: sampleRate > 0
-                    ? Double(bufferedFrames) * 1000 / Double(sampleRate)
+    }
+    func snapshot() -> Snapshot {
+        state.withLock { value in
+            Snapshot(
+                bufferedMilliseconds: value.sampleRate > 0
+                    ? Double(value.bufferedFrames) * 1000 / Double(value.sampleRate)
                     : 0,
-                underruns: underruns.load(ordering: .relaxed),
-                overflowFrames: overflowFrames.load(ordering: .relaxed),
-                trimmedFrames: trimmedFrames.load(ordering: .relaxed)
+                underruns: value.underruns,
+                overflowFrames: value.overflowFrames,
+                trimmedFrames: value.trimmedFrames
             )
         }
-    }
-
-    private let activeSlotAddress = Atomic<Int>(0)
-    private let configLock = NSLock()
-    private var ownedSlots: [BufferSlot] = []
-
-    private func currentSlot() -> BufferSlot? {
-        let address = activeSlotAddress.load(ordering: .acquiring)
-        guard address != 0, let pointer = UnsafeRawPointer(bitPattern: address) else { return nil }
-        return Unmanaged<BufferSlot>.fromOpaque(pointer).takeUnretainedValue()
-    }
-
-    private static func fillSilence(buffers: UnsafeMutableAudioBufferListPointer, frames: Int) {
-        guard frames > 0 else { return }
-        for buffer in buffers {
-            guard let data = buffer.mData?.assumingMemoryBound(to: Float.self) else { continue }
-            data.initialize(repeating: 0, count: frames)
-        }
-    }
-
-    var format: (Int, Int) {
-        guard let slot = currentSlot() else { return (0, 0) }
-        return (slot.sampleRate, slot.channels)
-    }
-
-    func configure(sampleRate: Int, channels: Int, capacityFrames: Int, primeFrames: Int, trimAboveFrames: Int, trimToFrames: Int) {
-        let slot = BufferSlot(
-            sampleRate: sampleRate,
-            channels: channels,
-            capacityFrames: capacityFrames,
-            primeFrames: primeFrames,
-            trimAboveFrames: trimAboveFrames,
-            trimToFrames: trimToFrames
-        )
-        let address = Int(bitPattern: Unmanaged.passUnretained(slot).toOpaque())
-        configLock.withLock {
-            ownedSlots.append(slot)
-            activeSlotAddress.store(address, ordering: .releasing)
-        }
-    }
-
-    func write(_ samples: UnsafeBufferPointer<Int16>, frames: Int) {
-        currentSlot()?.write(samples, frames: frames)
-    }
-
-    func read(into buffers: UnsafeMutableAudioBufferListPointer, frames: Int, isSilence: UnsafeMutablePointer<ObjCBool>) {
-        guard let slot = currentSlot() else {
-            Self.fillSilence(buffers: buffers, frames: frames)
-            isSilence.pointee = ObjCBool(true)
-            return
-        }
-        slot.read(into: buffers, frames: frames, isSilence: isSilence)
-    }
-
-    func takePeakAbs() -> Int32 {
-        currentSlot()?.peakAbs.exchange(0, ordering: .relaxed) ?? 0
-    }
-
-    func snapshot() -> Snapshot {
-        currentSlot()?.snapshot() ?? Snapshot(bufferedMilliseconds: 0, underruns: 0, overflowFrames: 0, trimmedFrames: 0)
     }
 }

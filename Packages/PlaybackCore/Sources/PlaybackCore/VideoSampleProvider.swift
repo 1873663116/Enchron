@@ -380,21 +380,12 @@ struct SystemFFmpegVideoReaderOperations: FFmpegVideoReaderOperations {
 final class FFmpegSampleProvider: VideoSampleProvider, @unchecked Sendable {
     var info: VideoSampleProviderInfo { managed.info }
 
-    private struct CachedSourceFormatProbe {
-        let url: URL
-        let assetIdentity: ObjectIdentifier?
-        let bridgeFormat: CMVideoFormatDescription
-        let preservedFormat: CMFormatDescription?
-        let appleImmersiveMismatch: Bool
-    }
-
     private let logger = Logger(subsystem: "com.xiongzhipeng.PlaybackCore", category: "Playback")
     private let operations: any FFmpegVideoReaderOperations
     private let managed: FFmpegManagedReader<FFmpegVideoReaderHandle, VideoSampleProviderInfo>
     private let formatSubstitution = VideoSampleFormatOverride()
     private var bridgeFormatDescription: CMVideoFormatDescription?
     private var sourceFormatDescription: CMFormatDescription?
-    private var cachedSourceFormatProbe: CachedSourceFormatProbe?
 
     init(
         sourceReadMeter: PlaybackSourceReadMeter = PlaybackSourceReadMeter(),
@@ -456,82 +447,41 @@ final class FFmpegSampleProvider: VideoSampleProvider, @unchecked Sendable {
             let sourceInformation = suppliedSourceInformation ?? payload.sourceInformation
             let (openedInfo, bridgeFormat) = managed.lock.withLock { (managed.storedInfo, bridgeFormatDescription) }
             if Self.shouldConsultAVFoundation(suppliedAsset: asset, sourceInformation: sourceInformation), let bridgeFormat {
-                let assetIdentity = asset.map { ObjectIdentifier($0.value) }
-                let cachedHit = managed.lock.withLock { () -> CachedSourceFormatProbe? in
-                    guard let cached = cachedSourceFormatProbe,
-                          cached.url == url,
-                          cached.assetIdentity == assetIdentity,
-                          CMFormatDescriptionEqual(cached.bridgeFormat, otherFormatDescription: bridgeFormat) else {
-                        return nil
-                    }
-                    return cached
+                let sourceAsset = asset?.value ?? AVURLAsset(url: url, options: Self.avFoundationAssetOptions(for: sourceInformation))
+                let sourceFormat: CMFormatDescription?
+                do {
+                    sourceFormat = try await Self.uniqueSourceVideoFormatDescription(
+                        in: sourceAsset,
+                        matching: bridgeFormat,
+                        allowsSourceOnlyLhvC: openedInfo.isMVHEVC,
+                        allowsSameFileHvcCReconstruction: asset == nil && openedInfo.isMVHEVC
+                    )
+                } catch {
+                    if openedInfo.isMVHEVC { throw error }
+                    sourceFormat = nil
                 }
-                if let cachedHit {
-                    if let preservedFormat = cachedHit.preservedFormat {
-                        guard managed.mutateIfCurrent(operationGeneration, { info in
-                            self.sourceFormatDescription = preservedFormat
-                            info = Self.infoByPreservingSourceFormat(info, sourceFormat: preservedFormat)
-                        }) else { throw CancellationError() }
-                    } else {
-                        if cachedHit.appleImmersiveMismatch { throw PlaybackProviderError.appleImmersivePayloadMismatch }
-                        guard managed.mutateIfCurrent(operationGeneration, { info in
-                            info = Self.infoByClassifyingDeliveredDescription(info, format: bridgeFormat)
-                        }) else { throw CancellationError() }
-                    }
-                } else {
-                    let sourceAsset = asset?.value ?? AVURLAsset(url: url, options: Self.avFoundationAssetOptions(for: sourceInformation))
-                    let sourceFormat: CMFormatDescription?
+                let appleImmersiveClassificationFormat: CMFormatDescription?
+                if sourceFormat == nil, asset == nil {
                     do {
-                        sourceFormat = try await Self.uniqueSourceVideoFormatDescription(
-                            in: sourceAsset,
-                            matching: bridgeFormat,
-                            allowsSourceOnlyLhvC: openedInfo.isMVHEVC,
-                            allowsSameFileHvcCReconstruction: asset == nil && openedInfo.isMVHEVC
-                        )
+                        appleImmersiveClassificationFormat = try await Self.uniqueAppleImmersiveSourceFormatMetadata(in: sourceAsset, matching: bridgeFormat)
                     } catch {
                         if openedInfo.isMVHEVC { throw error }
-                        sourceFormat = nil
-                    }
-                    let appleImmersiveClassificationFormat: CMFormatDescription?
-                    if sourceFormat == nil, asset == nil {
-                        do {
-                            appleImmersiveClassificationFormat = try await Self.uniqueAppleImmersiveSourceFormatMetadata(in: sourceAsset, matching: bridgeFormat)
-                        } catch {
-                            if openedInfo.isMVHEVC { throw error }
-                            appleImmersiveClassificationFormat = nil
-                        }
-                    } else {
                         appleImmersiveClassificationFormat = nil
                     }
-                    if let sourceFormat {
-                        let preservedFormat = try Self.formatByPreservingSourceSignals(sourceFormat, on: bridgeFormat)
-                        guard managed.mutateIfCurrent(operationGeneration, { info in
-                            self.sourceFormatDescription = preservedFormat
-                            self.cachedSourceFormatProbe = CachedSourceFormatProbe(
-                                url: url,
-                                assetIdentity: assetIdentity,
-                                bridgeFormat: bridgeFormat,
-                                preservedFormat: preservedFormat,
-                                appleImmersiveMismatch: false
-                            )
-                            info = Self.infoByPreservingSourceFormat(info, sourceFormat: preservedFormat)
-                        }) else { throw CancellationError() }
-                    } else {
-                        let isMismatch = appleImmersiveClassificationFormat != nil
-                        managed.lock.withLock {
-                            self.cachedSourceFormatProbe = CachedSourceFormatProbe(
-                                url: url,
-                                assetIdentity: assetIdentity,
-                                bridgeFormat: bridgeFormat,
-                                preservedFormat: nil,
-                                appleImmersiveMismatch: isMismatch
-                            )
-                        }
-                        if isMismatch { throw PlaybackProviderError.appleImmersivePayloadMismatch }
-                        guard managed.mutateIfCurrent(operationGeneration, { info in
-                            info = Self.infoByClassifyingDeliveredDescription(info, format: bridgeFormat)
-                        }) else { throw CancellationError() }
-                    }
+                } else {
+                    appleImmersiveClassificationFormat = nil
+                }
+                if let sourceFormat {
+                    let preservedFormat = try Self.formatByPreservingSourceSignals(sourceFormat, on: bridgeFormat)
+                    guard managed.mutateIfCurrent(operationGeneration, { info in
+                        self.sourceFormatDescription = preservedFormat
+                        info = Self.infoByPreservingSourceFormat(info, sourceFormat: preservedFormat)
+                    }) else { throw CancellationError() }
+                } else {
+                    if appleImmersiveClassificationFormat != nil { throw PlaybackProviderError.appleImmersivePayloadMismatch }
+                    guard managed.mutateIfCurrent(operationGeneration, { info in
+                        info = Self.infoByClassifyingDeliveredDescription(info, format: bridgeFormat)
+                    }) else { throw CancellationError() }
                 }
             }
             try Task.checkCancellation()

@@ -464,32 +464,6 @@ struct PlaybackPerformanceBenchmarkTests {
     }
 
     @Test
-    func diagnosticsStoreFastPathSkipsAutoclosureWhenUnobserved() {
-        let store = PlaybackDiagnosticsStore()
-        #expect(!store.hasEventListeners)
-        var evaluated = false
-        store.emit(kind: "bench.unobserved", details: {
-            evaluated = true
-            return ["k": "v"]
-        }())
-        #expect(!evaluated)
-        let received = Mutex<[PlaybackDebugEvent]>([])
-        let observerID = store.addEventObserver { event in
-            received.withLock { $0.append(event) }
-        }
-        #expect(store.hasEventListeners)
-        store.emit(kind: "bench.observed", details: {
-            evaluated = true
-            return ["k": "v"]
-        }())
-        #expect(evaluated)
-        #expect(received.withLock { $0.count } == 1)
-        #expect(received.withLock { $0.first?.details["k"] } == "v")
-        store.removeEventObserver(observerID)
-        #expect(!store.hasEventListeners)
-    }
-
-    @Test
     func zeroCopySamplesRemainValidAfterReaderDestruction() throws {
         let h264URL = try materializeBase64Fixture("video-h264-late-start-600s.ts.base64", suffix: "ts")
         defer { try? FileManager.default.removeItem(at: h264URL) }

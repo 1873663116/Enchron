@@ -1,6 +1,5 @@
 import AVFoundation
 import CoreVideo
-import Foundation
 import Metal
 import RealityKit
 import VideoToolbox
@@ -28,7 +27,6 @@ final class VideoReflectionTextureSource {
     var onEvent: (@MainActor (Event) -> Void)?
 
     private var engine: Engine?
-    private var prepareTask: Task<Void, Never>?
     private var pendingEncode: Engine.PendingEncode?
 
     struct Preparation: Equatable {
@@ -38,56 +36,26 @@ final class VideoReflectionTextureSource {
         var pixelFormat: MTLPixelFormat
     }
 
-    func prewarm() {
-        guard failure == nil, engine == nil, prepareTask == nil else { return }
-        do {
-            let texture = try ensureTextureResources()
-            prepareTask = Task.detached(priority: .utility) { [weak self] in
-                do {
-                    let built = try Engine(texture: texture)
-                    await MainActor.run { [weak self] in
-                        guard let self else { return }
-                        self.prepareTask = nil
-                        guard self.failure == nil else { return }
-                        built.onPending = { [weak self] pending in
-                            self?.encodePending(pending)
-                        }
-                        built.onFailure = { [weak self] message in
-                            self?.failure = message
-                            self?.onEvent?(.failed(message))
-                        }
-                        self.engine = built
-                    }
-                } catch {
-                    let message = String(describing: error)
-                    await MainActor.run { [weak self] in
-                        guard let self else { return }
-                        self.prepareTask = nil
-                        self.failure = message
-                        self.onEvent?(.failed(message))
-                    }
-                }
-            }
-        } catch {
-            let message = String(describing: error)
-            failure = message
-            onEvent?(.failed(message))
-        }
-    }
-
+    /// Per-update entry point. Returns immediately; the pixel transfer and
+    /// Metal encoding run on the engine's serial queue so the update loop
+    /// never blocks on VideoToolbox.
     func refresh(from renderer: AVSampleBufferVideoRenderer) {
         guard failure == nil else { return }
-        guard let engine else {
-            prewarm()
-            return
+        if engine == nil {
+            do {
+                try prepare()
+            } catch {
+                let message = String(describing: error)
+                failure = message
+                onEvent?(.failed(message))
+                return
+            }
         }
-        engine.enqueue(renderer)
+        engine?.enqueue(renderer)
     }
 
-    private func ensureTextureResources() throws -> LowLevelTexture {
-        if let lowLevelTexture {
-            return lowLevelTexture
-        }
+    private func prepare() throws {
+        guard lowLevelTexture == nil else { return }
         var descriptor = LowLevelTexture.Descriptor()
         descriptor.textureType = .type2D
         descriptor.arrayLength = 1
@@ -106,9 +74,22 @@ final class VideoReflectionTextureSource {
             mipmapLevelCount: descriptor.mipmapLevelCount,
             pixelFormat: descriptor.pixelFormat
         )
-        return texture
+        let engine = try Engine(texture: texture)
+        engine.onPending = { [weak self] pending in
+            self?.encodePending(pending)
+        }
+        engine.onFailure = { [weak self] message in
+            self?.failure = message
+            self?.onEvent?(.failed(message))
+        }
+        self.engine = engine
     }
 
+    /// Runs on the main queue, right after the engine's background work
+    /// produced a scaled source texture. Keeping `replace` + encode + commit
+    /// here preserves RealityKit's update→render ordering: the texture write
+    /// lands between scene updates instead of racing the render pass that
+    /// samples it.
     private func encodePending(_ pending: Engine.PendingEncode) {
         guard let engine else { return }
         pendingEncode = pending
@@ -126,30 +107,11 @@ final class VideoReflectionTextureSource {
         pendingEncode = nil
     }
 
-    private nonisolated final class PipelineCache: @unchecked Sendable {
-        static let shared = PipelineCache()
-        private let lock = NSLock()
-        private var cachedDeviceID: UInt64?
-        private var cachedPipeline: MTLComputePipelineState?
-
-        func pipeline(for device: MTLDevice, shaderSource: String) throws -> MTLComputePipelineState {
-            let deviceID = device.registryID
-            if let existing = lock.withLock({ cachedDeviceID == deviceID ? cachedPipeline : nil }) {
-                return existing
-            }
-            let library = try device.makeLibrary(source: shaderSource, options: nil)
-            guard let function = library.makeFunction(name: "reflectionClamp") else {
-                throw ReflectionError.pipelineMissing("reflectionClamp")
-            }
-            let compiled = try device.makeComputePipelineState(function: function)
-            lock.withLock {
-                cachedDeviceID = deviceID
-                cachedPipeline = compiled
-            }
-            return compiled
-        }
-    }
-
+    /// Owns the VideoToolbox transfer and the scaled-source wrapping on a
+    /// dedicated serial queue. The Metal encode against the LowLevelTexture
+    /// is handed back to the main queue (`PendingEncode`) so the texture
+    /// write is committed between scene updates instead of racing the render
+    /// pass that samples it.
     private nonisolated final class Engine: @unchecked Sendable {
         struct PendingEncode: @unchecked Sendable {
             var source: MTLTexture
@@ -212,16 +174,16 @@ final class VideoReflectionTextureSource {
                 }
                 buffers.append(scaled)
             }
-            let compiledPipeline = try PipelineCache.shared.pipeline(
-                for: device,
-                shaderSource: Self.shaderSource
-            )
+            let library = try device.makeLibrary(source: Self.shaderSource, options: nil)
+            guard let function = library.makeFunction(name: "reflectionClamp") else {
+                throw ReflectionError.pipelineMissing("reflectionClamp")
+            }
             self.texture = texture
             commandQueue = queue
             textureCache = cache
             transferSession = session
             scaledBuffers = buffers
-            pipeline = compiledPipeline
+            pipeline = try device.makeComputePipelineState(function: function)
         }
 
         func enqueue(_ renderer: AVSampleBufferVideoRenderer) {

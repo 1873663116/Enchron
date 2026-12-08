@@ -684,6 +684,133 @@ private final class DrainOutcome: @unchecked Sendable {
     #expect(provider.info.formatSignaling.provenance == "AVAssetTrack.sourceFormatDescription")
 }
 
+@Test func consecutiveSeeksNeverStallOrLoseWakeupOnConstrainedRemoteDemux() throws {
+    setFFmpegLogLevel(-8)
+    let server = try RecordingRangeServer(serving: try Data(contentsOf: resilienceFixture))
+    defer { server.stop() }
+    let configuration = PBFFmpegDemuxBufferConfigurationMake(PBFFmpegDemuxBufferModeBytes, 512 * 1_024)
+    let source = try makeDemuxSource(
+        path: server.url.absoluteString,
+        isRemote: true,
+        configuration: configuration
+    )
+    defer { PBFFmpegDemuxSourceDestroy(source) }
+
+    let targets: [Double] = [
+        0.5, 7.5, 1.5, 8.2, 3.0, 6.4, 0.8, 5.2, 2.1, 8.0,
+        4.3, 1.1, 7.0, 2.8, 6.1, 0.3, 5.5, 3.7, 7.8, 1.9
+    ]
+    var error = errorBuffer()
+    for (index, target) in targets.enumerated() {
+        let seekOK = PBFFmpegDemuxSourceSeek(source, target, &error, error.count)
+        try #require(seekOK, Comment(rawValue: "seek #\(index) to \(target)s failed: \(reportedError(error))"))
+        let videoReader = try openVideoReader(on: source)
+        defer { PBFFmpegReaderDestroy(videoReader) }
+        let audioReader = try #require(PBFFmpegAudioReaderAllocate())
+        defer { PBFFmpegAudioReaderDestroy(audioReader) }
+        let audioOpenOK = PBFFmpegAudioReaderOpenWithDemuxSource(
+            audioReader,
+            source,
+            -1,
+            target,
+            &error,
+            error.count
+        )
+        try #require(audioOpenOK, Comment(rawValue: "audio reopen #\(index) failed: \(reportedError(error))"))
+
+        final class LaneOutcome: @unchecked Sendable {
+            let lock = NSLock()
+            var samples = 0
+            var errorMessage = ""
+        }
+        let videoAddress = Int(bitPattern: videoReader)
+        let audioAddress = Int(bitPattern: audioReader)
+        let videoOutcome = LaneOutcome()
+        let audioOutcome = LaneOutcome()
+        let group = DispatchGroup()
+        let videoDone = DispatchSemaphore(value: 0)
+        let audioDone = DispatchSemaphore(value: 0)
+
+        group.enter()
+        DispatchQueue.global(qos: .userInitiated).async {
+            let reader = OpaquePointer(bitPattern: videoAddress)!
+            var localError = errorBuffer()
+            var count = 0
+            var message = ""
+            for _ in 0..<6 {
+                var sample: Unmanaged<CMSampleBuffer>?
+                let result = PBFFmpegReaderCopyNextSample(reader, &sample, &localError, localError.count)
+                if result == PBFFmpegReadResultSample {
+                    _ = sample?.takeRetainedValue()
+                    count += 1
+                } else {
+                    if result == PBFFmpegReadResultError {
+                        message = reportedError(localError)
+                    }
+                    break
+                }
+            }
+            videoOutcome.lock.withLock {
+                videoOutcome.samples = count
+                videoOutcome.errorMessage = message
+            }
+            videoDone.signal()
+            group.leave()
+        }
+
+        group.enter()
+        DispatchQueue.global(qos: .userInitiated).async {
+            let reader = OpaquePointer(bitPattern: audioAddress)!
+            var localError = errorBuffer()
+            var count = 0
+            var message = ""
+            for _ in 0..<6 {
+                var sample: Unmanaged<CMSampleBuffer>?
+                var metadata = PBFFmpegAudioSampleMetadata()
+                let result = PBFFmpegAudioReaderCopyNextSample(
+                    reader,
+                    &sample,
+                    &metadata,
+                    &localError,
+                    localError.count
+                )
+                if result == PBFFmpegReadResultSample {
+                    _ = sample?.takeRetainedValue()
+                    count += 1
+                } else {
+                    if result == PBFFmpegReadResultError {
+                        message = reportedError(localError)
+                    }
+                    break
+                }
+            }
+            audioOutcome.lock.withLock {
+                audioOutcome.samples = count
+                audioOutcome.errorMessage = message
+            }
+            audioDone.signal()
+            group.leave()
+        }
+
+        let videoOK = videoDone.wait(timeout: .now() + 3) == .success
+        let audioOK = audioDone.wait(timeout: .now() + 3) == .success
+        if !videoOK || !audioOK {
+            PBFFmpegReaderCancel(videoReader)
+            PBFFmpegAudioReaderCancel(audioReader)
+        }
+        group.wait()
+        #expect(videoOK, "video reader stalled on seek #\(index) to \(target)s")
+        #expect(audioOK, "audio reader stalled on seek #\(index) to \(target)s")
+        let (vSamples, vErr) = videoOutcome.lock.withLock { (videoOutcome.samples, videoOutcome.errorMessage) }
+        let (aSamples, aErr) = audioOutcome.lock.withLock { (audioOutcome.samples, audioOutcome.errorMessage) }
+        #expect(vErr.isEmpty, Comment(rawValue: vErr))
+        #expect(aErr.isEmpty, Comment(rawValue: aErr))
+        #expect(vSamples > 0, "expected video samples after seek #\(index) to \(target)s")
+        #expect(aSamples > 0, "expected audio samples after seek #\(index) to \(target)s")
+    }
+    #expect(PBFFmpegDemuxSourceGetForwardBufferedByteCount(source) == 0)
+}
+
 private func bitmapSubtitleResilienceFixtureURL() throws -> URL {
     let encoded = try #require(
         Bundle.module.url(

@@ -832,181 +832,87 @@ enum PlaybackSubtitlePlacement { static let panoramaScreenDistance: Float = 2.2
     }
 }
 @MainActor
-final class PlaybackSubtitleSurface {
-    private static let unitQuadMesh: MeshResource = .generatePlane(width: 1, height: 1)
-    let entity = Entity()
+final class PlaybackSubtitleSurface { let entity = Entity()
     private var texture: TextureResource?
     private var textureSize = SIMD2<Int>(repeating: 0)
-    private var material: UnlitMaterial?
-    private var hasModelComponent = false
-    private var sortGroupUsesMainWindow: Bool?
     private var lastRejectedFrame: String?
     private var changeIdentifier: UInt64?
     private var layout: PlaybackSubtitleLayout?
-    private(set) var modelComponentWriteCount = 0
-
     func update(
-        on videoEntity: Entity,
-        presentation: PlaybackPresentation,
-        screenSize: SIMD2<Float>,
-        reservedBottomFraction: Float,
-        frame: PlaybackSubtitleFrame?,
-        emitEnablementWrite: (String) -> Void = { _ in }
-    ) {
-        guard let frame, frame.contentWidth > 0, frame.contentHeight > 0, frame.canvasWidth > 0, frame.canvasHeight > 0 else {
-            if frame == nil {
-                setEnabled(
-                    false,
-                    writer: "PlaybackSubtitleSurface.update.noFrame",
-                    emit: emitEnablementWrite
-                )
+                on videoEntity: Entity,
+                presentation: PlaybackPresentation,
+                screenSize: SIMD2<Float>,
+                reservedBottomFraction: Float,
+                frame: PlaybackSubtitleFrame?,
+                emitEnablementWrite: (String) -> Void = { _ in }
+                ) { guard let frame, frame.contentWidth > 0, frame.contentHeight > 0, frame.canvasWidth > 0, frame.canvasHeight > 0 else { if frame == nil { setEnabled( false,
+                writer: "PlaybackSubtitleSurface.update.noFrame", emit: emitEnablementWrite )
                 changeIdentifier = nil
                 layout = nil
             }
             return
         }
-        let nextLayout = PlaybackSubtitlePlacement.resolve(
-            frame: frame,
-            presentation: presentation,
-            screenSize: screenSize,
-            reservedBottomFraction: reservedBottomFraction
+        let nextLayout = PlaybackSubtitlePlacement.resolve( frame: frame, presentation: presentation, screenSize: screenSize, reservedBottomFraction: reservedBottomFraction
         )
         let frameChanged = changeIdentifier != frame.changeIdentifier
-        let presentationChanged = sortGroupUsesMainWindow != presentation.usesMainWindow
-        guard frameChanged || layout != nextLayout || presentationChanged else { return }
-        var textureObjectChanged = false
-        if frameChanged {
-            guard let image = Self.image(frame) else {
-                report(
-                    "imageFailure",
-                    frame: frame,
-                    detail: "byteCount=\(frame.premultipliedBGRA.count)",
-                    emit: emitEnablementWrite
+        guard frameChanged || layout != nextLayout else { return }
+        if frameChanged { guard let image = Self.image(frame) else { report( "imageFailure", frame: frame, detail: "byteCount=\(frame.premultipliedBGRA.count)", emit: emitEnablementWrite
                 )
-                setEnabled(
-                    false,
-                    writer: "PlaybackSubtitleSurface.update.imageFailure",
-                    emit: emitEnablementWrite
+                setEnabled( false, writer: "PlaybackSubtitleSurface.update.imageFailure", emit: emitEnablementWrite
                 )
                 return
             }
             let nextSize = SIMD2(frame.contentWidth, frame.contentHeight)
-            do {
-                if let texture, textureSize == nextSize {
-                    try texture.replace(
-                        withImage: image,
-                        options: .init(semantic: .color)
-                    )
-                } else {
-                    texture = try TextureResource(
-                        image: image,
-                        options: .init(semantic: .color)
-                    )
+            do { if let texture, textureSize == nextSize { try texture.replace( withImage: image, options: .init(semantic: .color)
+                                                                                                                 )
+                } else { texture = try TextureResource( image: image, options: .init(semantic: .color)
+                                                                                     )
                     textureSize = nextSize
-                    textureObjectChanged = true
                 }
-            } catch {
-                report(
-                    "textureFailure",
-                    frame: frame,
-                    detail: "error=\(error.localizedDescription)",
-                    emit: emitEnablementWrite
+            } catch { report( "textureFailure", frame: frame, detail: "error=\(error.localizedDescription)", emit: emitEnablementWrite
                 )
-                setEnabled(
-                    false,
-                    writer: "PlaybackSubtitleSurface.update.textureFailure",
-                    emit: emitEnablementWrite
+                setEnabled( false, writer: "PlaybackSubtitleSurface.update.textureFailure", emit: emitEnablementWrite
                 )
                 return
             }
         }
         guard let texture else { return }
-        let nextName = "Enchron.ActiveSubtitleFrame.\(frame.kind.rawValue)"
-        if entity.name != nextName {
-            entity.name = nextName
-        }
-        if hasModelComponent == false || textureObjectChanged {
-            var nextMaterial: UnlitMaterial
-            if var existing = material {
-                existing.color.texture = .init(texture)
-                nextMaterial = existing
-            } else {
-                var created = UnlitMaterial(texture: texture)
-                created.blending = .transparent(opacity: .init(scale: 1))
-                created.writesDepth = false
-                nextMaterial = created
-            }
-            material = nextMaterial
-            entity.components.set(ModelComponent(
-                mesh: Self.unitQuadMesh,
-                materials: [nextMaterial]
+        entity.name = "Enchron.ActiveSubtitleFrame.\(frame.kind.rawValue)"
+        if frameChanged || layout?.size != nextLayout.size { var material = UnlitMaterial(texture: texture)
+            material.blending = .transparent(opacity: .init(scale: 1))
+            material.writesDepth = false
+            entity.components.set(ModelComponent( mesh: .generatePlane(width: nextLayout.size.x, height: nextLayout.size.y), materials: [material]
             ))
-            hasModelComponent = true
-            modelComponentWriteCount += 1
         }
-        let nextScale = SIMD3<Float>(nextLayout.size.x, nextLayout.size.y, 1)
-        if entity.scale != nextScale {
-            entity.scale = nextScale
-        }
-        if sortGroupUsesMainWindow != presentation.usesMainWindow {
-            if presentation.usesMainWindow {
-                entity.components.set(
-                    ModelSortGroupComponent(
-                        group: .planarUIInline,
-                        order: WindowPlaybackSurfaceGeometry.subtitleSortOrder
-                    )
+        if presentation.usesMainWindow { entity.components.set( ModelSortGroupComponent( group: .planarUIInline, order: WindowPlaybackSurfaceGeometry.subtitleSortOrder
                 )
-            } else {
-                entity.components.remove(ModelSortGroupComponent.self)
-            }
-            sortGroupUsesMainWindow = presentation.usesMainWindow
+            )
+        } else { entity.components.remove(ModelSortGroupComponent.self)
         }
-        if entity.parent !== videoEntity {
-            videoEntity.addChild(entity)
-        }
-        if entity.position != nextLayout.position {
-            entity.position = nextLayout.position
-        }
+        if entity.parent !== videoEntity { videoEntity.addChild(entity) }
+        entity.position = nextLayout.position
 #if DEBUG
-        let localExtent = entity.visualBounds(recursive: false, relativeTo: entity).extents
-        let extent = SIMD3<Float>(
-            localExtent.x * entity.scale.x,
-            localExtent.y * entity.scale.y,
-            localExtent.z * entity.scale.z
-        )
+        let extent = entity.visualBounds(recursive: false, relativeTo: entity).extents
         let pixelAspect = (extent.x / Float(frame.contentWidth)) / (extent.y / Float(frame.contentHeight))
-        emitEnablementWrite(
-            "subtitlePixelMapping presentation=\(presentation.rawValue) kind=\(frame.kind.rawValue)"
+        emitEnablementWrite( "subtitlePixelMapping presentation=\(presentation.rawValue) kind=\(frame.kind.rawValue)"
                 + " canvas=\(frame.canvasWidth)x\(frame.canvasHeight)"
                 + " content=\(frame.contentWidth)x\(frame.contentHeight)"
                 + " extent=\(extent.x)x\(extent.y) pixelAspect=\(pixelAspect)"
         )
 #endif
-        setEnabled(
-            true,
-            writer: "PlaybackSubtitleSurface.update.frameReady",
-            emit: emitEnablementWrite
+        setEnabled( true, writer: "PlaybackSubtitleSurface.update.frameReady", emit: emitEnablementWrite
         )
         changeIdentifier = frame.changeIdentifier
         layout = nextLayout
         lastRejectedFrame = nil
     }
-
-    func remove(emitEnablementWrite: (String) -> Void = { _ in }) {
-        entity.removeFromParent()
+    func remove(emitEnablementWrite: (String) -> Void = { _ in }) { entity.removeFromParent()
         entity.components.remove(ModelComponent.self)
         entity.components.remove(ModelSortGroupComponent.self)
-        entity.scale = .one
-        setEnabled(
-            false,
-            writer: "PlaybackSubtitleSurface.remove",
-            emit: emitEnablementWrite
+        setEnabled( false, writer: "PlaybackSubtitleSurface.remove", emit: emitEnablementWrite
         )
         texture = nil
         textureSize = .zero
-        material = nil
-        hasModelComponent = false
-        sortGroupUsesMainWindow = nil
         changeIdentifier = nil
         layout = nil
     }

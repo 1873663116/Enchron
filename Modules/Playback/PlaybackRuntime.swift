@@ -7,53 +7,6 @@ import Observation
 import OSLog
 import PlaybackCore
 
-@Observable
-@MainActor
-public final class PlaybackTimelineState {
-    public fileprivate(set) var playbackPosition = PlaybackModel.PlaybackPosition(seconds: 0, duration: 0)
-    @ObservationIgnored private var latestPosition = PlaybackModel.PlaybackPosition(seconds: 0, duration: 0)
-
-    public init() {}
-
-    public func peekPosition() -> PlaybackModel.PlaybackPosition {
-        latestPosition
-    }
-
-    fileprivate func update(_ next: PlaybackModel.PlaybackPosition) {
-        latestPosition = next
-        guard playbackPosition != next else { return }
-        playbackPosition = next
-    }
-}
-
-@Observable
-@MainActor
-public final class PlaybackTelemetryState {
-    public fileprivate(set) var diagnostics = PlaybackDiagnostics()
-
-    public init() {}
-
-    fileprivate func update(_ next: PlaybackDiagnostics) {
-        diagnostics = next
-    }
-
-    fileprivate func setCurrentSeconds(_ seconds: Double) {
-        diagnostics.currentSeconds = seconds
-    }
-}
-
-@Observable
-@MainActor
-public final class PlaybackSpectrumState {
-    public fileprivate(set) var frame: AudioSpectrumFrame = .silent
-
-    public init() {}
-
-    fileprivate func update(_ next: AudioSpectrumFrame) {
-        frame = next
-    }
-}
-
 #if DEBUG
 private final class PlaybackSwitchRendererSampleForwarder:
     PlaybackSwitchRendererSampleSink,
@@ -204,13 +157,7 @@ public final class PlaybackRuntime: PlaybackRuntimeControlling {
     public func noteForegroundReturn() {
         foregroundReturnRevision &+= 1
     }
-    @ObservationIgnored public let timelineState = PlaybackTimelineState()
-    @ObservationIgnored public let telemetryState = PlaybackTelemetryState()
-    @ObservationIgnored public let spectrumState = PlaybackSpectrumState()
-    public private(set) var playbackPosition: PlaybackModel.PlaybackPosition {
-        get { timelineState.playbackPosition }
-        set { timelineState.update(newValue) }
-    }
+    public private(set) var playbackPosition = PlaybackModel.PlaybackPosition(seconds: 0, duration: 0)
     public private(set) var currentPlaybackSpeed = PlaybackModel.PlaybackSpeed.default
     public private(set) var currentLaunchRequest: PlaybackLaunchRequest?
     public var currentPlaybackURL: URL? { currentLaunchRequest?.url }
@@ -253,16 +200,7 @@ public final class PlaybackRuntime: PlaybackRuntimeControlling {
     public func clearStreamDisplayCriteria() {
         displayCriteria.clear()
     }
-    public private(set) var diagnostics: PlaybackDiagnostics {
-        get { telemetryState.diagnostics }
-        set { telemetryState.update(newValue) }
-    }
-    public private(set) var resolvedMediaProfile: PlaybackModel.MediaProfile?
-    public private(set) var resolvedLightSpillGamma: Float = 1
-    public private(set) var resolvedUnmetCapabilities: [UnmetCapability] = []
-    public private(set) var isDiagnosticsStalled = false
-    @ObservationIgnored private var resolvedVideoBitDepth: Int = 0
-    @ObservationIgnored private var observedDisplayedPixelFormat: OSType?
+    public private(set) var diagnostics = PlaybackDiagnostics()
     public private(set) var availableAudioTracks: [PlaybackModel.AudioTrack] = []
     public private(set) var currentAudioTrackID: String?
     public private(set) var availableSubtitleTracks: [PlaybackModel.SubtitleTrack] = []
@@ -275,10 +213,7 @@ public final class PlaybackRuntime: PlaybackRuntimeControlling {
     public private(set) var didEndNaturally = false
     public private(set) var mediaFormatIsKnown = false
     public private(set) var mediaKind: PlaybackMediaKind = .video
-    public private(set) var audioSpectrumFrame: AudioSpectrumFrame {
-        get { spectrumState.frame }
-        set { spectrumState.update(newValue) }
-    }
+    public private(set) var audioSpectrumFrame: AudioSpectrumFrame = .silent
     var videoRendererIsPublished = false
     public private(set) var attachedPresentation: PlaybackPresentation?
     public var attachedRealityViewID: String? { attachment?.realityViewID }
@@ -391,7 +326,9 @@ public final class PlaybackRuntime: PlaybackRuntimeControlling {
         return selectedStereoLayout
     }
     public var unmetCapabilities: [UnmetCapability] {
-        resolvedUnmetCapabilities
+        UnmetCapability.all(
+            from: Self.capabilityFacts(from: diagnostics)
+        )
     }
     public var activeMediaFormatProvenance: MediaFormatProvenance {
         usesSourceFormat ? .source : .userOverride
@@ -440,19 +377,13 @@ public final class PlaybackRuntime: PlaybackRuntimeControlling {
         usesSourceFormat && sourceVideoContentKind == .spatialVideo
     }
     public var displayMediaProfile: PlaybackModel.MediaProfile? {
-        resolvedMediaProfile ?? prefetchedMetadata?.mediaProfile
+        profile(from: diagnostics) ?? prefetchedMetadata?.mediaProfile
     }
     public var displayFileSizeInBytes: Int64? { prefetchedMetadata?.fileSizeInBytes }
     public var isHDRContent: Bool { displayMediaProfile?.hdrType != .sdr }
 
     public var isWaitingForData: Bool {
-        productLifecycle == .loading || isDiagnosticsStalled
-    }
-
-    public func setObservedDisplayedPixelFormat(_ format: OSType?) {
-        guard observedDisplayedPixelFormat != format else { return }
-        observedDisplayedPixelFormat = format
-        refreshResolvedLightSpillGamma()
+        productLifecycle == .loading || diagnostics.readinessState == "stalled"
     }
 
     private let audioSessionLifecycle: PlaybackAudioSessionLifecycle
@@ -613,7 +544,6 @@ public final class PlaybackRuntime: PlaybackRuntimeControlling {
         }
         prefetchedMetadata = request.initialMetadata
         diagnostics = PlaybackDiagnostics()
-        resetSlowDiagnosticsState()
         playbackPosition = .init(seconds: 0, duration: 0)
         currentPlaybackSpeed = .default
         presentationState = .placeholder
@@ -781,7 +711,6 @@ public final class PlaybackRuntime: PlaybackRuntimeControlling {
         seekIsInProgress = false
         presentationState = .placeholder
         diagnostics = PlaybackDiagnostics()
-        resetSlowDiagnosticsState()
         playbackPosition = .init(seconds: 0, duration: 0)
         currentPlaybackSpeed = .default
         startsWhenAttached = false
@@ -813,7 +742,6 @@ public final class PlaybackRuntime: PlaybackRuntimeControlling {
 
     public func applyPrefetchedMetadata(_ metadata: PlaybackMediaMetadata) {
         prefetchedMetadata = prefetchedMetadata?.merging(with: metadata) ?? metadata
-        refreshResolvedLightSpillGamma()
     }
 
     public func setSessionLifecycleHandler(
@@ -3106,7 +3034,6 @@ public final class PlaybackRuntime: PlaybackRuntimeControlling {
         updateActiveSessionID(nil)
         currentLaunchRequest = nil
         prefetchedMetadata = nil
-        resetSlowDiagnosticsState()
         availableAudioTracks = []
         currentAudioTrackID = nil
         availableSubtitleTracks = []
@@ -3439,7 +3366,7 @@ public final class PlaybackRuntime: PlaybackRuntimeControlling {
                 continuity.logicalPosition.seconds
             )
         )
-        telemetryState.setCurrentSeconds(continuity.logicalPosition.seconds)
+        diagnostics.currentSeconds = continuity.logicalPosition.seconds
         let endedSessionID = activeSessionID
         Task { @MainActor [weak self] in
             guard let self,
@@ -4112,13 +4039,13 @@ public final class PlaybackRuntime: PlaybackRuntimeControlling {
         }
     }
 
-    func receive(_ diagnostics: PlaybackDiagnostics) {
+    private func receive(_ diagnostics: PlaybackDiagnostics) {
         refreshDisplayCriteria()
         recordActualPlayback(until: diagnostics.currentSeconds)
-        telemetryState.update(diagnostics)
+        self.diagnostics = diagnostics
         if let cutover = currentCutoverSnapshot(),
            case .ended(let continuity) = cutover.delivery.continuity {
-            telemetryState.setCurrentSeconds(continuity.logicalPosition.seconds)
+            self.diagnostics.currentSeconds = continuity.logicalPosition.seconds
             playbackPosition = .init(
                 seconds: continuity.logicalPosition.seconds,
                 duration: max(
@@ -4132,7 +4059,6 @@ public final class PlaybackRuntime: PlaybackRuntimeControlling {
                 duration: diagnostics.durationSeconds
             )
         }
-        synchronizeSlowDiagnosticsState(from: diagnostics)
         emitPlaybackObservation(
             .diagnostics(
                 position: playbackPosition,
@@ -4140,67 +4066,19 @@ public final class PlaybackRuntime: PlaybackRuntimeControlling {
             )
         )
         guard let request = currentLaunchRequest,
-              let profile = resolvedMediaProfile else { return }
+              let profile = profile(from: diagnostics) else { return }
         guard profile != lastResolvedProfile else { return }
         lastResolvedProfile = profile
         onMediaProfileResolved?(request, profile)
     }
 
-    private func synchronizeSlowDiagnosticsState(from diagnostics: PlaybackDiagnostics) {
-        let nextProfile = profile(from: diagnostics)
-        if resolvedMediaProfile != nextProfile {
-            resolvedMediaProfile = nextProfile
-        }
-        let nextUnmet = UnmetCapability.all(
-            from: Self.capabilityFacts(from: diagnostics)
-        )
-        if resolvedUnmetCapabilities != nextUnmet {
-            resolvedUnmetCapabilities = nextUnmet
-        }
-        let nextStalled = diagnostics.readinessState == "stalled"
-        if isDiagnosticsStalled != nextStalled {
-            isDiagnosticsStalled = nextStalled
-        }
-        resolvedVideoBitDepth = diagnostics.videoBitDepth
-        refreshResolvedLightSpillGamma()
-    }
-
-    private func resetSlowDiagnosticsState() {
-        if resolvedMediaProfile != nil {
-            resolvedMediaProfile = nil
-        }
-        if resolvedUnmetCapabilities.isEmpty == false {
-            resolvedUnmetCapabilities = []
-        }
-        if isDiagnosticsStalled {
-            isDiagnosticsStalled = false
-        }
-        resolvedVideoBitDepth = 0
-        observedDisplayedPixelFormat = nil
-        refreshResolvedLightSpillGamma()
-    }
-
-    private func refreshResolvedLightSpillGamma() {
-        let nextGamma = EnvironmentLightSpillGammaPolicy.resolve(
-            hdrType: displayMediaProfile?.hdrType,
-            videoBitDepth: resolvedVideoBitDepth,
-            displayedPixelFormat: observedDisplayedPixelFormat
-        )
-        if resolvedLightSpillGamma != nextGamma {
-            resolvedLightSpillGamma = nextGamma
-        }
-    }
-
     private func recordActualPlayback(until position: Double, at date: Date = Date()) {
-        let nextActual = actualPlaybackAccumulator.record(
+        actualPlaybackSeconds = actualPlaybackAccumulator.record(
             positionSeconds: position,
             at: date,
             isPlaying: lifecycle == .playing,
             playbackRate: currentPlaybackSpeed.value
         )
-        if actualPlaybackSeconds != nextActual {
-            actualPlaybackSeconds = nextActual
-        }
     }
 
     private func resetActualPlaybackSampling() {

@@ -235,52 +235,35 @@ public final class StreamingModel {
     }
     private func applyServerInfo(_ info: BackendServerInfo, hostID: HostID, authoritativePairing: Bool) {
         guard let index = hosts.firstIndex(where: { $0.id == hostID }) else { return }
-        if hosts[index].reachability != .online { hosts[index].reachability = .online }
+        hosts[index].reachability = .online
         if authoritativePairing {
-            let nextPairing: PairingState = info.pairStatus == 1 ? .paired : .unpaired
-            if hosts[index].pairing != nextPairing { hosts[index].pairing = nextPairing }
-        } else if case .unknown = hosts[index].pairing {
-            hosts[index].pairing = .unpaired
-        }
-        let storedIndex = storedHosts.firstIndex(where: { $0.hostID == hostID })
-        let userProvidedName = storedIndex.map { storedHosts[$0].hasUserProvidedName } ?? false
-        if !info.name.isEmpty, !userProvidedName, hosts[index].name != info.name {
+            hosts[index].pairing = info.pairStatus == 1 ? .paired : .unpaired
+        } else if case .unknown = hosts[index].pairing { hosts[index].pairing = .unpaired }
+        if !info.name.isEmpty,
+           !(storedHosts.first(where: { $0.hostID == hostID })?.hasUserProvidedName ?? false) {
             hosts[index].name = info.name
         }
-        let nextRemoteSession = RemoteSessionInfo(currentGame: info.currentGame, rawState: info.state)
-        if hosts[index].remoteSession != nextRemoteSession {
-            hosts[index].remoteSession = nextRemoteSession
-        }
-        if let storedIndex {
-            let existing = storedHosts[storedIndex]
-            let nextHasPairing = authoritativePairing ? (info.pairStatus == 1) : existing.hasPairingRecord
-            let nextName = (authoritativePairing && !existing.hasUserProvidedName && !info.name.isEmpty)
-                ? info.name
-                : existing.name
-            let metadataChanged = existing.lastReachability != .online
-                || existing.lastRemoteState != info.state
-                || existing.lastCurrentGame != info.currentGame
-                || existing.serverCodecModeSupport != info.serverCodecModeSupport
-                || existing.hasPairingRecord != nextHasPairing
-                || existing.name != nextName
-                || existing.lastSeenAt == nil
-            guard metadataChanged else { return }
-            let seenAt = Date()
+        hosts[index].remoteSession = RemoteSessionInfo(currentGame: info.currentGame, rawState: info.state)
+        if let storedIndex = storedHosts.firstIndex(where: { $0.hostID == hostID }) {
             storedHosts[storedIndex].lastReachability = .online
             storedHosts[storedIndex].lastRemoteState = info.state
             storedHosts[storedIndex].lastCurrentGame = info.currentGame
-            storedHosts[storedIndex].lastSeenAt = seenAt
+            storedHosts[storedIndex].lastSeenAt = Date()
             storedHosts[storedIndex].serverCodecModeSupport = info.serverCodecModeSupport
-            storedHosts[storedIndex].hasPairingRecord = nextHasPairing
-            storedHosts[storedIndex].name = nextName
-            _ = hostStore.update(id: existing.id) { record in
+            _ = hostStore.update(id: storedHosts[storedIndex].id) { record in
                 record.lastReachability = .online
                 record.lastRemoteState = info.state
                 record.lastCurrentGame = info.currentGame
-                record.lastSeenAt = seenAt
+                record.lastSeenAt = Date()
                 record.serverCodecModeSupport = info.serverCodecModeSupport
-                record.hasPairingRecord = nextHasPairing
-                record.name = nextName
+            }
+        }
+        if authoritativePairing, let storedIndex = storedHosts.firstIndex(where: { $0.hostID == hostID }) {
+            storedHosts[storedIndex].hasPairingRecord = info.pairStatus == 1
+            if !storedHosts[storedIndex].hasUserProvidedName,
+               storedHosts[storedIndex].name != info.name, !info.name.isEmpty {
+                storedHosts[storedIndex].name = info.name
+                _ = hostStore.upsert(storedHosts[storedIndex])
             }
         }
     }
@@ -359,9 +342,7 @@ public final class StreamingModel {
 #endif
         let local = info.localAddress.flatMap { HostAddress(parsing: $0) }
         let external = info.externalAddress.flatMap { HostAddress(parsing: $0) }
-        var changed = false
         _ = hostStore.update(id: target.id) { stored in
-            let before = stored
             if stored.address != address {
                 var alternates = stored.alternateAddresses ?? []
                 if !alternates.contains(stored.address) { alternates.append(stored.address) }
@@ -370,9 +351,8 @@ public final class StreamingModel {
             }
             if let local { stored.localAddress = local }
             if let external { stored.externalAddress = external }
-            changed = stored != before
         }
-        if changed { reloadHosts() }
+        reloadHosts()
     }
     public func startDiscovery() {
         guard discoveryTask == nil else { return }

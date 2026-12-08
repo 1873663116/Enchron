@@ -12,34 +12,16 @@ final class PlaybackDebugRecorder: @unchecked Sendable {
         qos: .utility
     )
     private var eventsHandle: FileHandle?
-    private var pendingEventBytes = Data()
-    private var pendingEventFlushWorkItem: DispatchWorkItem?
     private var pendingSnapshotWorkItem: DispatchWorkItem?
     private var snapshotGeneration = 0
-    private var diagnosticEventsRing: [PlaybackDebugEvent?] = []
-    private var diagnosticEventsHead = 0
-    private var diagnosticEventsCount = 0
+    private var diagnosticEvents: [PlaybackDebugEvent] = []
     private var lastSnapshotWriteTime: UInt64 = 0
     private var isStopped = false
-    private let eventEncoder: JSONEncoder
-    private let snapshotEncoder: JSONEncoder
 
     private static let snapshotIntervalNanoseconds: UInt64 = 1_000_000_000
-    private static let maxDiagnosticEvents = 2_048
-    private static let eventFlushByteThreshold = 32_768
-    private static let eventFlushIntervalNanoseconds: UInt64 = 250_000_000
 
     init(session: SampleBufferPlaybackSession, platform: String) {
         self.session = session
-        let eventEncoder = JSONEncoder()
-        eventEncoder.dateEncodingStrategy = .iso8601
-        eventEncoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
-        self.eventEncoder = eventEncoder
-        let snapshotEncoder = JSONEncoder()
-        snapshotEncoder.dateEncodingStrategy = .iso8601
-        snapshotEncoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        self.snapshotEncoder = snapshotEncoder
-        pendingEventBytes.reserveCapacity(Self.eventFlushByteThreshold)
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("playbackcore-live-debug", isDirectory: true)
         directoryURL = root.appendingPathComponent(session.traceID, isDirectory: true)
@@ -78,8 +60,10 @@ final class PlaybackDebugRecorder: @unchecked Sendable {
     }
 
     private func writeSnapshotLocked(session: SampleBufferPlaybackSession) throws {
-        flushPendingEventBytesLocked()
-        let data = try snapshotEncoder.encode(session.debugSnapshot())
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        let data = try encoder.encode(session.debugSnapshot())
         try data.write(to: snapshotURL, options: .atomic)
         lastSnapshotWriteTime = DispatchTime.now().uptimeNanoseconds
     }
@@ -92,9 +76,6 @@ final class PlaybackDebugRecorder: @unchecked Sendable {
         queue.sync {
             guard !isStopped else { return }
             cancelPendingSnapshotLocked()
-            pendingEventFlushWorkItem?.cancel()
-            pendingEventFlushWorkItem = nil
-            flushPendingEventBytesLocked()
             if let session {
                 try? writeSnapshotLocked(session: session)
             }
@@ -111,7 +92,6 @@ final class PlaybackDebugRecorder: @unchecked Sendable {
     func diagnosticEvidenceJSON() -> String? {
         queue.sync {
             guard let session else { return nil }
-            flushPendingEventBytesLocked()
             struct Evidence: Codable {
                 let snapshot: PlaybackDebugSnapshotV1
                 let events: [PlaybackDebugEvent]
@@ -122,7 +102,7 @@ final class PlaybackDebugRecorder: @unchecked Sendable {
             return try? String(
                 decoding: encoder.encode(Evidence(
                     snapshot: session.debugSnapshot(),
-                    events: orderedDiagnosticEventsLocked()
+                    events: diagnosticEvents
                 )),
                 as: UTF8.self
             )
@@ -158,73 +138,21 @@ final class PlaybackDebugRecorder: @unchecked Sendable {
 
     private func appendLocked(_ event: PlaybackDebugEvent) {
         if Self.isDiagnosticEvent(event.kind) {
-            appendDiagnosticEventLocked(event)
+            diagnosticEvents.append(event)
         }
-        guard let data = try? eventEncoder.encode(event) else { return }
-        pendingEventBytes.append(data)
-        pendingEventBytes.append(0x0A)
-        if pendingEventBytes.count >= Self.eventFlushByteThreshold {
-            flushPendingEventBytesLocked()
-        } else {
-            schedulePendingEventFlushLocked()
-        }
-    }
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        guard var data = try? encoder.encode(event) else { return }
+        data.append(0x0A)
 
-    private func appendDiagnosticEventLocked(_ event: PlaybackDebugEvent) {
-        if diagnosticEventsRing.isEmpty {
-            diagnosticEventsRing = Array(repeating: nil, count: Self.maxDiagnosticEvents)
-        }
-        let capacity = diagnosticEventsRing.count
-        let writeIndex = (diagnosticEventsHead + diagnosticEventsCount) % capacity
-        diagnosticEventsRing[writeIndex] = event
-        if diagnosticEventsCount < capacity {
-            diagnosticEventsCount += 1
-        } else {
-            diagnosticEventsHead = (diagnosticEventsHead + 1) % capacity
-        }
-    }
-
-    private func orderedDiagnosticEventsLocked() -> [PlaybackDebugEvent] {
-        guard diagnosticEventsCount > 0 else { return [] }
-        let capacity = diagnosticEventsRing.count
-        var result: [PlaybackDebugEvent] = []
-        result.reserveCapacity(diagnosticEventsCount)
-        for offset in 0..<diagnosticEventsCount {
-            if let event = diagnosticEventsRing[(diagnosticEventsHead + offset) % capacity] {
-                result.append(event)
-            }
-        }
-        return result
-    }
-
-    private func schedulePendingEventFlushLocked() {
-        guard pendingEventFlushWorkItem == nil else { return }
-        let workItem = DispatchWorkItem { [weak self] in
-            guard let self, !self.isStopped else { return }
-            self.pendingEventFlushWorkItem = nil
-            self.flushPendingEventBytesLocked()
-        }
-        pendingEventFlushWorkItem = workItem
-        queue.asyncAfter(
-            deadline: DispatchTime(
-                uptimeNanoseconds: DispatchTime.now().uptimeNanoseconds + Self.eventFlushIntervalNanoseconds
-            ),
-            execute: workItem
-        )
-    }
-
-    private func flushPendingEventBytesLocked() {
-        pendingEventFlushWorkItem?.cancel()
-        pendingEventFlushWorkItem = nil
-        guard !pendingEventBytes.isEmpty else { return }
         do {
-            try eventsHandle?.write(contentsOf: pendingEventBytes)
+            try eventsHandle?.write(contentsOf: data)
         } catch {
             PlaybackTrace.event(
                 "debug.recorder.appendFailed error=\(error.localizedDescription)"
             )
         }
-        pendingEventBytes.removeAll(keepingCapacity: true)
     }
 
     private static func isDiagnosticEvent(_ kind: String) -> Bool {

@@ -3,106 +3,6 @@ import AVFoundation
 import CoreMedia
 import Foundation
 import SampleBufferRendering
-import Synchronization
-
-struct PendingVideoRingBuffer<Element> {
-    private var storage: [Element?]
-    private var headIndex: Int = 0
-    private(set) var count: Int = 0
-
-    init(minimumCapacity: Int = 16) {
-        let cap = Self.nextPowerOfTwo(max(minimumCapacity, 2))
-        self.storage = Array(repeating: nil, count: cap)
-    }
-
-    var isEmpty: Bool { count == 0 }
-
-    var first: Element? {
-        guard count > 0 else { return nil }
-        return storage[headIndex]
-    }
-
-    mutating func append(_ element: Element) {
-        if count == storage.count { grow() }
-        let tailIndex = (headIndex + count) & (storage.count - 1)
-        storage[tailIndex] = element
-        count += 1
-    }
-
-    @discardableResult
-    mutating func popFirst() -> Element? {
-        guard count > 0 else { return nil }
-        let element = storage[headIndex]
-        storage[headIndex] = nil
-        headIndex = (headIndex + 1) & (storage.count - 1)
-        count -= 1
-        if count == 0 { headIndex = 0 }
-        return element
-    }
-
-    mutating func removeFirst(_ k: Int) {
-        let toRemove = min(max(k, 0), count)
-        guard toRemove > 0 else { return }
-        let mask = storage.count - 1
-        for _ in 0..<toRemove {
-            storage[headIndex] = nil
-            headIndex = (headIndex + 1) & mask
-        }
-        count -= toRemove
-        if count == 0 { headIndex = 0 }
-    }
-
-    mutating func removeAll() {
-        guard count > 0 else { return }
-        let mask = storage.count - 1
-        for offset in 0..<count {
-            storage[(headIndex + offset) & mask] = nil
-        }
-        headIndex = 0
-        count = 0
-    }
-
-    @discardableResult
-    mutating func removeMatching(_ predicate: (Element) -> Bool) -> Element? {
-        guard count > 0 else { return nil }
-        if let firstElement = storage[headIndex], predicate(firstElement) {
-            return popFirst()
-        }
-        let mask = storage.count - 1
-        for offset in 1..<count {
-            let index = (headIndex + offset) & mask
-            if let candidate = storage[index], predicate(candidate) {
-                for shift in offset..<(count - 1) {
-                    let dst = (headIndex + shift) & mask
-                    let src = (headIndex + shift + 1) & mask
-                    storage[dst] = storage[src]
-                }
-                storage[(headIndex + count - 1) & mask] = nil
-                count -= 1
-                return candidate
-            }
-        }
-        return nil
-    }
-
-    private mutating func grow() {
-        let oldCapacity = storage.count
-        let newCapacity = oldCapacity * 2
-        var next: [Element?] = Array(repeating: nil, count: newCapacity)
-        let mask = oldCapacity - 1
-        for offset in 0..<count {
-            next[offset] = storage[(headIndex + offset) & mask]
-        }
-        storage = next
-        headIndex = 0
-    }
-
-    private static func nextPowerOfTwo(_ value: Int) -> Int {
-        var power = 1
-        while power < value { power <<= 1 }
-        return power
-    }
-}
 
 public final class StreamSessionCoordinator: @unchecked Sendable {
     public let sessionID: SessionID
@@ -115,7 +15,7 @@ public final class StreamSessionCoordinator: @unchecked Sendable {
     private let stateLock = NSLock()
     private var snapshotStorage: SessionSnapshot
     private var sessionEndRecorded = false
-    private var deliverQueue = DispatchQueue(label: "app.enchron.stream-session.deliver", qos: .userInteractive)
+    private var deliverQueue = DispatchQueue(label: "app.enchron.stream-session.deliver")
     private let audioSessionQueryQueue = DispatchQueue(label: "app.enchron.stream-session.audio-session")
     private let audioSessionCacheLock = NSLock()
     private var audioSessionCache: (volume: Float, channels: Int, route: String, category: String) =
@@ -126,12 +26,11 @@ public final class StreamSessionCoordinator: @unchecked Sendable {
     private var synchronizer = AVSampleBufferRenderSynchronizer()
     private var videoRenderer = AVSampleBufferVideoRenderer()
     private var videoSink: AVSampleBufferRendererInputSink
+    private let audioOutput = StreamAudioOutput()
     private var pumpTimer: DispatchSourceTimer?
     private var pumpActive = false
-    private weak var readinessRenderer: AVSampleBufferVideoRenderer?
-    private var readinessWaitStartNanoseconds: UInt64 = 0
+    private var lastPumpTickNanoseconds: UInt64 = 0
     private var maxPumpGapMilliseconds: Double = 0
-    private let audioOutput = StreamAudioOutput()
     private var renderingEventObservationActive = false
     private var graphVersion = 1
     private let videoQueueLock = NSLock()
@@ -139,28 +38,21 @@ public final class StreamSessionCoordinator: @unchecked Sendable {
         let id: UInt64
         let sample: CMSampleBuffer
         let presentationTimeUs: Int64
-        let arrivalNanoseconds: UInt64
-    }
-
-    private func popHeadLockedIfExpected(id: UInt64) -> Bool {
-        guard let current = pendingVideo.first, current.id == id else { return false }
-        _ = pendingVideo.popFirst()
-        queueDepthAtomic.store(pendingVideo.count, ordering: .releasing)
-        return true
+        let arrivalDate: Date
     }
 
     private func removePendingFrame(id: UInt64) {
         videoQueueLock.withLock {
-            _ = pendingVideo.removeMatching { $0.id == id }
-            queueDepthAtomic.store(pendingVideo.count, ordering: .releasing)
+            if let index = pendingVideo.firstIndex(where: { $0.id == id }) { pendingVideo.remove(at: index) }
         }
     }
 
-    private var pendingVideo = PendingVideoRingBuffer<PendingVideoFrame>(minimumCapacity: 16)
+    private var pendingVideo: [PendingVideoFrame] = []
     private var pendingFrameSequence: UInt64 = 0
     private static let pendingVideoLimit = 8
     private static let pendingVideoKeep = 2
     private var recoveringFromRendererFailure = false
+    private var lastReportedQueueDepth = 0
     private var lastSampledPresentedCount: Int64 = 0
     private var lastSampledVideoBytes: Int64 = 0
     private var lastSampledVideoOutcomes: (warnings: Int64, flush: Int64, requiresFlush: Int64, failed: Int64, decodeWarnings: Int64) = (0, 0, 0, 0, 0)
@@ -171,6 +63,9 @@ public final class StreamSessionCoordinator: @unchecked Sendable {
     private var didSignalHostFrameRateMismatch = false
     public var onHostFrameRateMismatch: (@Sendable () -> Void)?
     private var lastSampledAudioOutcomes: (short: Int64, long: Int64, other: Int64, underruns: Int64, overflowFrames: Int64) = (0, 0, 0, 0, 0)
+    private var lastVideoSampleNanoseconds: UInt64 = 0
+    private var lastVideoPresentationSeconds: Double = 0
+    private var lastAudioFrameNanoseconds: UInt64 = 0
     private var lastSampledGaps: (decoded: Int64, videoGap: Int64, audioGap: Int64, ptsGap: Int64) = (0, 0, 0, 0)
     private var flushingRenderer = false
     private var lastCancelledByFlushIdrAt = Date.distantPast
@@ -193,52 +88,45 @@ public final class StreamSessionCoordinator: @unchecked Sendable {
     private var counters = Counters()
     private let gamepadInput = StreamGamepadInput()
     private let mouseInput = StreamMouseInput()
-    private let surfaceBoundAtomic = Atomic<Bool>(false)
-    private let activityCodeAtomic = Atomic<UInt8>(0)
-    private let queueDepthAtomic = Atomic<Int>(0)
-    private let lastReportedQueueDepthAtomic = Atomic<Int>(0)
-    private let presentedAtomic = Atomic<Int64>(0)
-    private let lastPresentedTimestampMsAtomic = Atomic<Int64>(-1)
-    private let framesEnqueuedWithoutSurfaceAtomic = Atomic<Int64>(0)
-    private let videoBytesAtomic = Atomic<Int64>(0)
-    private let videoFramesDecodedAtomic = Atomic<Int64>(0)
-    private let videoEnqueueWarningsAtomic = Atomic<Int64>(0)
-    private let videoEnqueueRequiresFlushAtomic = Atomic<Int64>(0)
-    private let videoEnqueueFailedAtomic = Atomic<Int64>(0)
-    private let staleFramesDroppedAtomic = Atomic<Int64>(0)
-    private let framesHeldByBufferAtomic = Atomic<Int64>(0)
-    private let bufferHoldMaxMillisecondsAtomic = Atomic<UInt64>(0)
-    private let videoGapCountAtomic = Atomic<Int64>(0)
-    private let videoGapMaxMillisecondsAtomic = Atomic<UInt64>(0)
-    private let videoPTSGapCountAtomic = Atomic<Int64>(0)
-    private let videoPTSGapMaxMillisecondsAtomic = Atomic<UInt64>(0)
-    private let lastVideoPresentationSecondsAtomic = Atomic<UInt64>(0)
-    private let lastVideoSampleNanosecondsAtomic = Atomic<UInt64>(0)
-    private let audioFramesReceivedAtomic = Atomic<Int64>(0)
-    private let audioFramesEnqueuedAtomic = Atomic<Int64>(0)
-    private let audioFramesDroppedAtomic = Atomic<Int64>(0)
-    private let audioFramesShortAtomic = Atomic<Int64>(0)
-    private let audioFramesLongAtomic = Atomic<Int64>(0)
-    private let audioFramesOtherAtomic = Atomic<Int64>(0)
-    private let audioGapCountAtomic = Atomic<Int64>(0)
-    private let audioGapMaxMillisecondsAtomic = Atomic<UInt64>(0)
-    private let lastAudioFrameNanosecondsAtomic = Atomic<UInt64>(0)
-    private let audioPeakAbsAtomic = Atomic<Int32>(0)
-    private let mouseEventsAtomic = Atomic<Int64>(0)
-    private let scrollEventsAtomic = Atomic<Int64>(0)
-    private let keyboardEventsAtomic = Atomic<Int64>(0)
-    private let gamepadEventsAtomic = Atomic<Int64>(0)
-    private let controllerFlagsAtomic = Atomic<Int32>(0)
-    private let idrRequestsAtomic = Atomic<Int64>(0)
+    private var controllerFlags: Int32 = 0
 
     private struct Counters {
+        var presented: Int64 = 0
+        var lastPresentedTimestampMs: Int64?
         var decodeRecoveries: Int64 = 0
+        var idrRequests: Int64 = 0
         var packetsReceived: Int64 = 0
         var networkDroppedFrames: Int64 = 0
         var duplicatedFrames: Int64 = 0
+        var audioFramesReceived: Int64 = 0
+        var audioPeakAbs: Int32 = 0
+        var audioFramesEnqueued: Int64 = 0
+        var audioFramesDropped: Int64 = 0
         var framesAwaitingSurface: Int64 = 0
+        var framesEnqueuedWithoutSurface: Int64 = 0
+        var videoBytes: Int64 = 0
+        var videoEnqueueWarnings: Int64 = 0
         var videoEnqueueCancelledByFlush: Int64 = 0
+        var videoEnqueueRequiresFlush: Int64 = 0
+        var videoEnqueueFailed: Int64 = 0
         var videoDecodeWarnings: Int64 = 0
+        var audioFramesShort: Int64 = 0
+        var audioFramesLong: Int64 = 0
+        var audioFramesOther: Int64 = 0
+        var videoFramesDecoded: Int64 = 0
+        var videoGapCount: Int64 = 0
+        var videoGapMaxMilliseconds: Double = 0
+        var staleFramesDropped: Int64 = 0
+        var framesHeldByBuffer: Int64 = 0
+        var bufferHoldMaxMilliseconds: Double = 0
+        var videoPTSGapCount: Int64 = 0
+        var videoPTSGapMaxMilliseconds: Double = 0
+        var audioGapCount: Int64 = 0
+        var audioGapMaxMilliseconds: Double = 0
+        var mouseEvents: Int64 = 0
+        var scrollEvents: Int64 = 0
+        var keyboardEvents: Int64 = 0
+        var gamepadEvents: Int64 = 0
     }
     private var pressedKeys: Set<UInt32> = []
     private var pressedButtons: Set<Int32> = []
@@ -250,59 +138,7 @@ public final class StreamSessionCoordinator: @unchecked Sendable {
     }
     public var binding: StreamRenderBinding { StreamRenderBinding(sessionID: sessionID, version: graphVersion, videoRenderer: videoRenderer) }
     public var snapshot: SessionSnapshot {
-        stateLock.withLock { materializedSnapshotLocked() }
-    }
-    private func materializedSnapshotLocked() -> SessionSnapshot {
-        var copy = snapshotStorage
-        copy.diagnostics.framesPresented = presentedAtomic.load(ordering: .relaxed)
-        let lastPts = lastPresentedTimestampMsAtomic.load(ordering: .relaxed)
-        copy.diagnostics.lastPresentedTimestampMs = lastPts >= 0 ? lastPts : nil
-        copy.diagnostics.duplicatedFrames = counters.duplicatedFrames
-        copy.diagnostics.queueDepth = queueDepthAtomic.load(ordering: .relaxed)
-        copy.diagnostics.idrRequests = idrRequestsAtomic.load(ordering: .relaxed)
-        copy.diagnostics.audioFramesReceived = audioFramesReceivedAtomic.load(ordering: .relaxed)
-        copy.diagnostics.audioFramesEnqueued = audioFramesEnqueuedAtomic.load(ordering: .relaxed)
-        copy.diagnostics.audioFramesDropped = audioFramesDroppedAtomic.load(ordering: .relaxed)
-        copy.input.mouseEventsSent = mouseEventsAtomic.load(ordering: .relaxed)
-        copy.input.scrollEventsSent = scrollEventsAtomic.load(ordering: .relaxed)
-        copy.input.keyboardEventsSent = keyboardEventsAtomic.load(ordering: .relaxed)
-        copy.input.gamepadEventsSent = gamepadEventsAtomic.load(ordering: .relaxed)
-        return copy
-    }
-    private static func activityCode(_ activity: StreamSessionActivity) -> UInt8 {
-        switch activity {
-        case .connecting: 0
-        case .launching: 1
-        case .waitingForVideo: 2
-        case .requestingKeyframe: 3
-        case .buffering: 4
-        case .streaming: 5
-        }
-    }
-    private static func atomicMaxDouble(_ atomic: borrowing Atomic<UInt64>, _ value: Double) {
-        let candidateBits = value.bitPattern
-        var currentBits = atomic.load(ordering: .relaxed)
-        while Double(bitPattern: currentBits) < value {
-            let (exchanged, original) = atomic.compareExchange(
-                expected: currentBits,
-                desired: candidateBits,
-                ordering: .relaxed
-            )
-            if exchanged { return }
-            currentBits = original
-        }
-    }
-    private static func atomicMaxInt32(_ atomic: borrowing Atomic<Int32>, _ value: Int32) {
-        var current = atomic.load(ordering: .relaxed)
-        while value > current {
-            let (exchanged, original) = atomic.compareExchange(
-                expected: current,
-                desired: value,
-                ordering: .relaxed
-            )
-            if exchanged { return }
-            current = original
-        }
+        stateLock.withLock { snapshotStorage }
     }
     public func start() {
         backend.videoSampleHandler = { [weak self] sample in
@@ -406,10 +242,7 @@ public final class StreamSessionCoordinator: @unchecked Sendable {
         stopRenderingEventObservation()
         videoSink.stopRenderingEventObservation()
         audioOutput.stop()
-        videoQueueLock.withLock {
-            pendingVideo.removeAll()
-            queueDepthAtomic.store(0, ordering: .releasing)
-        }
+        videoQueueLock.withLock { pendingVideo.removeAll() }
         synchronizer.setRate(0, time: synchronizer.currentTime())
         synchronizer.removeRenderer(videoRenderer, at: synchronizer.currentTime())
         StreamSessionProbes.record("audio stop session=\(sessionID.rawValue)", retention: .evidence)
@@ -430,95 +263,76 @@ public final class StreamSessionCoordinator: @unchecked Sendable {
         let sampleBytes = CMSampleBufferGetDataBuffer(sample).map {
             Int64(CMBlockBufferGetDataLength($0))
         } ?? Int64(CMSampleBufferGetTotalSampleSize(sample))
-        videoBytesAtomic.wrappingAdd(max(0, sampleBytes), ordering: .relaxed)
+        stateLock.withLock { counters.videoBytes &+= max(0, sampleBytes) }
         guard videoSampleDeliveryIsOpen else { noteFrameAwaitingSurface(); return }
         let pts = CMSampleBufferGetPresentationTimeStamp(sample)
-        let ptsSeconds = pts.seconds
-        let ptsUs = max(0, Int64((ptsSeconds * 1_000_000).rounded()))
+        let ptsUs = max(0, Int64((pts.seconds * 1_000_000).rounded()))
+        videoQueueLock.withLock {
+            pendingFrameSequence &+= 1
+            pendingVideo.append(
+                PendingVideoFrame(id: pendingFrameSequence, sample: sample, presentationTimeUs: ptsUs, arrivalDate: Date())
+            )
+        }
         let sampleTime = DispatchTime.now().uptimeNanoseconds
-        videoQueueLock.lock()
-        pendingFrameSequence &+= 1
-        pendingVideo.append(
-            PendingVideoFrame(id: pendingFrameSequence, sample: sample, presentationTimeUs: ptsUs, arrivalNanoseconds: sampleTime)
-        )
-        queueDepthAtomic.store(pendingVideo.count, ordering: .releasing)
-        videoQueueLock.unlock()
-        videoFramesDecodedAtomic.wrappingAdd(1, ordering: .relaxed)
-        recordVideoTimingSample(ptsSeconds: ptsSeconds, sampleTime: sampleTime)
+        stateLock.withLock {
+            counters.videoFramesDecoded += 1
+            let ptsSeconds = pts.seconds
+            if lastVideoPresentationSeconds > 0 {
+                let ptsGapMs = (ptsSeconds - lastVideoPresentationSeconds) * 1000
+                let nominalMs = 1000.0 / Double(max(options.frameRate, 1))
+                if ptsGapMs > nominalMs * 1.5 {
+                    counters.videoPTSGapCount += 1
+                    if ptsGapMs > counters.videoPTSGapMaxMilliseconds { counters.videoPTSGapMaxMilliseconds = ptsGapMs }
+                }
+            }
+            lastVideoPresentationSeconds = ptsSeconds
+            if lastVideoSampleNanoseconds != 0 {
+                let gapMs = Double(sampleTime - lastVideoSampleNanoseconds) / 1_000_000
+                if gapMs > 50 {
+                    counters.videoGapCount += 1
+                    if gapMs > counters.videoGapMaxMilliseconds { counters.videoGapMaxMilliseconds = gapMs }
+                }
+            }
+            lastVideoSampleNanoseconds = sampleTime
+        }
         reportQueueDepthIfNeeded()
         deliverQueue.async { [weak self] in
             self?.pumpVideoQueue()
         }
     }
-    private func recordVideoTimingSample(ptsSeconds: Double, sampleTime: UInt64) {
-        let previousPtsBits = lastVideoPresentationSecondsAtomic.exchange(ptsSeconds.bitPattern, ordering: .relaxed)
-        let previousPts = Double(bitPattern: previousPtsBits)
-        if previousPts > 0 {
-            let ptsGapMs = (ptsSeconds - previousPts) * 1000
-            let nominalMs = 1000.0 / Double(max(options.frameRate, 1))
-            if ptsGapMs > nominalMs * 1.5 {
-                videoPTSGapCountAtomic.wrappingAdd(1, ordering: .relaxed)
-                Self.atomicMaxDouble(videoPTSGapMaxMillisecondsAtomic, ptsGapMs)
-            }
-        }
-        let previousSampleTime = lastVideoSampleNanosecondsAtomic.exchange(sampleTime, ordering: .relaxed)
-        if previousSampleTime != 0 {
-            let gapMs = Double(sampleTime &- previousSampleTime) / 1_000_000
-            if gapMs > 50 {
-                videoGapCountAtomic.wrappingAdd(1, ordering: .relaxed)
-                Self.atomicMaxDouble(videoGapMaxMillisecondsAtomic, gapMs)
-            }
-        }
-    }
-    private func observeReadiness() {
-        let renderer = videoRenderer
-        if readinessRenderer === renderer { return }
-        readinessRenderer?.stopRequestingMediaData()
-        readinessRenderer = renderer
-        readinessWaitStartNanoseconds = DispatchTime.now().uptimeNanoseconds
-        renderer.requestMediaDataWhenReady(on: deliverQueue) { [weak self] in
-            guard let self else { return }
-            let now = DispatchTime.now().uptimeNanoseconds
-            if self.readinessWaitStartNanoseconds != 0 {
-                let gapMs = Double(now &- self.readinessWaitStartNanoseconds) / 1_000_000
-                if gapMs > self.maxPumpGapMilliseconds { self.maxPumpGapMilliseconds = gapMs }
-                self.readinessWaitStartNanoseconds = 0
-            }
-            self.readinessRenderer?.stopRequestingMediaData()
-            self.readinessRenderer = nil
-            self.pumpVideoQueue()
-        }
-    }
-    private func scheduleHoldTimer(remainingSeconds: Double) {
-        guard !pumpActive else { return }
-        pumpActive = true
-        let delayNanoseconds = max(Int(remainingSeconds * 1_000_000_000), 100_000)
-        let timer = DispatchSource.makeTimerSource(queue: deliverQueue)
-        timer.schedule(deadline: .now() + .nanoseconds(delayNanoseconds), leeway: .microseconds(250))
-        timer.setEventHandler { [weak self] in
-            guard let self else { return }
-            self.pumpTimer?.cancel()
-            self.pumpTimer = nil
-            self.pumpActive = false
-            self.pumpVideoQueue()
-        }
-        pumpTimer = timer
-        timer.resume()
-    }
+    private func observeReadiness() { ensurePumpScheduled() }
     private func ensurePumpScheduled() {
         deliverQueue.async { [weak self] in
-            self?.pumpVideoQueue()
+            guard let self, !self.pumpActive else { return }
+            self.pumpActive = true
+            let timer = DispatchSource.makeTimerSource(queue: self.deliverQueue)
+            self.lastPumpTickNanoseconds = 0
+            timer.schedule(deadline: .now() + .milliseconds(4), repeating: .milliseconds(4), leeway: .milliseconds(1))
+            timer.setEventHandler { [weak self] in
+                guard let self else { return }
+                let now = DispatchTime.now().uptimeNanoseconds
+                if self.lastPumpTickNanoseconds != 0 {
+                    let gapMs = Double(now - self.lastPumpTickNanoseconds) / 1_000_000
+                    if gapMs > self.maxPumpGapMilliseconds { self.maxPumpGapMilliseconds = gapMs }
+                }
+                self.lastPumpTickNanoseconds = now
+                let empty = self.videoQueueLock.withLock { self.pendingVideo.isEmpty }
+                if empty {
+                    self.pumpTimer?.cancel()
+                    self.pumpTimer = nil; self.pumpActive = false
+                    return
+                }
+                self.pumpVideoQueue()
+            }
+            self.pumpTimer = timer
+            timer.resume()
         }
     }
     private func cancelPumpTimer() {
         deliverQueue.async { [weak self] in
-            guard let self else { return }
-            self.pumpTimer?.cancel()
-            self.pumpTimer = nil
-            self.pumpActive = false
-            self.readinessRenderer?.stopRequestingMediaData()
-            self.readinessRenderer = nil
-            self.readinessWaitStartNanoseconds = 0
+            self?.pumpTimer?.cancel()
+            self?.pumpTimer = nil
+            self?.pumpActive = false
         }
     }
     private func observeRenderingEvents() {
@@ -547,8 +361,7 @@ public final class StreamSessionCoordinator: @unchecked Sendable {
     private func stopRenderingEventObservation() { renderingEventObservationActive = false; videoSink.stopRenderingEventObservation() }
     private static let surfaceBindingGrace: TimeInterval = 5
     private var videoSampleDeliveryIsOpen: Bool {
-        if surfaceBoundAtomic.load(ordering: .acquiring) { return true }
-        return stateLock.withLock {
+        stateLock.withLock {
             if surfaceBindingRevision != nil { return true }
             guard !surfaceHasBound, let videoDeliveryStartedAt else { return false }
             return Date().timeIntervalSince(videoDeliveryStartedAt)
@@ -568,6 +381,9 @@ public final class StreamSessionCoordinator: @unchecked Sendable {
         guard report.due else { return }
         StreamSessionProbes.record("frame awaiting surface session=\(sessionID.rawValue) dropped=\(report.dropped)", retention: .evidence)
     }
+    /// The window surface reports which renderer graph revision it has bound,
+    /// so video delivery can wait for a target that can consume frames; a
+    /// renderer without a target drops every sample it is fed.
     public func videoSurfaceDidBind(revision: Int) {
         var firstBind = false
         let counts: (awaitingSurface: Int64, enqueuedWithoutSurface: Int64) =
@@ -575,13 +391,11 @@ public final class StreamSessionCoordinator: @unchecked Sendable {
                 firstBind = !surfaceHasBound
                 surfaceHasBound = true
                 surfaceBindingRevision = revision
-                surfaceBoundAtomic.store(true, ordering: .releasing)
-                return (counters.framesAwaitingSurface, framesEnqueuedWithoutSurfaceAtomic.load(ordering: .relaxed))
+                return (counters.framesAwaitingSurface, counters.framesEnqueuedWithoutSurface)
             }
         let droppedBacklog = videoQueueLock.withLock { () -> Int in
             let count = pendingVideo.count
             pendingVideo.removeAll()
-            queueDepthAtomic.store(0, ordering: .releasing)
             return count
         }
         StreamSessionProbes.record(
@@ -599,7 +413,6 @@ public final class StreamSessionCoordinator: @unchecked Sendable {
         let wasBound: Bool = stateLock.withLock {
             guard surfaceBindingRevision == revision else { return false }
             surfaceBindingRevision = nil
-            surfaceBoundAtomic.store(false, ordering: .releasing)
             return true
         }
         guard wasBound else { return }
@@ -607,33 +420,25 @@ public final class StreamSessionCoordinator: @unchecked Sendable {
     }
     private func pumpVideoQueue() {
         while true {
-            let readySnapshot = videoRenderer.isReadyForMoreMediaData
-            let nowNanoseconds = DispatchTime.now().uptimeNanoseconds
             videoQueueLock.lock()
             guard let head = pendingVideo.first else { videoQueueLock.unlock(); return }
-            let holdElapsedSeconds = Double(nowNanoseconds &- head.arrivalNanoseconds) / 1_000_000_000
             if options.frameBuffer,
                pendingVideo.count <= 1,
-               holdElapsedSeconds < frameBufferHoldSeconds {
+               Date().timeIntervalSince(head.arrivalDate) < frameBufferHoldSeconds {
                 videoQueueLock.unlock()
-                framesHeldByBufferAtomic.wrappingAdd(1, ordering: .relaxed)
-                Self.atomicMaxDouble(bufferHoldMaxMillisecondsAtomic, holdElapsedSeconds * 1000)
-                scheduleHoldTimer(remainingSeconds: frameBufferHoldSeconds - holdElapsedSeconds)
+                stateLock.withLock {
+                    counters.framesHeldByBuffer += 1
+                    let held = Date().timeIntervalSince(head.arrivalDate) * 1000
+                    if held > counters.bufferHoldMaxMilliseconds { counters.bufferHoldMaxMilliseconds = held }
+                }
+                ensurePumpScheduled()
                 return
             }
-            let poppedOnPeek = readySnapshot && popHeadLockedIfExpected(id: head.id)
             videoQueueLock.unlock()
-            if !poppedOnPeek {
-                guard videoRenderer.isReadyForMoreMediaData else {
-                    if synchronizer.rate == 0 { rearmSynchronizerIfStalled() }
-                    observeReadiness()
-                    return
-                }
-            }
-            if pumpTimer != nil {
-                pumpTimer?.cancel()
-                pumpTimer = nil
-                pumpActive = false
+            guard videoRenderer.isReadyForMoreMediaData else {
+                if synchronizer.rate == 0 { rearmSynchronizerIfStalled() }
+                ensurePumpScheduled()
+                return
             }
             let sampleToEnqueue = Self.immediateTimingSample(head.sample, presentationTime: synchronizer.currentTime()) ?? head.sample
             let outcome: RendererEnqueueOutcome
@@ -642,24 +447,27 @@ public final class StreamSessionCoordinator: @unchecked Sendable {
             } catch { recoverFromRendererFailure(reason: "enqueue threw"); return }
             switch outcome {
             case .accepted:
-                if !poppedOnPeek { removePendingFrame(id: head.id) }
+                removePendingFrame(id: head.id)
                 publishActivity(.streaming)
-                presentedAtomic.wrappingAdd(1, ordering: .relaxed)
-                lastPresentedTimestampMsAtomic.store(head.presentationTimeUs / 1000, ordering: .relaxed)
-                if !surfaceBoundAtomic.load(ordering: .relaxed) {
-                    framesEnqueuedWithoutSurfaceAtomic.wrappingAdd(1, ordering: .relaxed)
+                stateLock.withLock {
+                    counters.presented += 1
+                    counters.lastPresentedTimestampMs = head.presentationTimeUs / 1000
+                    if surfaceBindingRevision == nil { counters.framesEnqueuedWithoutSurface += 1 }
+                    snapshotStorage.diagnostics.framesPresented = counters.presented
+                    snapshotStorage.diagnostics.lastPresentedTimestampMs = counters.lastPresentedTimestampMs
+                    snapshotStorage.diagnostics.duplicatedFrames = counters.duplicatedFrames
                 }
                 reportQueueDepthIfNeeded()
-                if queueDepthAtomic.load(ordering: .acquiring) == 0 { return }
             case .acceptedWithWarnings:
-                if !poppedOnPeek { removePendingFrame(id: head.id) }
-                presentedAtomic.wrappingAdd(1, ordering: .relaxed)
-                videoEnqueueWarningsAtomic.wrappingAdd(1, ordering: .relaxed)
-                lastPresentedTimestampMsAtomic.store(head.presentationTimeUs / 1000, ordering: .relaxed)
+                removePendingFrame(id: head.id)
+                stateLock.withLock {
+                    counters.presented += 1
+                    counters.videoEnqueueWarnings += 1
+                    counters.lastPresentedTimestampMs = head.presentationTimeUs / 1000
+                }
                 reportQueueDepthIfNeeded()
-                if queueDepthAtomic.load(ordering: .acquiring) == 0 { return }
             case .cancelledByFlush:
-                if !poppedOnPeek { removePendingFrame(id: head.id) }
+                removePendingFrame(id: head.id)
                 let flushDrop: (count: Int64, shouldRequestIDR: Bool) = stateLock.withLock {
                     counters.videoEnqueueCancelledByFlush += 1
                     let now = Date()
@@ -671,13 +479,12 @@ public final class StreamSessionCoordinator: @unchecked Sendable {
                     StreamSessionProbes.record("video enqueue cancelled by flush session=\(sessionID.rawValue)" + " count=\(flushDrop.count)", retention: .evidence)
                 }
                 if flushDrop.shouldRequestIDR { requestIdrFrame(reason: "cancelledByFlush") }
-                if queueDepthAtomic.load(ordering: .acquiring) == 0 { return }
             case .requiresFlush:
-                videoEnqueueRequiresFlushAtomic.wrappingAdd(1, ordering: .relaxed)
+                stateLock.withLock { counters.videoEnqueueRequiresFlush += 1 }
                 recoverFromFlushRequirement(reason: "enqueue outcome \(outcome)")
                 return
             case .failed:
-                videoEnqueueFailedAtomic.wrappingAdd(1, ordering: .relaxed)
+                stateLock.withLock { counters.videoEnqueueFailed += 1 }
                 recoverFromRendererFailure(reason: "enqueue outcome \(outcome)")
                 return
             }
@@ -691,23 +498,19 @@ public final class StreamSessionCoordinator: @unchecked Sendable {
         return copy
     }
     private func reportQueueDepthIfNeeded() {
-        let depth = queueDepthAtomic.load(ordering: .relaxed)
-        let previousDepth = lastReportedQueueDepthAtomic.load(ordering: .relaxed)
-        let crossed = abs(depth - previousDepth) >= 8
-        if crossed || (depth == 0 && previousDepth > 0) {
-            lastReportedQueueDepthAtomic.store(depth, ordering: .relaxed)
-            StreamSessionProbes.record("frame queue depth session=\(sessionID.rawValue) depth=\(depth)")
-        }
+        let depth = videoQueueLock.withLock { pendingVideo.count }
+        stateLock.withLock { snapshotStorage.diagnostics.queueDepth = depth }
+        let crossed = abs(depth - lastReportedQueueDepth) >= 8
+        if crossed || (depth == 0 && lastReportedQueueDepth > 0) { lastReportedQueueDepth = depth; StreamSessionProbes.record("frame queue depth session=\(sessionID.rawValue) depth=\(depth)") }
         guard depth > Self.pendingVideoLimit else { return }
         let dropped: Int = videoQueueLock.withLock {
             let excess = pendingVideo.count - Self.pendingVideoKeep
             guard excess > 0 else { return 0 }
             pendingVideo.removeFirst(excess)
-            queueDepthAtomic.store(pendingVideo.count, ordering: .releasing)
             return excess
         }
         guard dropped > 0 else { return }
-        staleFramesDroppedAtomic.wrappingAdd(Int64(dropped), ordering: .relaxed)
+        stateLock.withLock { counters.staleFramesDropped += Int64(dropped) }
         StreamSessionProbes.record("frame queue shed session=\(sessionID.rawValue) dropped=\(dropped) depth=\(depth)", retention: .evidence)
     }
     private func recoverFromFlushRequirement(reason: String) {
@@ -715,7 +518,6 @@ public final class StreamSessionCoordinator: @unchecked Sendable {
             if flushingRenderer { return true }
             flushingRenderer = true
             pendingVideo.removeAll()
-            queueDepthAtomic.store(0, ordering: .releasing)
             return false
         }
         guard !alreadyFlushing else { return }
@@ -732,21 +534,22 @@ public final class StreamSessionCoordinator: @unchecked Sendable {
         stateLock.withLock { counters.decodeRecoveries += 1; snapshotStorage.diagnostics.decodeRecoveries = counters.decodeRecoveries }
         _ = rebuildRendererGraph(reason: reason)
     }
+    /// Replaces the renderer graph and returns the renderer the session now
+    /// feeds. The caller is either a failure recovery or a presentation root the
+    /// current graph cannot follow. The departing graph keeps its last
+    /// presentation and leaves the synchronizer afterwards.
     @discardableResult
     public func rebuildRendererGraph(reason: String) -> AVSampleBufferVideoRenderer {
         let departing = videoQueueLock.withLock { () -> AVSampleBufferVideoRenderer? in
             guard recoveringFromRendererFailure == false else { return nil }
             recoveringFromRendererFailure = true
             pendingVideo.removeAll()
-            queueDepthAtomic.store(0, ordering: .releasing)
             return videoRenderer
         }
         guard let departing else { return videoRenderer }
-        cancelPumpTimer()
         let surfaceWasBound = stateLock.withLock { () -> Bool in
             let bound = surfaceBindingRevision != nil
             surfaceBindingRevision = nil
-            surfaceBoundAtomic.store(false, ordering: .releasing)
             return bound
         }
         StreamSessionProbes.record("renderer rebuild session=\(sessionID.rawValue) reason=\(reason)" + " surfaceWasBound=\(surfaceWasBound)", retention: .evidence)
@@ -759,16 +562,15 @@ public final class StreamSessionCoordinator: @unchecked Sendable {
         let newBinding = binding
         deliverQueue.asyncAfter(deadline: .now() + 3) { [weak self] in
             guard let self else { return }
-            departing.stopRequestingMediaData()
             self.synchronizer.removeRenderer(departing, at: self.synchronizer.currentTime())
         }
         onBindingChange?(newBinding)
         requestIdrFrame(reason: "rendererRebuild")
         videoQueueLock.withLock { recoveringFromRendererFailure = false }
-        let presentedAtRebuild = presentedAtomic.load(ordering: .relaxed)
+        let presentedAtRebuild = stateLock.withLock { counters.presented }
         deliverQueue.asyncAfter(deadline: .now() + 0.5) { [weak self] in
             guard let self else { return }
-            let presented = self.presentedAtomic.load(ordering: .relaxed)
+            let presented = self.stateLock.withLock { self.counters.presented }
             guard presented == presentedAtRebuild else { return }
             guard self.videoSampleDeliveryIsOpen else { return }
             StreamSessionProbes.record("renderer rebuild stalled session=\(self.sessionID.rawValue)" + " reason=\(reason)" + " presented=\(presented)", retention: .evidence)
@@ -778,36 +580,37 @@ public final class StreamSessionCoordinator: @unchecked Sendable {
         return replacement
     }
     private func handleAudioFrame(_ frame: BackendAudioFrame) {
-        let received = audioFramesReceivedAtomic.wrappingAdd(1, ordering: .relaxed).newValue
-        let frameTime = DispatchTime.now().uptimeNanoseconds
-        let previousTime = lastAudioFrameNanosecondsAtomic.exchange(frameTime, ordering: .relaxed)
-        if previousTime != 0 {
-            let gapMs = Double(frameTime &- previousTime) / 1_000_000
-            if gapMs > 50 {
-                audioGapCountAtomic.wrappingAdd(1, ordering: .relaxed)
-                Self.atomicMaxDouble(audioGapMaxMillisecondsAtomic, gapMs)
+        let received: Int64 = stateLock.withLock {
+            counters.audioFramesReceived += 1
+            let frameTime = DispatchTime.now().uptimeNanoseconds
+            if lastAudioFrameNanoseconds != 0 {
+                let gapMs = Double(frameTime - lastAudioFrameNanoseconds) / 1_000_000
+                if gapMs > 50 {
+                    counters.audioGapCount += 1
+                    if gapMs > counters.audioGapMaxMilliseconds { counters.audioGapMaxMilliseconds = gapMs }
+                }
             }
-        }
-        switch frame.frameCount {
-        case 240: audioFramesShortAtomic.wrappingAdd(1, ordering: .relaxed)
-        case 480: audioFramesLongAtomic.wrappingAdd(1, ordering: .relaxed)
-        default: audioFramesOtherAtomic.wrappingAdd(1, ordering: .relaxed)
-        }
-        if received == 1 { StreamSessionProbes.record("audio frames begin session=\(sessionID.rawValue) rate=\(frame.sampleRate) channels=\(frame.channels)", retention: .evidence) }
-        if options.playsAudioLocally {
-            audioOutput.enqueue(pcm: frame.pcm, channels: Int(frame.channels), sampleRate: Int(frame.sampleRate), frameCount: Int(frame.frameCount))
-            audioFramesEnqueuedAtomic.wrappingAdd(1, ordering: .relaxed)
-        } else {
+            lastAudioFrameNanoseconds = frameTime
+            switch frame.frameCount {
+            case 240: counters.audioFramesShort += 1
+            case 480: counters.audioFramesLong += 1
+            default: counters.audioFramesOther += 1
+            }
             var peak: Int32 = 0
             frame.pcm.withUnsafeBytes { raw in
                 let samples = raw.bindMemory(to: Int16.self)
                 for value in samples {
-                    let s = Int32(value)
-                    let magnitude = s < 0 ? -s : s
+                    let magnitude = abs(Int32(value))
                     if magnitude > peak { peak = magnitude }
                 }
             }
-            if peak > 0 { Self.atomicMaxInt32(audioPeakAbsAtomic, peak) }
+            if peak > counters.audioPeakAbs { counters.audioPeakAbs = peak }
+            return counters.audioFramesReceived
+        }
+        if received == 1 { StreamSessionProbes.record("audio frames begin session=\(sessionID.rawValue) rate=\(frame.sampleRate) channels=\(frame.channels)", retention: .evidence) }
+        if options.playsAudioLocally {
+            audioOutput.enqueue(pcm: frame.pcm, channels: Int(frame.channels), sampleRate: Int(frame.sampleRate), frameCount: Int(frame.frameCount))
+            stateLock.withLock { counters.audioFramesEnqueued += 1 }
         }
     }
     private func handleEvent(_ event: BackendSessionEvent) {
@@ -955,25 +758,24 @@ public final class StreamSessionCoordinator: @unchecked Sendable {
         let stats = backend.videoStats()
         let audioPendingPeakMs = backend.audioPendingPeakMs()
         let rtt = backend.estimatedRTT()
-        let pendingDepth = queueDepthAtomic.load(ordering: .relaxed)
+        let pendingDepth = videoQueueLock.withLock { pendingVideo.count }
         let readyForMore = videoRenderer.isReadyForMoreMediaData
-        let presentedNow = presentedAtomic.load(ordering: .relaxed)
+        let presentedNow = stateLock.withLock { counters.presented }
         let deliveredThisSample = presentedNow - lastSampledPresentedCount
         lastSampledPresentedCount = presentedNow
-        let bytesNow = videoBytesAtomic.load(ordering: .relaxed)
+        let bytesNow = stateLock.withLock { counters.videoBytes }
         let bytesThisSample = max(0, bytesNow - lastSampledVideoBytes)
         lastSampledVideoBytes = bytesNow
         let measuredBitrateKbps = bytesThisSample * 8 / 1000
         rearmSynchronizerIfStalled()
         let syncRate: Float = synchronizer.rate
         let syncSeconds: Double = synchronizer.currentTime().seconds
-        let audioPeak = max(audioPeakAbsAtomic.exchange(0, ordering: .relaxed), audioOutput.takePeakAbs())
-        let audioCounters: (received: Int64, enqueued: Int64, dropped: Int64, peak: Int32) = (
-            audioFramesReceivedAtomic.load(ordering: .relaxed),
-            audioFramesEnqueuedAtomic.load(ordering: .relaxed),
-            audioFramesDroppedAtomic.load(ordering: .relaxed),
-            audioPeak
-        )
+        let audioCounters = stateLock.withLock {
+            () -> (received: Int64, enqueued: Int64, dropped: Int64, peak: Int32) in
+            let values = (counters.audioFramesReceived, counters.audioFramesEnqueued, counters.audioFramesDropped, counters.audioPeakAbs)
+            counters.audioPeakAbs = 0
+            return values
+        }
         let audioStats = audioOutput.stats()
         refreshAudioSessionCache()
         let audioSessionInfo = audioSessionCacheLock.withLock { audioSessionCache }
@@ -1005,25 +807,9 @@ public final class StreamSessionCoordinator: @unchecked Sendable {
                 + " buffer=\(options.frameBuffer)",
             retention: .evidence
         )
-        let videoGapMax = Double(bitPattern: videoGapMaxMillisecondsAtomic.exchange(0, ordering: .relaxed))
-        let videoPTSGapMax = Double(bitPattern: videoPTSGapMaxMillisecondsAtomic.exchange(0, ordering: .relaxed))
-        let bufferHoldMax = Double(bitPattern: bufferHoldMaxMillisecondsAtomic.exchange(0, ordering: .relaxed))
-        let audioGapMax = Double(bitPattern: audioGapMaxMillisecondsAtomic.exchange(0, ordering: .relaxed))
-        let videoEnqueueWarnings = videoEnqueueWarningsAtomic.load(ordering: .relaxed)
-        let videoEnqueueRequiresFlush = videoEnqueueRequiresFlushAtomic.load(ordering: .relaxed)
-        let videoEnqueueFailed = videoEnqueueFailedAtomic.load(ordering: .relaxed)
-        let audioShort = audioFramesShortAtomic.load(ordering: .relaxed)
-        let audioLong = audioFramesLongAtomic.load(ordering: .relaxed)
-        let audioOther = audioFramesOtherAtomic.load(ordering: .relaxed)
-        let videoFramesDecoded = videoFramesDecodedAtomic.load(ordering: .relaxed)
-        let videoGapCount = videoGapCountAtomic.load(ordering: .relaxed)
-        let audioGapCount = audioGapCountAtomic.load(ordering: .relaxed)
-        let videoPTSGapCount = videoPTSGapCountAtomic.load(ordering: .relaxed)
-        let staleFramesDropped = staleFramesDroppedAtomic.load(ordering: .relaxed)
-        let framesHeldByBuffer = framesHeldByBufferAtomic.load(ordering: .relaxed)
         let details = stateLock.withLock {
             () -> (video: String, audio: String) in
-            let videoNow = (videoEnqueueWarnings, counters.videoEnqueueCancelledByFlush, videoEnqueueRequiresFlush, videoEnqueueFailed, counters.videoDecodeWarnings)
+            let videoNow = (counters.videoEnqueueWarnings, counters.videoEnqueueCancelledByFlush, counters.videoEnqueueRequiresFlush, counters.videoEnqueueFailed, counters.videoDecodeWarnings)
             let videoDelta = (
                 videoNow.0 - lastSampledVideoOutcomes.warnings,
                 videoNow.1 - lastSampledVideoOutcomes.flush,
@@ -1032,7 +818,7 @@ public final class StreamSessionCoordinator: @unchecked Sendable {
                 videoNow.4 - lastSampledVideoOutcomes.decodeWarnings
             )
             lastSampledVideoOutcomes = videoNow
-            let audioNow = (audioShort, audioLong, audioOther, audioStats.underruns, audioStats.overflowFrames)
+            let audioNow = (counters.audioFramesShort, counters.audioFramesLong, counters.audioFramesOther, audioStats.underruns, audioStats.overflowFrames)
             let audioDelta = (
                 audioNow.0 - lastSampledAudioOutcomes.short,
                 audioNow.1 - lastSampledAudioOutcomes.long,
@@ -1048,7 +834,7 @@ public final class StreamSessionCoordinator: @unchecked Sendable {
                     + " netDrop=\(stats.networkDroppedFrames)"
                     + " interval=\(stats.measuredIntervalSeconds)"
             } else { statsText = "packets=none" }
-            let gapTotals = (decoded: videoFramesDecoded, videoGap: videoGapCount, audioGap: audioGapCount, ptsGap: videoPTSGapCount)
+            let gapTotals = (decoded: counters.videoFramesDecoded, videoGap: counters.videoGapCount, audioGap: counters.audioGapCount, ptsGap: counters.videoPTSGapCount)
             let gapDelta = (
                 decoded: gapTotals.decoded - lastSampledGaps.decoded,
                 videoGap: gapTotals.videoGap - lastSampledGaps.videoGap,
@@ -1056,6 +842,14 @@ public final class StreamSessionCoordinator: @unchecked Sendable {
                 ptsGap: gapTotals.ptsGap - lastSampledGaps.ptsGap
             )
             lastSampledGaps = gapTotals
+            let videoGapMax = counters.videoGapMaxMilliseconds
+            let videoPTSGapMax = counters.videoPTSGapMaxMilliseconds
+            counters.videoPTSGapMaxMilliseconds = 0
+            let bufferHoldMax = counters.bufferHoldMaxMilliseconds
+            counters.bufferHoldMaxMilliseconds = 0
+            let audioGapMax = counters.audioGapMaxMilliseconds
+            counters.videoGapMaxMilliseconds = 0
+            counters.audioGapMaxMilliseconds = 0
             let receivedNow = Int64(stats?.receivedFrames ?? 0)
             let receivedDelta = receivedNow - lastSampledReceivedFrames
             let sampledInterval = stats?.measuredIntervalSeconds ?? 1
@@ -1083,8 +877,8 @@ public final class StreamSessionCoordinator: @unchecked Sendable {
                 + " decoderQos=0x\(String(stats?.decoderQos ?? 0, radix: 16))"
                 + " ptsGap=\(gapDelta.ptsGap)"
                 + " ptsGapMaxMs=\(String(format: "%.0f", videoPTSGapMax))"
-                + " shed=\(staleFramesDropped)"
-                + " held=\(framesHeldByBuffer)"
+                + " shed=\(counters.staleFramesDropped)"
+                + " held=\(counters.framesHeldByBuffer)"
                 + " holdMaxMs=\(String(format: "%.1f", bufferHoldMax))"
                 + " hostLatMs=\(String(format: "%.1f", stats?.averageHostProcessingLatencyMs ?? 0))"
                 + " hostLatFrames=\(stats?.framesWithHostProcessingLatency ?? 0)"
@@ -1140,20 +934,24 @@ public final class StreamSessionCoordinator: @unchecked Sendable {
             }
             if let rtt { snapshotStorage.diagnostics.estimatedRttMs = Int(rtt.milliseconds); snapshotStorage.diagnostics.estimatedRttVarianceMs = Int(rtt.variance) }
             snapshotStorage.diagnostics.decodeRecoveries = counters.decodeRecoveries
-            snapshotStorage.diagnostics.idrRequests = idrRequestsAtomic.load(ordering: .relaxed)
-            if bytesNow > 0 { snapshotStorage.diagnostics.measuredBitrateKbps = Int(measuredBitrateKbps); snapshotStorage.diagnostics.presentedFramesPerSecond = Int(deliveredThisSample) }
+            snapshotStorage.diagnostics.idrRequests = counters.idrRequests
+            if counters.videoBytes > 0 { snapshotStorage.diagnostics.measuredBitrateKbps = Int(measuredBitrateKbps); snapshotStorage.diagnostics.presentedFramesPerSecond = Int(deliveredThisSample) }
+            snapshotStorage.diagnostics.audioFramesReceived = counters.audioFramesReceived
+            snapshotStorage.diagnostics.audioFramesEnqueued = counters.audioFramesEnqueued
+            snapshotStorage.diagnostics.audioFramesDropped = counters.audioFramesDropped
+            snapshotStorage.input.mouseEventsSent = counters.mouseEvents
+            snapshotStorage.input.scrollEventsSent = counters.scrollEvents
+            snapshotStorage.input.keyboardEventsSent = counters.keyboardEvents
+            snapshotStorage.input.gamepadEventsSent = counters.gamepadEvents
             snapshotStorage.input.pressedKeyCount = pressedKeys.count
             snapshotStorage.input.pressedButtonCount = pressedButtons.count
         }
         publishSnapshot()
     }
     private func publishActivity(_ activity: StreamSessionActivity) {
-        let code = Self.activityCode(activity)
-        if activityCodeAtomic.load(ordering: .relaxed) == code { return }
         let changed = stateLock.withLock { () -> Bool in
             guard snapshotStorage.activity != activity else { return false }
             snapshotStorage.activity = activity
-            activityCodeAtomic.store(code, ordering: .relaxed)
             return true
         }
         guard changed else { return }
@@ -1161,12 +959,12 @@ public final class StreamSessionCoordinator: @unchecked Sendable {
         publishSnapshot()
     }
     private func publishSnapshot() {
-        let copy = stateLock.withLock { materializedSnapshotLocked() }
+        let copy = stateLock.withLock { snapshotStorage }
         onSnapshot?(copy)
     }
     public func sendMousePosition(normalizedX: Float, normalizedY: Float) {
         backend.sendMousePosition(normalizedX: normalizedX, normalizedY: normalizedY)
-        mouseEventsAtomic.wrappingAdd(1, ordering: .relaxed)
+        stateLock.withLock { counters.mouseEvents += 1 }
     }
     private func handleMousePresence(_ attached: Bool) {
         let released: Set<Int32> = stateLock.withLock {
@@ -1181,29 +979,29 @@ public final class StreamSessionCoordinator: @unchecked Sendable {
     }
     public func sendMouseMove(dx: Int32, dy: Int32) {
         backend.sendMouseMove(dx: dx, dy: dy)
-        mouseEventsAtomic.wrappingAdd(1, ordering: .relaxed)
+        stateLock.withLock { counters.mouseEvents += 1 }
     }
     public func sendMouseButton(code: Int32, down: Bool) {
         backend.sendMouseButton(code: code, down: down)
-        mouseEventsAtomic.wrappingAdd(1, ordering: .relaxed)
         stateLock.withLock {
             if down {
                 pressedButtons.insert(code)
             } else { pressedButtons.remove(code) }
+            counters.mouseEvents += 1
         }
     }
     public func sendScroll(amount: Int32) {
         backend.sendScroll(amount: amount)
-        scrollEventsAtomic.wrappingAdd(1, ordering: .relaxed)
+        stateLock.withLock { counters.scrollEvents += 1 }
     }
     public func sendHighResScroll(vertical: Int32, horizontal: Int32) {
         guard vertical != 0 || horizontal != 0 else { return }
         backend.sendHighResScroll(vertical: Int16(clamping: vertical), horizontal: Int16(clamping: horizontal))
-        scrollEventsAtomic.wrappingAdd(1, ordering: .relaxed)
+        stateLock.withLock { counters.scrollEvents += 1 }
     }
     @discardableResult
     public func sendGamepad(_ state: StreamGamepadState) -> Int32 {
-        let flags = StreamGamepadMapping.buttonFlags(mask: state.buttonMask, swapABXYButtons: options.swapABXYButtons)
+        let flags = StreamGamepadMapping.buttonFlags(state.buttons, swapABXYButtons: options.swapABXYButtons)
         backend.sendControllerState(
             buttonFlags: flags,
             leftTrigger: state.leftTrigger,
@@ -1213,9 +1011,13 @@ public final class StreamSessionCoordinator: @unchecked Sendable {
             rightStickX: state.sticks.rightX,
             rightStickY: state.sticks.rightY
         )
-        gamepadEventsAtomic.wrappingAdd(1, ordering: .relaxed)
-        let previous = controllerFlagsAtomic.exchange(flags, ordering: .relaxed)
-        if previous != flags { StreamSessionProbes.record("controller flags=\(flags) lt=\(state.leftTrigger) rt=\(state.rightTrigger)", retention: .evidence) }
+        let changed = stateLock.withLock { () -> Bool in
+            counters.gamepadEvents += 1
+            let value = flags != controllerFlags
+            controllerFlags = flags
+            return value
+        }
+        if changed { StreamSessionProbes.record("controller flags=\(flags) lt=\(state.leftTrigger) rt=\(state.rightTrigger)", retention: .evidence) }
         return flags
     }
 
@@ -1247,15 +1049,15 @@ public final class StreamSessionCoordinator: @unchecked Sendable {
     }
     public func sendKey(hidUsage: UInt32, down: Bool, modifierFlags: UInt32) {
         backend.sendKey(hidUsage: hidUsage, down: down, modifierFlags: modifierFlags)
-        keyboardEventsAtomic.wrappingAdd(1, ordering: .relaxed)
         stateLock.withLock {
             if down {
                 pressedKeys.insert(hidUsage)
             } else { pressedKeys.remove(hidUsage) }
+            counters.keyboardEvents += 1
         }
     }
     public func releaseAllInput(cause: String) {
-        if controllerFlagsAtomic.load(ordering: .relaxed) != 0 { sendGamepad(.neutral) }
+        if controllerFlags != 0 { sendGamepad(.neutral) }
         backend.releaseAllInput()
         clearPressed()
         StreamSessionProbes.record("input release session=\(sessionID.rawValue) cause=\(cause)", retention: .evidence)
@@ -1270,7 +1072,7 @@ public final class StreamSessionCoordinator: @unchecked Sendable {
         }
     }
     public func requestIdrFrame(reason: String) {
-        idrRequestsAtomic.wrappingAdd(1, ordering: .relaxed)
+        stateLock.withLock { counters.idrRequests += 1 }
         backend.requestIdrFrame()
         StreamSessionProbes.record("keyframe request session=\(sessionID.rawValue) reason=\(reason)")
     }

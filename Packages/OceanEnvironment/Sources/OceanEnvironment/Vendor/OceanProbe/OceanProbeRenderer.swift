@@ -677,10 +677,8 @@ final class OceanProbeRenderer {
         }
 
         var updatedMaterial = surfaceMaterial
-        for name in changedNames {
-            if let value = nextAppearance[name] {
-                try updatedMaterial.setParameter(name: name, value: value)
-            }
+        for (name, value) in nextAppearance {
+            try updatedMaterial.setParameter(name: name, value: value)
         }
         surfaceMaterial = updatedMaterial
         surfaceEntity?.model?.materials = [updatedMaterial]

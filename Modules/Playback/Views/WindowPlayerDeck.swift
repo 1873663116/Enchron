@@ -16,20 +16,17 @@ public struct WindowPlayerDeckView: View {
     var presentationOverride: PlaybackPresentation?
     var surface: WindowPlayerDeckSurface
     var streamingDockMenuPresented: Binding<Bool>
-    var tracksLiveTimeline: Bool
     var onExitPlayback: (() -> Void)?
 
     public init(
         presentationOverride: PlaybackPresentation? = nil,
         surface: WindowPlayerDeckSurface = .windowOrnament,
         streamingDockMenuPresented: Binding<Bool> = .constant(false),
-        tracksLiveTimeline: Bool = true,
         onExitPlayback: (() -> Void)? = nil
     ) {
         self.presentationOverride = presentationOverride
         self.surface = surface
         self.streamingDockMenuPresented = streamingDockMenuPresented
-        self.tracksLiveTimeline = tracksLiveTimeline
         self.onExitPlayback = onExitPlayback
     }
 
@@ -99,9 +96,7 @@ public struct WindowPlayerDeckView: View {
     }
 
     private var live: FusedPlayerPanelLive {
-        let position = tracksLiveTimeline
-            ? playbackRuntime.playbackPosition
-            : playbackRuntime.timelineState.peekPosition()
+        let position = playbackRuntime.playbackPosition
         let duration = position.duration
         let transport = PlaybackTransportAvailability(
             lifecycle: playbackRuntime.productLifecycle,

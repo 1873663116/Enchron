@@ -345,27 +345,24 @@ extension SampleBufferPlaybackSession {
                             let duration = CMSampleBufferGetDuration(sample).seconds
                             let frameEnd = sampleSeconds
                                 + (duration.isFinite && duration > 0 ? duration : 1.0 / 24.0)
-                            recentVideoFrameIntervalsLock.withLock {
-                                var insertion = recentVideoFrameIntervals.count
-                                while insertion > 0 && recentVideoFrameIntervals[insertion - 1].start > sampleSeconds {
-                                    insertion -= 1
-                                }
-                                if insertion > 0 {
-                                    let previous = recentVideoFrameIntervals[insertion - 1]
-                                    recentVideoFrameIntervals[insertion - 1] = (
-                                        previous.start,
-                                        max(previous.end, sampleSeconds)
-                                    )
-                                }
-                                recentVideoFrameIntervals.insert(
-                                    (sampleSeconds, frameEnd),
-                                    at: insertion
+                            let insertion = recentVideoFrameIntervals.firstIndex {
+                                $0.start > sampleSeconds
+                            } ?? recentVideoFrameIntervals.count
+                            if insertion > 0 {
+                                let previous = recentVideoFrameIntervals[insertion - 1]
+                                recentVideoFrameIntervals[insertion - 1] = (
+                                    previous.start,
+                                    max(previous.end, sampleSeconds)
                                 )
-                                if recentVideoFrameIntervals.count > 240 {
-                                    recentVideoFrameIntervals.removeFirst(
-                                        recentVideoFrameIntervals.count - 240
-                                    )
-                                }
+                            }
+                            recentVideoFrameIntervals.insert(
+                                (sampleSeconds, frameEnd),
+                                at: insertion
+                            )
+                            if recentVideoFrameIntervals.count > 240 {
+                                recentVideoFrameIntervals.removeFirst(
+                                    recentVideoFrameIntervals.count - 240
+                                )
                             }
                         }
                         setPendingVideoSample(sample)
@@ -495,7 +492,8 @@ extension SampleBufferPlaybackSession {
                 !decoderBootstrapLock.withLock { decoderBootstrapComplete }
             let outcome: RendererEnqueueOutcome
             do {
-                let input = RendererInputSample(sampleBuffer: renderSample)
+                let enqueueSample = try CMSampleBuffer(copying: renderSample)
+                let input = RendererInputSample(sampleBuffer: enqueueSample)
                 if sampleOrdinal <= 8 {
                     emit(.rendererInputCoordination, "videoRenderer.enqueue.started", [
                         "decodeTimeSeconds": String(decodeTime.seconds),
@@ -730,10 +728,7 @@ extension SampleBufferPlaybackSession {
                 onAcceptedVideoFormatRevisionChange?(rendererRecord.formatRevision)
             }
             if rendererRecord.streamEpoch == streamEpoch {
-                recordRendererState(
-                    at: synchronizer.currentTime(),
-                    observeDisplayed: diagnostics.enqueuedSampleCount == 1
-                )
+                recordRendererState(at: synchronizer.currentTime())
             }
             if diagnostics.enqueuedSampleCount == 1 {
                 emit(.rendererInputCoordination, "renderer.firstEnqueue", ["timelineConfiguredBeforeFirstEnqueue": String(hasStartedTimeline), "sourceEventID": lastSourceEventID])
@@ -1024,7 +1019,6 @@ extension SampleBufferPlaybackSession {
                 let timestampObservation = recordAudioDeliveryPresentationTime(
                     presentationTime
                 )
-                let ffmpegMetadata = FFmpegAudioMetadataCodec.decodeAttachment(from: sample)
                 let record = AudioSampleRecord(
                     mediaSessionID: traceID,
                     audioTrackID: trackID,
@@ -1040,11 +1034,9 @@ extension SampleBufferPlaybackSession {
                         for: sample,
                         providerInfo: audioInfo,
                         timestampsMonotonic: timestampObservation.monotonic,
-                        timestampObservationCount: timestampObservation.count,
-                        ffmpegMetadata: ffmpegMetadata
+                        timestampObservationCount: timestampObservation.count
                     )
                 )
-                CMRemoveAttachment(sample, key: FFmpegAudioMetadataCodec.attachmentKey)
                 emitAttachFirstUnit(
                     lane: "audio",
                     epoch: audioStreamEpoch,
@@ -1144,7 +1136,7 @@ extension SampleBufferPlaybackSession {
                     publishDiagnostics(at: activationTime, force: true)
                 }
                 if audioSampleBufferCount == 1 {
-                    var details = audioSampleFormatDetails(sample, ffmpegMetadata: ffmpegMetadata)
+                    var details = audioSampleFormatDetails(sample)
                     details["audioTrackID"] = trackID
                     details["streamEpoch"] = String(audioStreamEpoch)
                     details["timelineOffsetSeconds"] = String(audioTimestampOffset.seconds)
@@ -1521,24 +1513,19 @@ extension SampleBufferPlaybackSession {
         presentationTime: CMTime,
         reading: PlaybackTimelineClockReading
     ) {
-        let needsContinuityState = timelineProgressRecoveryLock.withLock {
-            deliveryContinuity.isStarved
-        }
-        let mediaState = needsContinuityState ? deliveryContinuityMediaState() : nil
+        let mediaState = deliveryContinuityMediaState()
         let result: (
             decision: PlaybackTimelineProgressDecision,
             continuity: PlaybackDeliveryContinuityObservation?
         ) = timelineProgressRecoveryLock.withLock {
             if !isBlocked {
                 let decision = timelineProgressRecovery.observeProgress(reading)
-                let continuity = mediaState.flatMap { state in
-                    timelineProgressRecovery.currentRun.flatMap { run in
-                        deliveryContinuity.observeProgress(
-                            run: run,
-                            reading: reading,
-                            mediaState: state
-                        )
-                    }
+                let continuity = timelineProgressRecovery.currentRun.flatMap { run in
+                    deliveryContinuity.observeProgress(
+                        run: run,
+                        reading: reading,
+                        mediaState: mediaState
+                    )
                 }
                 return (decision, continuity)
             }
@@ -1556,14 +1543,12 @@ extension SampleBufferPlaybackSession {
                 reading: reading,
                 requiredLanes: timelineProgressRequiredLanes
             )
-            let continuity = mediaState.flatMap { state in
-                timelineProgressRecovery.currentRun.flatMap { run in
-                    deliveryContinuity.observeProgress(
-                        run: run,
-                        reading: reading,
-                        mediaState: state
-                    )
-                }
+            let continuity = timelineProgressRecovery.currentRun.flatMap { run in
+                deliveryContinuity.observeProgress(
+                    run: run,
+                    reading: reading,
+                    mediaState: mediaState
+                )
             }
             return (decision, continuity)
         }
@@ -1946,7 +1931,6 @@ extension SampleBufferPlaybackSession {
         decodeTime: CMTime? = nil,
         outcome: String? = nil
     ) {
-        guard debugStore.hasEventListeners else { return }
         var details = [
             "streamEpoch": String(epoch),
             "sampleOrdinal": String(sampleOrdinal),
@@ -2206,10 +2190,7 @@ extension SampleBufferPlaybackSession {
         }
     }
 
-    func audioSampleFormatDetails(
-        _ sample: CMSampleBuffer,
-        ffmpegMetadata: PBFFmpegAudioSampleMetadata? = nil
-    ) -> [String: String] {
+    func audioSampleFormatDetails(_ sample: CMSampleBuffer) -> [String: String] {
         var details: [String: String] = [
             "sampleCount": String(CMSampleBufferGetNumSamples(sample)),
             "dataReady": String(CMSampleBufferDataIsReady(sample))
@@ -2262,24 +2243,11 @@ extension SampleBufferPlaybackSession {
                 channelLayout.pointee.mNumberChannelDescriptions
             )
         }
-        if let meta = ffmpegMetadata ?? FFmpegAudioMetadataCodec.decodeAttachment(from: sample) {
-            details["ffmpeg.packetPTS"] = String(meta.packetPTS)
-            details["ffmpeg.packetDTS"] = String(meta.packetDTS)
-            details["ffmpeg.packetDuration"] = String(meta.packetDuration)
-            details["ffmpeg.timeBaseNumerator"] = String(meta.timeBaseNumerator)
-            details["ffmpeg.timeBaseDenominator"] = String(meta.timeBaseDenominator)
-            details["ffmpeg.payloadByteCount"] = String(meta.payloadByteCount)
-            details["ffmpeg.cookieSource"] = FFmpegAudioMetadataCodec.cookieSourceLabel(for: meta)
-            details["ffmpeg.trueHDDecoderInputPacketCount"] = String(meta.trueHDDecoderInputPacketCount)
-            details["ffmpeg.trueHDDecoderBatchCount"] = String(meta.trueHDDecoderBatchCount)
-            details["ffmpeg.trueHDAggregatedDecoderBatchCount"] = String(meta.trueHDAggregatedDecoderBatchCount)
-            details["ffmpeg.trueHDOutputSampleBufferCount"] = String(meta.trueHDOutputSampleBufferCount)
-            details["ffmpeg.trueHDLastDecoderBatchInputPacketCount"] = String(meta.trueHDLastDecoderBatchInputPacketCount)
-        } else if let attachment = CMGetAttachment(
+        if let metadata = CMGetAttachment(
             sample,
-            key: FFmpegAudioMetadataCodec.attachmentKey,
+            key: "com.enchron.playbackcore.ffmpegAudioMetadata" as CFString,
             attachmentModeOut: nil
-        ), let metadata = attachment as? [String: Any] {
+        ) as? [String: Any] {
             for (key, value) in metadata {
                 details["ffmpeg.\(key)"] = String(describing: value)
             }
@@ -2324,8 +2292,7 @@ extension SampleBufferPlaybackSession {
         for sample: CMSampleBuffer,
         providerInfo: AudioSampleProviderInfo?,
         timestampsMonotonic: Bool,
-        timestampObservationCount: UInt64,
-        ffmpegMetadata: PBFFmpegAudioSampleMetadata? = nil
+        timestampObservationCount: UInt64
     ) -> AudioDeliveryObservation? {
         guard let format = CMSampleBufferGetFormatDescription(sample),
               let stream = CMAudioFormatDescriptionGetStreamBasicDescription(format) else {
@@ -2338,33 +2305,16 @@ extension SampleBufferPlaybackSession {
             sizeOut: &channelLayoutSize
         )
         let isLinearPCM = value.mFormatID == kAudioFormatLinearPCM
-        let trueHDInputPackets: UInt64?
-        let trueHDBatches: UInt64?
-        let trueHDAggregatedBatches: UInt64?
-        let trueHDOutputBuffers: UInt64?
-        let trueHDLastBatchPackets: UInt32?
-        if let meta = ffmpegMetadata ?? FFmpegAudioMetadataCodec.decodeAttachment(from: sample) {
-            trueHDInputPackets = meta.trueHDDecoderInputPacketCount
-            trueHDBatches = meta.trueHDDecoderBatchCount
-            trueHDAggregatedBatches = meta.trueHDAggregatedDecoderBatchCount
-            trueHDOutputBuffers = meta.trueHDOutputSampleBufferCount
-            trueHDLastBatchPackets = meta.trueHDLastDecoderBatchInputPacketCount
-        } else if let rawAttachment = CMGetAttachment(
+        let ffmpegMetadata = CMGetAttachment(
             sample,
-            key: FFmpegAudioMetadataCodec.attachmentKey,
+            key: "com.enchron.playbackcore.ffmpegAudioMetadata" as CFString,
             attachmentModeOut: nil
-        ), let metadata = rawAttachment as? [String: Any] {
-            trueHDInputPackets = (metadata["trueHDDecoderInputPacketCount"] as? NSNumber)?.uint64Value
-            trueHDBatches = (metadata["trueHDDecoderBatchCount"] as? NSNumber)?.uint64Value
-            trueHDAggregatedBatches = (metadata["trueHDAggregatedDecoderBatchCount"] as? NSNumber)?.uint64Value
-            trueHDOutputBuffers = (metadata["trueHDOutputSampleBufferCount"] as? NSNumber)?.uint64Value
-            trueHDLastBatchPackets = (metadata["trueHDLastDecoderBatchInputPacketCount"] as? NSNumber)?.uint32Value
-        } else {
-            trueHDInputPackets = nil
-            trueHDBatches = nil
-            trueHDAggregatedBatches = nil
-            trueHDOutputBuffers = nil
-            trueHDLastBatchPackets = nil
+        ) as? [String: Any]
+        func uint64Metadata(_ key: String) -> UInt64? {
+            (ffmpegMetadata?[key] as? NSNumber)?.uint64Value
+        }
+        func uint32Metadata(_ key: String) -> UInt32? {
+            (ffmpegMetadata?[key] as? NSNumber)?.uint32Value
         }
         return AudioDeliveryObservation(
             providerKind: providerInfo?.providerKind ?? "unknown",
@@ -2389,11 +2339,21 @@ extension SampleBufferPlaybackSession {
             },
             presentationTimestampsMonotonic: timestampsMonotonic,
             timestampObservationCount: timestampObservationCount,
-            trueHDDecoderInputPacketCount: trueHDInputPackets,
-            trueHDDecoderBatchCount: trueHDBatches,
-            trueHDAggregatedDecoderBatchCount: trueHDAggregatedBatches,
-            trueHDOutputSampleBufferCount: trueHDOutputBuffers,
-            trueHDLastDecoderBatchInputPacketCount: trueHDLastBatchPackets
+            trueHDDecoderInputPacketCount: uint64Metadata(
+                "trueHDDecoderInputPacketCount"
+            ),
+            trueHDDecoderBatchCount: uint64Metadata(
+                "trueHDDecoderBatchCount"
+            ),
+            trueHDAggregatedDecoderBatchCount: uint64Metadata(
+                "trueHDAggregatedDecoderBatchCount"
+            ),
+            trueHDOutputSampleBufferCount: uint64Metadata(
+                "trueHDOutputSampleBufferCount"
+            ),
+            trueHDLastDecoderBatchInputPacketCount: uint32Metadata(
+                "trueHDLastDecoderBatchInputPacketCount"
+            )
         )
     }
 

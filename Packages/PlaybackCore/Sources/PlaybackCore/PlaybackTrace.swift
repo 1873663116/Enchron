@@ -2,17 +2,11 @@ import Foundation
 import OSLog
 
 public enum PlaybackTrace {
-#if DEBUG
-    private static let traceLogger = Logger(
-        subsystem: "com.xiongzhipeng.PlaybackCore",
-        category: "PlaybackTrace"
-    )
-#endif
-
     public static func event(_ message: @autoclosure () -> String) {
 #if DEBUG
         let text = message()
-        traceLogger.notice("[PBTRACE-7C31] \(text, privacy: .public)")
+        Logger(subsystem: "com.xiongzhipeng.PlaybackCore", category: "PlaybackTrace")
+            .notice("[PBTRACE-7C31] \(text, privacy: .public)")
         sinkLock.withLock { sinkStorage }?(text)
 #endif
     }

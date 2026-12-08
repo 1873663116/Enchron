@@ -368,9 +368,7 @@ extension SampleBufferPlaybackSession {
         if clockSecond != (lastReportedVideoClockSecond ?? -1) {
             lastReportedVideoClockSecond = clockSecond
             let seconds = time.seconds
-            let covering = recentVideoFrameIntervalsLock.withLock {
-                recentVideoFrameIntervals.last { $0.start <= seconds }
-            }
+            let covering = recentVideoFrameIntervals.last { $0.start <= seconds }
             let coveringLabel = covering.map {
                 String(format: "%.3f-%.3f", $0.start, $0.end)
             } ?? "none"
@@ -404,27 +402,24 @@ extension SampleBufferPlaybackSession {
             } ?? "none"
             let queryLabel = String(format: "%.3f", time.seconds)
             let querySecond = time.seconds
-            let (frameLabel, belowLabel, aboveLabel, spanLabel) = recentVideoFrameIntervalsLock.withLock {
-                let frame = recentVideoFrameIntervals.last(where: {
-                    $0.start <= querySecond && querySecond < $0.end
-                }).map {
-                    String(format: "%.3f-%.3f", $0.start, $0.end)
-                } ?? "none"
-                let below = recentVideoFrameIntervals.last(where: {
-                    $0.end <= querySecond
-                }).map { String(format: "%.6f", $0.end) } ?? "none"
-                let above = recentVideoFrameIntervals.first(where: {
-                    $0.start > querySecond
-                }).map { String(format: "%.6f", $0.start) } ?? "none"
-                let span = recentVideoFrameIntervals.first.map { first in
-                    String(
-                        format: "%.3f-%.3f",
-                        first.start,
-                        recentVideoFrameIntervals.last?.end ?? first.end
-                    )
-                } ?? "none"
-                return (frame, below, above, span)
-            }
+            let frameLabel = recentVideoFrameIntervals.last(where: {
+                $0.start <= querySecond && querySecond < $0.end
+            }).map {
+                String(format: "%.3f-%.3f", $0.start, $0.end)
+            } ?? "none"
+            let belowLabel = recentVideoFrameIntervals.last(where: {
+                $0.end <= querySecond
+            }).map { String(format: "%.6f", $0.end) } ?? "none"
+            let aboveLabel = recentVideoFrameIntervals.first(where: {
+                $0.start > querySecond
+            }).map { String(format: "%.6f", $0.start) } ?? "none"
+            let spanLabel = recentVideoFrameIntervals.first.map { first in
+                String(
+                    format: "%.3f-%.3f",
+                    first.start,
+                    recentVideoFrameIntervals.last?.end ?? first.end
+                )
+            } ?? "none"
             let querySummary = "subtitle.query.clock at=" + queryLabel
                 + " frame=" + frameLabel
                 + " span=" + spanLabel
@@ -578,18 +573,12 @@ extension SampleBufferPlaybackSession {
             }
         }
         if frame == nil, let renderer = snapshot.0 {
-            var cachedDescription: String?
-            func stateDescription() -> String {
-                if let cachedDescription { return cachedDescription }
-                let computed = renderer.stateDescription
-                cachedDescription = computed
-                return computed
-            }
+            let description = renderer.stateDescription
             let second = Int(time.seconds.isFinite ? time.seconds : 0)
             let lastEmpty = lastReportedEmptySubtitleSecond ?? -5
             if second / 5 != lastEmpty / 5 {
                 lastReportedEmptySubtitleSecond = second
-                let idleSummary = "subtitle.frame.idle at=\(second) renderer=\(stateDescription())"
+                let idleSummary = "subtitle.frame.idle at=\(second) renderer=\(description)"
                 logger.info("\(idleSummary, privacy: .public)")
             }
             if renderer.holdsUndecodablePackets {
@@ -597,7 +586,6 @@ extension SampleBufferPlaybackSession {
                 let second = Int(time.seconds.isFinite ? time.seconds : 0)
                 if second != (lastReportedEmptySubtitleSecond ?? -1) {
                     lastReportedEmptySubtitleSecond = second
-                    let description = stateDescription()
                     logger.info(
                         "subtitle.frame.empty at=\(second, privacy: .public) renderer=\(description, privacy: .public)"
                     )
@@ -667,22 +655,11 @@ extension SampleBufferPlaybackSession {
         guard time.isNumeric,
               !state.isClosed,
               !state.suppressesActiveCues,
-              state.selectedTrackID != nil,
-              !state.cues.isEmpty else { return [] }
-        let range = CoreTextSubtitleFrameRenderer.activeCueRange(
-            in: state.cues,
-            prefixMaxEnds: state.cuePrefixMaxEnds,
-            at: time
-        )
-        guard !range.isEmpty else { return [] }
-        var active: [PlaybackSubtitleCue] = []
-        for index in range {
-            let cue = state.cues[index]
-            if CMTimeCompare(time, cue.timeRange.end) < 0 {
-                active.append(cue)
-            }
+              state.selectedTrackID != nil else { return [] }
+        return state.cues.filter { cue in
+            CMTimeCompare(time, cue.timeRange.start) >= 0 &&
+                CMTimeCompare(time, cue.timeRange.end) < 0
         }
-        return active
     }
 
 }

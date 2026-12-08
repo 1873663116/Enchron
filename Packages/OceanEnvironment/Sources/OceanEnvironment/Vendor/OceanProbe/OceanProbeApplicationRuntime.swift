@@ -8,7 +8,6 @@ public enum OceanProbeApplicationRuntime {
             applicationResourceBundle: environmentTextureBundle
         )
         OceanProbeComponent.registerComponent()
-        OceanMaterialRevisionComponent.registerComponent()
         OceanProbeSystem.registerSystem()
     }
 }

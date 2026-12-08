@@ -72,43 +72,14 @@ public final class OceanEnvironmentScene: EnvironmentScene {
         var videoTextureID: ObjectIdentifier?
     }
 
-    private struct DockingAlignmentSignature: Equatable {
-        var center: SIMD3<Float>
-        var right: SIMD3<Float>
-        var up: SIMD3<Float>
-        var normal: SIMD3<Float>
-        var halfWidth: Float
-        var rootPosition: SIMD3<Float>
-        var rootOrientationVector: SIMD4<Float>
-        var rootID: ObjectIdentifier
-    }
-
-    private struct CachedSceneEntities {
-        weak var root: Entity?
-        weak var skyDome: Entity?
-        weak var softLight: Entity?
-        weak var materialSource: Entity?
-    }
-
     private var authoredLighting: AuthoredLighting?
     private var lastMaterialWrite: MaterialWriteSignature?
     private var lastMaterialSource: ObjectIdentifier?
-    private var lastAppliedAppearance: EnvironmentAppearance?
-    private var lastAppliedRoot: ObjectIdentifier?
-    private var lastDockingAlignment: DockingAlignmentSignature?
-    private var cachedEntities = CachedSceneEntities()
-    internal private(set) var materialWriteCount = 0
-    internal private(set) var appearanceWriteCount = 0
     public private(set) var restPose: EnvironmentScreenRestPose?
     private let audio = OceanEnvironmentAudio()
 
     public init() {}
     public var descriptor: EnvironmentSceneDescriptor { Self.descriptor }
-
-    internal func resetWriteCounters() {
-        materialWriteCount = 0
-        appearanceWriteCount = 0
-    }
 
     public static func prewarmBackground() {
         Task.detached(priority: .utility) { await OceanProbeRenderer.prewarmMetal() }
@@ -142,29 +113,14 @@ public final class OceanEnvironmentScene: EnvironmentScene {
         pose.halfHeight = halfHeight
         restPose = pose
         await audio.prepare(in: root, restPose: pose, bundle: .module)
-        guard let materialSource = root.findEntity(named: Self.materialSourceEntityName) else {
+        guard root.findEntity(named: Self.materialSourceEntityName) != nil else {
             throw EnvironmentSceneLoadingError.entityMissing(Self.materialSourceEntityName)
         }
-        let skyDome = root.findEntity(named: Self.skyDomeEntityName)
-        let softLight = root.findEntity(named: Self.softLightEntityName)
-        cachedEntities = CachedSceneEntities(
-            root: root,
-            skyDome: skyDome,
-            softLight: softLight,
-            materialSource: materialSource
-        )
-        materialSource.components.set(OceanMaterialRevisionComponent(generation: 1))
-        skyDome?.components.set(OceanMaterialRevisionComponent(generation: 1))
         let world = root.name == Self.worldEntityName ? root : root.findEntity(named: Self.worldEntityName) ?? root
         world.components.set(Self.authoredSimulation)
         root.disableEnvironmentPreviewScreen()
         SkyRotation.install(in: root)
         authoredLighting = captureAuthoredLighting(in: root)
-        lastMaterialWrite = nil
-        lastMaterialSource = nil
-        lastAppliedAppearance = nil
-        lastAppliedRoot = nil
-        lastDockingAlignment = nil
         _ = await calibration
         await metalPrewarm
         try Task.checkCancellation()
@@ -172,47 +128,23 @@ public final class OceanEnvironmentScene: EnvironmentScene {
     }
 
     public func apply(_ appearance: EnvironmentAppearance, to root: Entity) {
-        let rootID = ObjectIdentifier(root)
-        guard lastAppliedAppearance != appearance || lastAppliedRoot != rootID else { return }
         let authored = resolvedAuthoredLighting(in: root)
         let brightness = max(0, appearance.brightness)
-        if let skyDome = resolvedEntity(\.skyDome, named: Self.skyDomeEntityName, in: root) {
-            modifyMaterial(on: skyDome) {
-                try? $0.setParameter(name: Self.skyGainParameter, value: .float(authored.skyGain * brightness))
-            }
+        modifyMaterial(named: Self.skyDomeEntityName, in: root) {
+            try? $0.setParameter(name: Self.skyGainParameter, value: .float(authored.skyGain * brightness))
         }
-        if let light = resolvedEntity(\.softLight, named: Self.softLightEntityName, in: root),
+        if let light = root.findEntity(named: Self.softLightEntityName),
            var component = light.components[DirectionalLightComponent.self] {
             component.intensity = authored.lightIntensity * brightness
             light.components.set(component)
-            appearanceWriteCount += 1
         }
-        lastAppliedAppearance = appearance
-        lastAppliedRoot = rootID
     }
 
     public func update(_ screen: EnvironmentScreenState?, in root: Entity) {
         let authored = resolvedAuthoredLighting(in: root)
         audio.startIfNeeded()
-        if let screen {
-            let docking = DockingAlignmentSignature(
-                center: screen.center,
-                right: screen.right,
-                up: screen.up,
-                normal: screen.normal,
-                halfWidth: screen.halfWidth,
-                rootPosition: root.position(relativeTo: nil),
-                rootOrientationVector: root.orientation(relativeTo: nil).vector,
-                rootID: ObjectIdentifier(root)
-            )
-            if lastDockingAlignment != docking {
-                root.alignDockingRegion(to: screen)
-                lastDockingAlignment = docking
-            }
-        } else {
-            lastDockingAlignment = nil
-        }
-        guard let source = resolvedEntity(\.materialSource, named: Self.materialSourceEntityName, in: root) else { return }
+        if let screen { root.alignDockingRegion(to: screen) }
+        guard let source = root.findEntity(named: Self.materialSourceEntityName) else { return }
         let normalizedRight: SIMD2<Float>? = screen.flatMap {
             let h = SIMD2<Float>($0.right.x, $0.right.z)
             return simd_length(h) > 1e-4 ? simd_normalize(h) : nil
@@ -262,55 +194,24 @@ public final class OceanEnvironmentScene: EnvironmentScene {
 
     public func prepareForReuse(in root: Entity) {
         audio.stop()
-        RuntimeEnvironmentLighting.cancelPendingTarget(for: root)
         for name in [OceanProbeSystem.surfaceName, RuntimeEnvironmentLighting.lightEntityName] {
             while let entity = root.findEntity(named: name) { entity.removeFromParent() }
         }
         lastMaterialWrite = nil
         lastMaterialSource = nil
-        lastAppliedAppearance = nil
-        lastAppliedRoot = nil
-        lastDockingAlignment = nil
-        if let source = resolvedEntity(\.materialSource, named: Self.materialSourceEntityName, in: root) {
-            modifyMaterial(on: source) {
-                try? $0.setParameter(name: Self.reflectionStrengthParameter, value: .float(0))
-                try? $0.setParameter(name: Self.areaLightStrengthParameter, value: .float(0))
-                if $0.parameterNames.contains(Self.lightSpillGammaParameter) {
-                    try? $0.setParameter(name: Self.lightSpillGammaParameter, value: .float(1))
-                }
+        modifyMaterial(named: Self.materialSourceEntityName, in: root) {
+            try? $0.setParameter(name: Self.reflectionStrengthParameter, value: .float(0))
+            try? $0.setParameter(name: Self.areaLightStrengthParameter, value: .float(0))
+            if $0.parameterNames.contains(Self.lightSpillGammaParameter) {
+                try? $0.setParameter(name: Self.lightSpillGammaParameter, value: .float(1))
             }
         }
     }
 
     public func prewarmRuntimeAsync(in root: Entity) async {
-        guard let sky = resolvedEntity(\.skyDome, named: Self.skyDomeEntityName, in: root)?
+        guard let sky = root.findEntity(named: Self.skyDomeEntityName)?
             .components[ModelComponent.self]?.materials.first as? ShaderGraphMaterial else { return }
         await RuntimeEnvironmentLighting.prewarmAsync(sky: SkyAppearance(material: sky))
-    }
-
-    private func resolvedEntity(
-        _ keyPath: WritableKeyPath<CachedSceneEntities, Entity?>,
-        named name: String,
-        in root: Entity
-    ) -> Entity? {
-        if cachedEntities.root !== root {
-            cachedEntities = CachedSceneEntities(root: root)
-        }
-        if let existing = cachedEntities[keyPath: keyPath], Self.isDescendant(existing, of: root) {
-            return existing
-        }
-        let found = root.findEntity(named: name)
-        cachedEntities[keyPath: keyPath] = found
-        return found
-    }
-
-    private static func isDescendant(_ candidate: Entity, of ancestor: Entity) -> Bool {
-        var current: Entity? = candidate
-        while let node = current {
-            if node === ancestor { return true }
-            current = node.parent
-        }
-        return false
     }
 
     private func resolvedAuthoredLighting(in root: Entity) -> AuthoredLighting {
@@ -320,26 +221,26 @@ public final class OceanEnvironmentScene: EnvironmentScene {
         return captured
     }
 
+    private func modifyMaterial(named name: String, in root: Entity, edit: (inout ShaderGraphMaterial) -> Void) {
+        if let entity = root.findEntity(named: name) { modifyMaterial(on: entity, edit: edit) }
+    }
+
     private func modifyMaterial(on entity: Entity, edit: (inout ShaderGraphMaterial) -> Void) {
         guard var model = entity.components[ModelComponent.self],
               var material = model.materials.first as? ShaderGraphMaterial else { return }
         edit(&material)
         model.materials[0] = material
         entity.components.set(model)
-        var revision = entity.components[OceanMaterialRevisionComponent.self] ?? OceanMaterialRevisionComponent()
-        revision.generation &+= 1
-        entity.components.set(revision)
-        materialWriteCount += 1
     }
 
     private func captureAuthoredLighting(in root: Entity) -> AuthoredLighting {
         var lighting = AuthoredLighting()
-        if let sky = resolvedEntity(\.skyDome, named: Self.skyDomeEntityName, in: root)?.components[ModelComponent.self]?.materials.first as? ShaderGraphMaterial,
+        if let sky = root.findEntity(named: Self.skyDomeEntityName)?.components[ModelComponent.self]?.materials.first as? ShaderGraphMaterial,
            case .float(let gain)? = sky.getParameter(name: Self.skyGainParameter) { lighting.skyGain = gain }
-        if let component = resolvedEntity(\.softLight, named: Self.softLightEntityName, in: root)?.components[DirectionalLightComponent.self] {
+        if let component = root.findEntity(named: Self.softLightEntityName)?.components[DirectionalLightComponent.self] {
             lighting.lightIntensity = component.intensity
         }
-        if let material = resolvedEntity(\.materialSource, named: Self.materialSourceEntityName, in: root)?.components[ModelComponent.self]?.materials.first as? ShaderGraphMaterial {
+        if let material = root.findEntity(named: Self.materialSourceEntityName)?.components[ModelComponent.self]?.materials.first as? ShaderGraphMaterial {
             if case .float(let s)? = material.getParameter(name: Self.reflectionStrengthParameter) { lighting.reflectionStrength = s }
             if case .float(let s)? = material.getParameter(name: Self.areaLightStrengthParameter) { lighting.areaLightStrength = s }
         }

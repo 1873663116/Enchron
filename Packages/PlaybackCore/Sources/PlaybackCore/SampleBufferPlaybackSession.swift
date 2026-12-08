@@ -126,12 +126,7 @@ public final class SampleBufferPlaybackSession: @unchecked Sendable {
         var externalPreparationIDBySource: [String: UUID] = [:]
         var selectedTrackID: PlaybackSubtitleTrack.ID?
         var pendingSelectionTrackID: PlaybackSubtitleTrack.ID?
-        var cues: [PlaybackSubtitleCue] = [] {
-            didSet {
-                cuePrefixMaxEnds = CoreTextSubtitleFrameRenderer.buildPrefixMaxEnds(for: cues)
-            }
-        }
-        var cuePrefixMaxEnds: [CMTime] = []
+        var cues: [PlaybackSubtitleCue] = []
         var frameRenderer: SubtitleFrameRendering?
         var activeFrame: PlaybackSubtitleFrame?
         var outcome: SubtitleTrackOutcome = .notSelected
@@ -452,14 +447,7 @@ public final class SampleBufferPlaybackSession: @unchecked Sendable {
     let externalSubtitlePreparationDeadline: Duration
     var lastReportedEmptySubtitleSecond: Int?
     var lastVideoPresentationSeconds: Double?
-    let recentVideoFrameIntervalsLock = NSLock()
     var recentVideoFrameIntervals: [(start: Double, end: Double)] = []
-    let formatSignalingCacheLock = NSLock()
-    var cachedFormatSignalingDescription: CMFormatDescription?
-    var cachedFormatSignalingSummary: VideoFormatSignalingSummary?
-    var cachedFormatMediaSubtype: String = "unknown"
-    var cachedFormatDimensions: String = "unknown"
-    var cachedFormatIdentity: String = "nil"
     var lastReportedSubtitleClockSecond: Int?
     var lastAudioPresentationSeconds: Double?
     var lastReportedAudioClockSecond: Int?

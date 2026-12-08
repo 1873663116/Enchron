@@ -38,87 +38,13 @@ public struct StreamGamepadSticks: Equatable, Sendable {
     public static let neutral = StreamGamepadSticks()
 }
 
-public struct StreamGamepadButtonMask: OptionSet, Hashable, Sendable {
-    public let rawValue: UInt32
-    public init(rawValue: UInt32) { self.rawValue = rawValue }
-    public static let dpadUp = StreamGamepadButtonMask(rawValue: 0x0001)
-    public static let dpadDown = StreamGamepadButtonMask(rawValue: 0x0002)
-    public static let dpadLeft = StreamGamepadButtonMask(rawValue: 0x0004)
-    public static let dpadRight = StreamGamepadButtonMask(rawValue: 0x0008)
-    public static let menu = StreamGamepadButtonMask(rawValue: 0x0010)
-    public static let options = StreamGamepadButtonMask(rawValue: 0x0020)
-    public static let leftThumbstickButton = StreamGamepadButtonMask(rawValue: 0x0040)
-    public static let rightThumbstickButton = StreamGamepadButtonMask(rawValue: 0x0080)
-    public static let leftShoulder = StreamGamepadButtonMask(rawValue: 0x0100)
-    public static let rightShoulder = StreamGamepadButtonMask(rawValue: 0x0200)
-    public static let special = StreamGamepadButtonMask(rawValue: 0x0400)
-    public static let a = StreamGamepadButtonMask(rawValue: 0x1000)
-    public static let b = StreamGamepadButtonMask(rawValue: 0x2000)
-    public static let x = StreamGamepadButtonMask(rawValue: 0x4000)
-    public static let y = StreamGamepadButtonMask(rawValue: 0x8000)
-    public static let paddle1 = StreamGamepadButtonMask(rawValue: 0x010000)
-    public static let paddle2 = StreamGamepadButtonMask(rawValue: 0x020000)
-    public static let paddle3 = StreamGamepadButtonMask(rawValue: 0x040000)
-    public static let paddle4 = StreamGamepadButtonMask(rawValue: 0x080000)
-    public static let touchpad = StreamGamepadButtonMask(rawValue: 0x100000)
-    public static let share = StreamGamepadButtonMask(rawValue: 0x200000)
-
-    public init(_ button: StreamGamepadButton) {
-        switch button {
-        case .a: self = .a
-        case .b: self = .b
-        case .x: self = .x
-        case .y: self = .y
-        case .dpadUp: self = .dpadUp
-        case .dpadDown: self = .dpadDown
-        case .dpadLeft: self = .dpadLeft
-        case .dpadRight: self = .dpadRight
-        case .leftShoulder: self = .leftShoulder
-        case .rightShoulder: self = .rightShoulder
-        case .leftThumbstickButton: self = .leftThumbstickButton
-        case .rightThumbstickButton: self = .rightThumbstickButton
-        case .menu: self = .menu
-        case .options: self = .options
-        case .special: self = .special
-        case .paddle1: self = .paddle1
-        case .paddle2: self = .paddle2
-        case .paddle3: self = .paddle3
-        case .paddle4: self = .paddle4
-        case .share: self = .share
-        case .touchpad: self = .touchpad
-        }
-    }
-
-    public init(_ buttons: Set<StreamGamepadButton>) {
-        var mask: UInt32 = 0
-        for button in buttons { mask |= StreamGamepadButtonMask(button).rawValue }
-        self.rawValue = mask
-    }
-
-    public var buttons: Set<StreamGamepadButton> {
-        var result: Set<StreamGamepadButton> = []
-        if rawValue == 0 { return result }
-        for button in StreamGamepadButton.allCases where contains(StreamGamepadButtonMask(button)) {
-            result.insert(button)
-        }
-        return result
-    }
-}
-
 public struct StreamGamepadState: Equatable, Sendable {
-    public var buttonMask: StreamGamepadButtonMask
-    public var buttons: Set<StreamGamepadButton> {
-        get { buttonMask.buttons }
-        set { buttonMask = StreamGamepadButtonMask(newValue) }
-    }
+    public var buttons: Set<StreamGamepadButton>
     public var leftTrigger: UInt8
     public var rightTrigger: UInt8
     public var sticks: StreamGamepadSticks
-    public init(buttonMask: StreamGamepadButtonMask = [], leftTrigger: UInt8 = 0, rightTrigger: UInt8 = 0, sticks: StreamGamepadSticks = .neutral) {
-        self.buttonMask = buttonMask; self.leftTrigger = leftTrigger; self.rightTrigger = rightTrigger; self.sticks = sticks
-    }
-    public init(buttons: Set<StreamGamepadButton>, leftTrigger: UInt8 = 0, rightTrigger: UInt8 = 0, sticks: StreamGamepadSticks = .neutral) {
-        self.buttonMask = StreamGamepadButtonMask(buttons); self.leftTrigger = leftTrigger; self.rightTrigger = rightTrigger; self.sticks = sticks
+    public init(buttons: Set<StreamGamepadButton> = [], leftTrigger: UInt8 = 0, rightTrigger: UInt8 = 0, sticks: StreamGamepadSticks = .neutral) {
+        self.buttons = buttons; self.leftTrigger = leftTrigger; self.rightTrigger = rightTrigger; self.sticks = sticks
     }
     public static let neutral = StreamGamepadState()
 }
@@ -151,38 +77,66 @@ public enum StreamGamepadMapping {
         | leftShoulderFlag | rightShoulderFlag
         | leftThumbstickButtonFlag | rightThumbstickButtonFlag
         | menuFlag | optionsFlag
-    public static func combinedButtonMask(_ buttons: StreamGamepadButtonMask, hasPhysicalOptions: Bool, hasPhysicalHome: Bool) -> StreamGamepadButtonMask {
+    /// Two base buttons a controller may lack are synthesized from combinations
+    /// so every host still sees a complete pad: LB plus Start sends Options when
+    /// no Options button exists, and RB plus Start (or Start plus Options when
+    /// Options is physical) sends Home when no Home button exists. The
+    /// combination consumes the buttons it uses, and releasing either one drops
+    /// the synthesized button because the whole state is rebuilt per call.
+    public static func combinedButtons(_ buttons: Set<StreamGamepadButton>, hasPhysicalOptions: Bool, hasPhysicalHome: Bool) -> Set<StreamGamepadButton> {
         guard buttons.contains(.menu) else { return buttons }
         var combined = buttons
         if !hasPhysicalOptions, combined.contains(.leftShoulder) {
             combined.insert(.options)
-            combined.remove([.menu, .leftShoulder])
+            combined.remove(.menu)
+            combined.remove(.leftShoulder)
             return combined
         }
         guard !hasPhysicalHome else { return combined }
         if !hasPhysicalOptions, combined.contains(.rightShoulder) {
             combined.insert(.special)
-            combined.remove([.menu, .rightShoulder])
+            combined.remove(.menu)
+            combined.remove(.rightShoulder)
         } else if hasPhysicalOptions, combined.contains(.options) {
             combined.insert(.special)
-            combined.remove([.menu, .options])
+            combined.remove(.menu)
+            combined.remove(.options)
         }
         return combined
     }
-    public static func combinedButtons(_ buttons: Set<StreamGamepadButton>, hasPhysicalOptions: Bool, hasPhysicalHome: Bool) -> Set<StreamGamepadButton> {
-        combinedButtonMask(StreamGamepadButtonMask(buttons), hasPhysicalOptions: hasPhysicalOptions, hasPhysicalHome: hasPhysicalHome).buttons
-    }
+    /// Triggers travel as one byte and sticks as a signed sixteen bit value. The
+    /// host expects the upstream ranges, which the scaling below reproduces.
     public static func triggerByte(_ value: Float) -> UInt8 { UInt8(clamping: Int(value * 255)) }
     public static func axisValue(_ value: Float) -> Int16 { Int16(clamping: Int(value * 32_766)) }
-    public static func buttonFlags(mask: StreamGamepadButtonMask, swapABXYButtons: Bool) -> Int32 {
-        let raw = mask.rawValue
-        guard swapABXYButtons else { return Int32(bitPattern: raw) }
-        let abxyMask: UInt32 = 0xF000
-        let swapped = ((raw & 0x5000) << 1) | ((raw & 0xA000) >> 1)
-        return Int32(bitPattern: (raw & ~abxyMask) | swapped)
-    }
     public static func buttonFlags(_ buttons: Set<StreamGamepadButton>, swapABXYButtons: Bool) -> Int32 {
-        buttonFlags(mask: StreamGamepadButtonMask(buttons), swapABXYButtons: swapABXYButtons)
+        var flags: Int32 = 0
+        for button in buttons { flags |= flag(for: button, swapABXYButtons: swapABXYButtons) }
+        return flags
+    }
+    private static func flag(for button: StreamGamepadButton, swapABXYButtons: Bool) -> Int32 {
+        switch button {
+        case .a: swapABXYButtons ? bFlag : aFlag
+        case .b: swapABXYButtons ? aFlag : bFlag
+        case .x: swapABXYButtons ? yFlag : xFlag
+        case .y: swapABXYButtons ? xFlag : yFlag
+        case .dpadUp: dpadUpFlag
+        case .dpadDown: dpadDownFlag
+        case .dpadLeft: dpadLeftFlag
+        case .dpadRight: dpadRightFlag
+        case .leftShoulder: leftShoulderFlag
+        case .rightShoulder: rightShoulderFlag
+        case .leftThumbstickButton: leftThumbstickButtonFlag
+        case .rightThumbstickButton: rightThumbstickButtonFlag
+        case .menu: menuFlag
+        case .options: optionsFlag
+        case .special: specialFlag
+        case .paddle1: paddle1Flag
+        case .paddle2: paddle2Flag
+        case .paddle3: paddle3Flag
+        case .paddle4: paddle4Flag
+        case .share: miscFlag
+        case .touchpad: touchpadFlag
+        }
     }
 }
 
@@ -202,12 +156,6 @@ public final class StreamGamepadInput: NSObject, @unchecked Sendable {
     private var primaryTouch = TouchState()
     private var secondaryTouch = TouchState()
     private var legacyPauseActive = false
-    private var paddle1Button: GCControllerButtonInput?
-    private var paddle2Button: GCControllerButtonInput?
-    private var paddle3Button: GCControllerButtonInput?
-    private var paddle4Button: GCControllerButtonInput?
-    private var shareButton: GCControllerButtonInput?
-    private var touchpadButton: GCControllerButtonInput?
 #if DEBUG
     private let rateProbe = StreamGamepadRateProbe()
 #endif
@@ -364,13 +312,6 @@ public final class StreamGamepadInput: NSObject, @unchecked Sendable {
         candidate.playerIndex = .index1
         controller = candidate
         controllerProfile = Self.arrival(for: candidate)
-        let profileButtons = candidate.physicalInputProfile.buttons
-        paddle1Button = profileButtons[GCInputXboxPaddleOne]
-        paddle2Button = profileButtons[GCInputXboxPaddleTwo]
-        paddle3Button = profileButtons[GCInputXboxPaddleThree]
-        paddle4Button = profileButtons[GCInputXboxPaddleFour]
-        shareButton = profileButtons[GCInputButtonShare]
-        touchpadButton = profileButtons[GCInputDualShockTouchpadButton]
         feedback.attach(to: candidate)
         claimSystemGestures(from: candidate)
         gamepad.valueChangedHandler = { [weak self] gamepad, element in
@@ -407,12 +348,6 @@ public final class StreamGamepadInput: NSObject, @unchecked Sendable {
         primaryTouch = TouchState()
         secondaryTouch = TouchState()
         legacyPauseActive = false
-        paddle1Button = nil
-        paddle2Button = nil
-        paddle3Button = nil
-        paddle4Button = nil
-        shareButton = nil
-        touchpadButton = nil
         controller.playerIndex = .indexUnset
         feedback.detach()
         self.controller = nil; self.controllerProfile = nil
@@ -420,7 +355,7 @@ public final class StreamGamepadInput: NSObject, @unchecked Sendable {
     }
     private func emit(_ gamepad: GCExtendedGamepad?) {
         guard let gamepad, let onState else { return }
-        var buttons: StreamGamepadButtonMask = []
+        var buttons: Set<StreamGamepadButton> = []
         if gamepad.buttonA.isPressed { buttons.insert(.a) }
         if gamepad.buttonB.isPressed { buttons.insert(.b) }
         if gamepad.buttonX.isPressed { buttons.insert(.x) }
@@ -437,15 +372,16 @@ public final class StreamGamepadInput: NSObject, @unchecked Sendable {
         if legacyPauseActive { buttons.insert(.menu) }
         if gamepad.buttonOptions?.isPressed == true { buttons.insert(.options) }
         if gamepad.buttonHome?.isPressed == true { buttons.insert(.special) }
-        if paddle1Button?.isPressed == true { buttons.insert(.paddle1) }
-        if paddle2Button?.isPressed == true { buttons.insert(.paddle2) }
-        if paddle3Button?.isPressed == true { buttons.insert(.paddle3) }
-        if paddle4Button?.isPressed == true { buttons.insert(.paddle4) }
-        if shareButton?.isPressed == true { buttons.insert(.share) }
-        if touchpadButton?.isPressed == true { buttons.insert(.touchpad) }
-        buttons = StreamGamepadMapping.combinedButtonMask(buttons, hasPhysicalOptions: gamepad.buttonOptions != nil, hasPhysicalHome: gamepad.buttonHome != nil)
+        let profile = gamepad.controller?.physicalInputProfile
+        if profile?.buttons[GCInputXboxPaddleOne]?.isPressed == true { buttons.insert(.paddle1) }
+        if profile?.buttons[GCInputXboxPaddleTwo]?.isPressed == true { buttons.insert(.paddle2) }
+        if profile?.buttons[GCInputXboxPaddleThree]?.isPressed == true { buttons.insert(.paddle3) }
+        if profile?.buttons[GCInputXboxPaddleFour]?.isPressed == true { buttons.insert(.paddle4) }
+        if profile?.buttons[GCInputButtonShare]?.isPressed == true { buttons.insert(.share) }
+        if profile?.buttons[GCInputDualShockTouchpadButton]?.isPressed == true { buttons.insert(.touchpad) }
+        buttons = StreamGamepadMapping.combinedButtons(buttons, hasPhysicalOptions: gamepad.buttonOptions != nil, hasPhysicalHome: gamepad.buttonHome != nil)
         onState(StreamGamepadState(
-            buttonMask: buttons,
+            buttons: buttons,
             leftTrigger: Self.triggerValue(gamepad.leftTrigger.value),
             rightTrigger: Self.triggerValue(gamepad.rightTrigger.value),
             sticks: StreamGamepadSticks(
@@ -642,8 +578,7 @@ public final class StreamInputCapture {
             return
         }
         let identity = ObjectIdentifier(view)
-        let isNewClaim = claims[identity] == nil
-        if isNewClaim {
+        if claims[identity] == nil {
             let claim = Claim(view: view, origin: origin)
             view.addInteraction(claim.gamepad)
             view.addInteraction(claim.pointer)
@@ -658,12 +593,8 @@ public final class StreamInputCapture {
                 retention: .evidence
             )
         }
-        let needsWindowClaim = origin == "surface"
-            && view.window?.rootViewController?.view.map({ claims[ObjectIdentifier($0)] == nil }) == true
-        if isNewClaim || needsWindowClaim {
-            requestPointerLock()
-            if origin == "surface" { refreshWindowClaims() }
-        }
+        requestPointerLock()
+        if origin == "surface" { refreshWindowClaims() }
     }
     private func installObserversIfNeeded() {
         guard observers.isEmpty else { return }
@@ -757,13 +688,7 @@ public struct StreamInputSurface: UIViewRepresentable {
     private let wantsFocus: Bool
     public init(wantsFocus: Bool = false) { self.wantsFocus = wantsFocus }
     public func makeUIView(context: Context) -> StreamInputSurfaceView { StreamInputSurfaceView(wantsFocus: wantsFocus) }
-    public func updateUIView(_ uiView: StreamInputSurfaceView, context: Context) {
-        let focusChanged = uiView.wantsFocus != wantsFocus
-        uiView.wantsFocus = wantsFocus
-        if focusChanged || (uiView.window != nil && !StreamInputCapture.shared.holdsClaim(for: uiView)) {
-            uiView.refreshClaim()
-        }
-    }
+    public func updateUIView(_ uiView: StreamInputSurfaceView, context: Context) { uiView.wantsFocus = wantsFocus; uiView.refreshClaim() }
 }
 
 public final class StreamInputSurfaceView: UIView, UIKeyInput {
@@ -871,12 +796,7 @@ struct StreamInputCaptureControllerHost: UIViewControllerRepresentable {
         controller.captureView.onKey = onKey
         return controller
     }
-    func updateUIViewController(_ controller: StreamInputCaptureController, context: Context) {
-        controller.captureView.onKey = onKey
-        if controller.captureView.window != nil && !StreamInputCapture.shared.holdsClaim(for: controller.captureView) {
-            controller.refreshClaim()
-        }
-    }
+    func updateUIViewController(_ controller: StreamInputCaptureController, context: Context) { controller.captureView.onKey = onKey; controller.refreshClaim() }
 }
 
 @MainActor

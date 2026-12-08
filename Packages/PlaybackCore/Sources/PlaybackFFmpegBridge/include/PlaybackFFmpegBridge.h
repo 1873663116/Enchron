@@ -161,25 +161,6 @@ int64_t PBFFmpegDemuxSourceGetQueuedPacketCount(PBFFmpegDemuxSource *source, int
 uint64_t PBFFmpegDemuxSourceGetDroppedPacketCount(PBFFmpegDemuxSource *source, int streamIndex);
 int64_t PBFFmpegDemuxSourceGetRetainedByteCount(PBFFmpegDemuxSource *source);
 int64_t PBFFmpegDemuxSourceGetBackwardBufferByteLimit(PBFFmpegDemuxSource *source);
-typedef struct PBFFmpegDemuxBufferDiagnostics {
-    PBFFmpegDemuxBufferMode mode;
-    double bufferedDurationSeconds;
-    double targetDurationSeconds;
-    int64_t forwardBufferedBytes;
-    int64_t forwardLimitBytes;
-    int64_t auxiliaryBufferedBytes;
-    int64_t backwardBufferedBytes;
-    int64_t backwardLimitBytes;
-    unsigned int reconnectAttemptCount;
-    uint32_t subscriberCount;
-    uint64_t readFrameCount;
-} PBFFmpegDemuxBufferDiagnostics;
-
-bool PBFFmpegDemuxSourceCopyBufferDiagnostics(
-    PBFFmpegDemuxSource *source,
-    PBFFmpegDemuxBufferDiagnostics *diagnosticsOut
-);
-
 PBFFmpegDemuxBufferMode PBFFmpegDemuxSourceGetBufferMode(PBFFmpegDemuxSource *source);
 uint64_t PBFFmpegDemuxSourceGetReadFrameCount(PBFFmpegDemuxSource *source);
 unsigned int PBFFmpegDemuxSourceGetReconnectAttemptCount(PBFFmpegDemuxSource *source);

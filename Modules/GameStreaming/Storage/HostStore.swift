@@ -25,17 +25,6 @@ public struct StoredHost: Codable, Equatable {
 public final class HostStore: @unchecked Sendable {
     private let fileURL: URL
     private let lock = NSLock()
-    private let persistQueue = DispatchQueue(label: "app.enchron.stream-host-store.persist", qos: .utility)
-    private var cachedHosts: [StoredHost]?
-    private var lastPersistedHosts: [StoredHost]?
-    private var pendingPersistHosts: [StoredHost]?
-    private var persistScheduled = false
-    private var diskWriteCountStorage = 0
-
-    internal var diskWriteCount: Int {
-        lock.withLock { diskWriteCountStorage }
-    }
-
     public init(fileURL: URL? = nil) {
         if let fileURL {
             self.fileURL = fileURL
@@ -47,120 +36,40 @@ public final class HostStore: @unchecked Sendable {
                 .appendingPathComponent("streaming-hosts.json")
         }
     }
-
-    private func loadLocked() -> [StoredHost] {
-        if let cachedHosts { return cachedHosts }
-        let decoded: [StoredHost]
-        if let data = try? Data(contentsOf: fileURL),
-           let hosts = try? JSONDecoder().decode([StoredHost].self, from: data) {
-            decoded = hosts
-        } else {
-            decoded = []
-        }
-        cachedHosts = decoded
-        lastPersistedHosts = decoded
-        return decoded
-    }
-
-    private func schedulePersistLocked(_ hosts: [StoredHost]) {
-        guard hosts != lastPersistedHosts else { return }
-        pendingPersistHosts = hosts
-        guard !persistScheduled else { return }
-        persistScheduled = true
-        persistQueue.async { [self] in
-            drainPendingPersist()
+    public func load() -> [StoredHost] {
+        lock.withLock {
+            guard let data = try? Data(contentsOf: fileURL) else { return [] }
+            return (try? JSONDecoder().decode([StoredHost].self, from: data)) ?? []
         }
     }
-
-    private func drainPendingPersist() {
-        while true {
-            let snapshot: [StoredHost]? = lock.withLock {
-                guard let pending = pendingPersistHosts else {
-                    persistScheduled = false
-                    return nil
-                }
-                pendingPersistHosts = nil
-                if pending == lastPersistedHosts {
-                    persistScheduled = false
-                    return nil
-                }
-                return pending
-            }
-            guard let snapshot else { return }
+    public func save(_ hosts: [StoredHost]) {
+        lock.withLock {
             do {
                 let directory = fileURL.deletingLastPathComponent()
                 try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-                let data = try JSONEncoder().encode(snapshot)
+                let data = try JSONEncoder().encode(hosts)
                 try data.write(to: fileURL, options: .atomic)
-                lock.withLock {
-                    lastPersistedHosts = snapshot
-                    diskWriteCountStorage += 1
-                }
-            } catch {
-                NSLog("[Moonlight] host store write failed: %@", String(describing: error))
-                lock.withLock {
-                    if pendingPersistHosts == nil { persistScheduled = false }
-                }
-                return
-            }
+            } catch { NSLog("[Moonlight] host store write failed: %@", String(describing: error)) }
         }
     }
-
-    public func flush() {
-        persistQueue.sync {}
-    }
-
-    public func load() -> [StoredHost] {
-        lock.withLock { loadLocked() }
-    }
-
-    public func save(_ hosts: [StoredHost]) {
-        lock.withLock {
-            _ = loadLocked()
-            guard hosts != cachedHosts || hosts != lastPersistedHosts else { return }
-            cachedHosts = hosts
-            schedulePersistLocked(hosts)
-        }
-    }
-
     public func upsert(_ host: StoredHost) -> [StoredHost] {
-        lock.withLock {
-            var hosts = loadLocked()
-            if let index = hosts.firstIndex(where: { $0.id == host.id }) {
-                guard hosts[index] != host else { return hosts }
-                hosts[index] = host
-            } else {
-                hosts.append(host)
-            }
-            cachedHosts = hosts
-            schedulePersistLocked(hosts)
-            return hosts
-        }
+        var hosts = load()
+        if let index = hosts.firstIndex(where: { $0.id == host.id }) {
+            hosts[index] = host
+        } else { hosts.append(host) }
+        save(hosts)
+        return hosts
     }
-
     public func remove(id: String) -> [StoredHost] {
-        lock.withLock {
-            let existing = loadLocked()
-            let hosts = existing.filter { $0.id != id }
-            guard hosts.count != existing.count else { return existing }
-            cachedHosts = hosts
-            schedulePersistLocked(hosts)
-            return hosts
-        }
+        let hosts = load().filter { $0.id != id }
+        save(hosts)
+        return hosts
     }
-
     public func update(id: String, mutate: (inout StoredHost) -> Void) -> [StoredHost] {
-        lock.withLock {
-            var hosts = loadLocked()
-            guard let index = hosts.firstIndex(where: { $0.id == id }) else { return hosts }
-            var updated = hosts[index]
-            mutate(&updated)
-            guard updated != hosts[index] else { return hosts }
-            hosts[index] = updated
-            cachedHosts = hosts
-            schedulePersistLocked(hosts)
-            return hosts
-        }
+        var hosts = load()
+        if let index = hosts.firstIndex(where: { $0.id == id }) { mutate(&hosts[index]) }
+        save(hosts)
+        return hosts
     }
 }
 

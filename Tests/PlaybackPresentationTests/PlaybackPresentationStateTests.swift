@@ -282,33 +282,6 @@ struct PlaybackPresentationStateTests {
         rejSurface.update(on: video, presentation: .window, screenSize: screenSize, reservedBottomFraction: 0, frame: Self.undrawableSubtitleFrame(changeIdentifier: 5),
             emitEnablementWrite: { facts.append($0) })
         #expect(facts.filter { $0.hasPrefix("subtitleFrameRejected") }.count == 2)
-
-        let reuseSurface = PlaybackSubtitleSurface()
-        let firstCue = Self.subtitleFrame(changeIdentifier: 100, contentWidth: 64, contentHeight: 16)
-        reuseSurface.update(on: video, presentation: .window, screenSize: screenSize, reservedBottomFraction: 0, frame: firstCue)
-        let initialMesh = try #require(reuseSurface.entity.components[ModelComponent.self]).mesh
-        #expect(reuseSurface.modelComponentWriteCount == 1)
-
-        for id in UInt64(101)...150 {
-            let sameSizeCue = Self.subtitleFrame(changeIdentifier: id, contentWidth: 64, contentHeight: 16)
-            reuseSurface.update(on: video, presentation: .window, screenSize: screenSize, reservedBottomFraction: 0, frame: sameSizeCue)
-        }
-        #expect(reuseSurface.modelComponentWriteCount == 1)
-        #expect(try #require(reuseSurface.entity.components[ModelComponent.self]).mesh === initialMesh)
-
-        let benchStart = ContinuousClock.now
-        for offset in 0..<100 {
-            let width = 64 + (offset % 5) * 32
-            let height = 16 + (offset % 3) * 8
-            let cue = Self.subtitleFrame(changeIdentifier: UInt64(200 + offset), contentWidth: width, contentHeight: height)
-            reuseSurface.update(on: video, presentation: .window, screenSize: screenSize, reservedBottomFraction: 0, frame: cue)
-            #expect(try #require(reuseSurface.entity.components[ModelComponent.self]).mesh === initialMesh)
-        }
-        let elapsed = ContinuousClock.now - benchStart
-        let finalModel = try #require(reuseSurface.entity.components[ModelComponent.self])
-        let finalMaterial = try #require(finalModel.materials.first as? UnlitMaterial)
-        #expect(finalMaterial.writesDepth == false)
-        #expect(elapsed < .seconds(2))
     }
 
     @Test("lazy gaze follow, interaction region, chrome occlusion, panorama tap shell, and docked surface placement")
@@ -486,9 +459,12 @@ struct PlaybackPresentationStateTests {
         }
         for s: PlaybackRuntime.PresentationState in [.hidden, .placeholder] {
             #expect(!PlayerWindowGlassPolicy.showsGlass(presentationState: s, isRevealingPlayerWindow: false, hasActiveSession: true))
+            #expect(PlayerWindowGlassPolicy.showsGlass(presentationState: s, isRevealingPlayerWindow: false, hasActiveSession: true, showsLoadingIndicator: true))
+            #expect(!PlayerWindowGlassPolicy.showsGlass(presentationState: s, isRevealingPlayerWindow: true, hasActiveSession: true, showsLoadingIndicator: true))
         }
         #expect(PlayerWindowGlassPolicy.showsGlass(presentationState: .audioVisible, isRevealingPlayerWindow: false, hasActiveSession: true))
         #expect(!PlayerWindowGlassPolicy.showsGlass(presentationState: .videoVisible, isRevealingPlayerWindow: false, hasActiveSession: true))
+        #expect(!PlayerWindowGlassPolicy.showsGlass(presentationState: .videoVisible, isRevealingPlayerWindow: false, hasActiveSession: true, showsLoadingIndicator: true))
 
         let rt = PlaybackRuntime()
         #expect(await rt.waitUntilPresentationSettled(to: .panorama, allowsPendingSessionStart: true, deadline: .milliseconds(120)) == false)

@@ -35,11 +35,6 @@ nonisolated struct TidalMotionTimeline {
     private var elapsed = 0.0
     private var turnOffset = 0.0
 
-    var isTransitioning: Bool {
-        if case .transitioning = phase { return true }
-        return false
-    }
-
     private var visual: (mix: Double, turn: Double, velocity: Double) {
         guard case .transitioning(let transition) = phase else {
             return (phase.target == .dark ? 1 : 0, turnOffset, 0)

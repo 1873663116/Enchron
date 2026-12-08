@@ -4,7 +4,7 @@ import Foundation
 import RealityKit
 import Metal
 import Testing
-@testable import TidalEnvironment
+import TidalEnvironment
 
 @MainActor
 @Suite(.serialized)
@@ -191,49 +191,5 @@ struct TidalEnvironmentTests {
         surfaces.removeAll(); highlights.removeAll(); root = nil
         }
         #expect(releasedRoot == nil)
-    }
-
-    @Test("Tidal settled sky updates write at most 10 times across 900 ticks while transitions stay full rate")
-    func settledSkyThrottlingAndFullRateTransition() async throws {
-        let scene = TidalEnvironmentScene()
-        let root = try await scene.load()
-        let runtime = try #require(root.components[TidalRuntimeComponent.self]?.runtime)
-        #expect(runtime.skySurfaceCount > 0)
-
-        scene.advance(1.0 / 90.0, in: root)
-        runtime.resetWriteCounters()
-
-        let started = ContinuousClock.now
-        for _ in 0..<900 {
-            scene.advance(1.0 / 90.0, in: root)
-        }
-        let elapsed = started.duration(to: .now)
-        let msPerTick = (Double(elapsed.components.seconds) + Double(elapsed.components.attoseconds) / 1e18) * 1000.0 / 900.0
-
-        #expect(runtime.skyWriteTickCount > 0 && runtime.skyWriteTickCount <= 10)
-        #expect(runtime.materialWriteCount > 0 && runtime.materialWriteCount <= runtime.skySurfaceCount * 10)
-        #expect(msPerTick < 1.0)
-
-        runtime.resetWriteCounters()
-        scene.apply(.dark, to: root)
-        for _ in 0..<108 {
-            scene.advance(1.0 / 90.0, in: root)
-        }
-        #expect(runtime.skyWriteTickCount >= 100)
-
-        let pose = try #require(scene.restPose)
-        let screen = EnvironmentScreenState(
-            center: pose.center,
-            right: pose.right,
-            up: pose.up,
-            halfWidth: pose.halfWidth,
-            halfHeight: pose.halfHeight
-        )
-        scene.update(screen, in: root)
-        runtime.resetWriteCounters()
-        for _ in 0..<100 {
-            scene.update(screen, in: root)
-        }
-        #expect(runtime.materialWriteCount == 0)
     }
 }
