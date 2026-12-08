@@ -865,12 +865,12 @@ def _dispatch_daemon(
             }
     elif step.verb == "device.capture-frames":
         answer: dict[str, Any] | None = None
+        host_error = ""
         if _is_simulator_target(target):
             count = max(1, int(step.args.get("count") or 1))
             interval = max(0.0, float(step.args.get("intervalMs") or 0) / 1000.0)
             captured = time.monotonic()
             written: list[str] = []
-            host_error = ""
             staging = Path(tempfile.mkdtemp(prefix="enchron-frames-"))
             try:
                 for index in range(count):
