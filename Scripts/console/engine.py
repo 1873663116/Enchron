@@ -711,16 +711,18 @@ def _clear_session_state(root: Path, target: str) -> None:
     except OSError:
         answer = {}
     value = answer.get("value") if answer.get("kind") == "result" else None
+    exited_spatial = False
     if isinstance(value, dict) and value.get("ok"):
         payload = _with_fields(value.get("payload") or {})
         fields = payload.get("fields") or {}
+        exited_spatial = fields.get("exitedSpatial") == "true"
         has_modal = fields.get("hasModal")
         scene_count_raw = fields.get("sceneCount")
         try:
             scene_count = int(scene_count_raw) if scene_count_raw is not None else 0
         except ValueError:
             scene_count = 0
-        if has_modal == "false" and scene_count >= 1:
+        if not exited_spatial and has_modal == "false" and scene_count >= 1:
             return
     else:
         detail = str((value or {}).get("detail") or "")
@@ -740,7 +742,7 @@ def _clear_session_state(root: Path, target: str) -> None:
                     )
                 except OSError:
                     pass
-    if _hierarchy_ready(root, target, seconds=3.0, reject_modals=True):
+    if not exited_spatial and _hierarchy_ready(root, target, seconds=3.0, reject_modals=True):
         return
     try:
         _daemon_request(root, {"op": "restart"}, target, timeout=300)

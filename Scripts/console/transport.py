@@ -358,13 +358,19 @@ def stage_identity(device: str, bundle_id: str, source: Path) -> dict[str, Any] 
     data = source.read_bytes()
     if not is_simulator(device):
         remote_path = "Documents/Regression/emby-runtime-identity.json"
-        if not copy_to_device(
-            device=device,
-            runner_bundle_id=bundle_id,
-            local_path=source,
-            remote_path=remote_path,
-        ):
-            return None
+        with tempfile.TemporaryDirectory(prefix="enchron-stage-identity-") as stage_dir:
+            staged = Path(stage_dir) / "emby-runtime-identity.json"
+            staged.write_bytes(data)
+            staged.chmod(0o600)
+            try:
+                copy_to_device(
+                    device=device,
+                    runner_bundle_id=bundle_id,
+                    local_path=staged,
+                    remote_path=remote_path,
+                )
+            except Exception:
+                return None
         return {
             "source": str(source),
             "target": remote_path,
