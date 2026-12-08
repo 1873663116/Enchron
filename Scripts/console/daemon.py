@@ -197,6 +197,7 @@ class Channel:
                     self._adopted_pid_path = transport.process_executable(recorded_pid)
                     return {"lane": lane, "reused": True, "ready": found}, True, "session adopted"
         self.halt()
+        previous_session = None if self._is_simulator() else (self._ready() or {}).get("sessionID")
         spec = self._runner_spec()
         if spec is None:
             return {"lane": lane, "reused": False}, False, "no test bundle; build for testing first"
@@ -204,7 +205,9 @@ class Channel:
         deadline = time.monotonic() + READY_TIMEOUT_SECONDS
         while time.monotonic() < deadline:
             found = self._ready()
-            if found is not None:
+            if found is not None and (
+                previous_session is None or found.get("sessionID") != previous_session
+            ):
                 self.ready = found
                 self.session_ready = True
                 if self.runner is not None:
