@@ -433,6 +433,8 @@ final class TestCommandChannel {
     private let embyRuntimeIdentityURL: URL
     private var pollingTask: Task<Void, Never>?
     private var tcpServer: TestChannelTCPServer?
+    private var lastHandledCommandID: String?
+    private var lastCommandSignature: (Date, Int)?
 
     init(
         appModel: AppModel,
@@ -472,6 +474,7 @@ final class TestCommandChannel {
         embyRuntimeIdentityURL = regressionURL.appending(path: "emby-runtime-identity.json", directoryHint: .notDirectory)
 
         try ensureDirectory(inboxURL, replacingFile: true)
+        try? fileManager.removeItem(at: commandURL)
         try ensureDirectory(commandsURL, replacingFile: false)
         try removeJSONFiles(in: commandsURL)
         try ensureDirectory(responsesURL, replacingFile: false)
@@ -622,32 +625,65 @@ final class TestCommandChannel {
         return response
     }
 
+    private func fileSignature(for url: URL) -> (Date, Int)? {
+        guard let values = try? url.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey]),
+              let modified = values.contentModificationDate,
+              let size = values.fileSize else {
+            return nil
+        }
+        return (modified, size)
+    }
+
     private func processRequestIfPresent() async {
         do {
             guard let requestURL = try nextRequestURL() else { return }
+            let signature = requestURL == commandURL ? fileSignature(for: requestURL) : nil
             let request: Request
             do {
                 request = try JSONDecoder().decode(Request.self, from: Data(contentsOf: requestURL))
             } catch {
-                try? fileManager.removeItem(at: requestURL)
-                throw error
+                if requestURL != commandURL {
+                    try? fileManager.removeItem(at: requestURL)
+                    throw error
+                }
+                return
+            }
+            if requestURL == commandURL && request.id == lastHandledCommandID {
+                lastCommandSignature = signature
+                return
             }
             try prepareEvidenceSession(for: request, requestURL: requestURL)
             let responseURL = responsesURL.appending(path: "\(request.id).json")
             if fileManager.fileExists(atPath: responseURL.path) {
-                if requestURL == commandURL { try fileManager.removeItem(at: requestURL) }
+                if requestURL == commandURL {
+                    lastHandledCommandID = request.id
+                    lastCommandSignature = signature
+                }
                 return
             }
             let response = await executeRequest(request)
             try JSONEncoder().encode(response).write(to: responseURL, options: .atomic)
-            if requestURL == commandURL { try fileManager.removeItem(at: requestURL) }
+            if requestURL == commandURL {
+                lastHandledCommandID = request.id
+                lastCommandSignature = signature
+            }
         } catch {
             recordEvidence("testcmd channel failed error=\(error.localizedDescription)")
         }
     }
 
     private func nextRequestURL() throws -> URL? {
-        if fileManager.fileExists(atPath: commandURL.path) { return commandURL }
+        if fileManager.fileExists(atPath: commandURL.path) {
+            let signature = fileSignature(for: commandURL)
+            let alreadyHandled = lastHandledCommandID != nil
+                && signature != nil
+                && lastCommandSignature != nil
+                && signature?.0 == lastCommandSignature?.0
+                && signature?.1 == lastCommandSignature?.1
+            if alreadyHandled == false {
+                return commandURL
+            }
+        }
         let keys: Set<URLResourceKey> = [.contentModificationDateKey]
         return try fileManager.contentsOfDirectory(at: commandsURL, includingPropertiesForKeys: Array(keys))
             .filter { url in
