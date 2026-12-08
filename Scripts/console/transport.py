@@ -372,6 +372,41 @@ def stage_identity(device: str, bundle_id: str, source: Path) -> dict[str, Any] 
 def stage_media(
     device: str, bundle_id: str, sources: list[Path], target: str
 ) -> dict[str, Any] | None:
+    if not is_simulator(device):
+        with tempfile.TemporaryDirectory(prefix="enchron-stage-media-") as stage_dir:
+            staging_root = Path(stage_dir)
+            copied = 0
+            total = 0
+            for source in sources:
+                files = [source] if source.is_file() else [
+                    path for path in sorted(source.rglob("*")) if path.is_file()
+                ]
+                for path in files:
+                    rel = Path(path.name) if source.is_file() else path.relative_to(source)
+                    destination = staging_root / rel
+                    destination.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(path, destination)
+                    copied += 1
+                    total += path.stat().st_size
+            remote_root = (
+                "Documents/TestMediaInbox"
+                if target == "."
+                else f"Documents/TestMediaInbox/{target}"
+            )
+            for child in sorted(staging_root.iterdir()):
+                copy_to_device(
+                    device=device,
+                    runner_bundle_id=bundle_id,
+                    local_path=child,
+                    remote_path=f"{remote_root}/{child.name}",
+                )
+            return {
+                "sources": [str(source) for source in sources],
+                "target": target,
+                "inbox": remote_root,
+                "fileCount": copied,
+                "bytes": total,
+            }
     container = simulator_container(device, bundle_id)
     if container is None:
         return None
